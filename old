@@ -1,0 +1,39 @@
+enum plating_t
+{
+	TRITANIUM,
+	UNOBTAINIUM,
+	ALUMINIUM
+};
+
+class hull_t
+{
+	public:
+		hull_t(const plating_t plating=TRITANIUM,const int volume_capacity=0):
+			plating(plating),volume_capacity(volume_capacity)
+		{}
+
+		plating_t plating;
+		int volume_capacity;
+};
+
+class component_t
+{
+	public:
+		component_t(const int volume=0,const int energy=0):
+			volume(volume),energy(energy)
+		{}
+
+		int volume;
+		int energy;
+};
+
+class weapon_t:public component_t
+{
+	public:
+		weapon_t(const int volume=0,const int energy=0,const int ammo=0,const int damage=0):
+			component_t(volume,energy),damage(damage),ammo(ammo)
+		{}
+
+		int damage;
+		int ammo;
+};
