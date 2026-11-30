@@ -12,6 +12,15 @@ ancient out there that should not exist.
 
 The original 2D C++ prototype lives in `legacy/`.
 
+## Screenshots
+
+| | |
+|---|---|
+| ![The green sphere's beam cutting across a freighter](docs/screenshots/green_sphere.jpg) | ![Approaching Cinder, the volcanic world, its atmosphere glowing at the limb](docs/screenshots/volcanic_world.jpg) |
+| *The green sphere opens fire* | *Cinder from orbit* |
+| ![The ring station, with the gas giant and asteroid field behind](docs/screenshots/station.jpg) | ![Flight suit, officer, engineer, pilot, heavy and segmented armour](docs/screenshots/outfits.jpg) |
+| *The orbital station* | *Outfits (O): flight suit, officer, engineer, pilot, heavy and segmented armour* |
+
 ## Run
 
 ```sh

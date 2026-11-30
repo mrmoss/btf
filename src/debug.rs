@@ -34,6 +34,9 @@ impl Plugin for DebugPlugin {
         if std::env::var("BTF_LIVE").is_ok() {
             app.add_systems(Update, live_snaps);
         }
+        if std::env::var_os("BTF_CLEAN").is_some() {
+            app.add_systems(PostUpdate, clean_ui);
+        }
         app.add_systems(PostUpdate, (dump_skins, dump_models, dump_cam).after(bevy::camera::visibility::VisibilitySystems::CheckVisibility));
     }
 }
@@ -279,6 +282,15 @@ fn poses() -> Vec<Pose> {
             ship_at: Some(Transform::from_translation(crate::universe::WRECK_POS + Vec3::new(-100.0, 300.0, 600.0)).looking_at(crate::universe::WRECK_POS + Vec3::new(-130.0, 60.0, 100.0), Vec3::Y)),
             ..b.clone()
         },
+        // The sphere opening fire: the freighter parked across its line of
+        // sight to the wreck (it's already facing that way), camera off to
+        // the side. Several frames, to catch a burst.
+        Pose { name: "49_sphere_fire_a", mode: Mode::Piloting, pos: helm, external: true, ship_at: Some(sphere_line()), orbit: Vec2::new(1.25, 0.2), ..b.clone() },
+        Pose { name: "49_sphere_fire_b", mode: Mode::Piloting, pos: helm, external: true, ship_at: Some(sphere_line()), orbit: Vec2::new(1.25, 0.2), ..b.clone() },
+        Pose { name: "49_sphere_fire_c", mode: Mode::Piloting, pos: helm, external: true, ship_at: Some(sphere_line()), orbit: Vec2::new(1.25, 0.2), ..b.clone() },
+        Pose { name: "49_sphere_fire_d", mode: Mode::Piloting, pos: helm, external: true, ship_at: Some(sphere_line()), orbit: Vec2::new(1.25, 0.2), ..b.clone() },
+        Pose { name: "49_sphere_fire_e", mode: Mode::Piloting, pos: helm, external: true, ship_at: Some(sphere_line()), orbit: Vec2::new(1.25, 0.2), ..b.clone() },
+        Pose { name: "49_sphere_fire_f", mode: Mode::Piloting, pos: helm, external: true, ship_at: Some(sphere_line()), orbit: Vec2::new(1.25, 0.2), ..b.clone() },
         Pose {
             name: "37_ice_world",
             mode: Mode::Piloting,
@@ -529,4 +541,18 @@ pub fn dump_cam(time: Res<Time>, mut n: Local<u32>, cam: Query<(Entity, &GlobalT
         let chain: Vec<String> = parents.iter_ancestors(e).map(|a| globals.get(a).map(|(g, n)| format!("{}:{:.0}", n.map(|n| n.as_str()).unwrap_or("?"), g.translation().y)).unwrap_or_default()).collect();
         println!("CAM t={:.1} y={:.1} chain={:?}", time.elapsed_secs(), g.translation().y, chain);
     }
+}
+
+/// BTF_CLEAN: no HUD at all (for clean screenshots).
+fn clean_ui(mut q: Query<&mut Visibility, (With<Node>, Without<ChildOf>)>) {
+    for mut v in &mut q {
+        v.set_if_neq(Visibility::Hidden);
+    }
+}
+
+/// Between the green sphere and the wreck, facing the sphere.
+fn sphere_line() -> Transform {
+    let globe = crate::universe::WRECK_POS + Vec3::new(-260.0, 140.0, 180.0);
+    let to_wreck = (crate::universe::WRECK_POS - globe).normalize();
+    Transform::from_translation(globe + to_wreck * 170.0).looking_at(globe, Vec3::Y)
 }

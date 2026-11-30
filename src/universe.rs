@@ -688,10 +688,11 @@ fn sphere_ray(
     tf.rotation = Quat::from_rotation_arc(Vec3::Y, (target - from) / len);
     tf.scale = Vec3::new(1.0 + (time.elapsed_secs() * 40.0).sin() * 0.2, len, 1.0);
     light.intensity = 6.0e8;
-    if (time.elapsed_secs() * 8.0).fract() < dt * 8.0 {
+    // Melt marks only where it actually hit something.
+    if victim.is_some() && (time.elapsed_secs() * 8.0).fract() < dt * 8.0 {
         // Melt scars: stuck to whatever got hit, cooling over time.
         let on_ship = victim.is_some_and(|v| hulls.contains(v));
-        let mut scar = commands.spawn((Scar(if on_ship { 12.0 } else { 600.0 }), Mesh3d(r.blob.clone()), MeshMaterial3d(r.scorch.clone()), NotShadowCaster));
+        let mut scar = commands.spawn((Scar(if on_ship { 6.0 } else { 8.0 }), Mesh3d(r.blob.clone()), MeshMaterial3d(r.scorch.clone()), NotShadowCaster));
         match victim.filter(|v| targets.contains(*v)).and_then(|v| targets.get(v).ok().map(|x| (v, x.0))) {
             Some((v, vgt)) => {
                 scar.insert((Transform::from_translation(vgt.affine().inverse().transform_point3(target)).with_scale(Vec3::splat(0.4)), ChildOf(v)));
@@ -711,12 +712,18 @@ pub struct Wreck;
 fn fade_scars(
     mut commands: Commands,
     time: Res<Time>,
-    mut q: Query<(Entity, &mut Scar)>,
+    mut q: Query<(Entity, &mut Scar, Option<&mut Transform>)>,
     player: Single<&ChildOf, With<crate::player::Player>>,
     children: Query<&Children>,
 ) {
-    for (e, mut s) in &mut q {
+    for (e, mut s, tf) in &mut q {
         s.0 -= time.delta_secs();
+        // Melt marks cool and shrink away (wreck halves, on long timers, don't).
+        if s.0 < 10.0 {
+            if let Some(mut tf) = tf {
+                tf.scale *= 1.0 - (time.delta_secs() * 0.35).min(0.5);
+            }
+        }
         // Never pull a wreck out from under you (or a ship docked to it).
         let occupied = player.parent() == e || children.iter_descendants(e).any(|c| c == player.parent());
         if s.0 <= 0.0 && !occupied {

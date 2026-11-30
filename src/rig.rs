@@ -335,6 +335,10 @@ fn dress(
                 commands.entity(e).insert(Visibility::Hidden);
             }
         }
+        // Longer (or shorter) legs, scaled at the hip, would push the feet
+        // through the floor (or lift them off it): raise the body to match.
+        let hip = if outfit.sex == Sex::Female { 0.944 } else { 0.971 };
+        let lift = outfit.morph.as_ref().map(|m| (m.legs - 1.0) * hip * MODEL_SCALE).unwrap_or(0.0);
         commands.spawn((
             RigModel {
                 person,
@@ -347,7 +351,7 @@ fn dress(
                 armature: None,
             },
             SceneRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(body_path(outfit.sex)))),
-            Transform::from_rotation(FLIP).with_scale(Vec3::splat(MODEL_SCALE)),
+            Transform::from_xyz(0.0, lift, 0.0).with_rotation(FLIP).with_scale(Vec3::splat(MODEL_SCALE)),
             Visibility::Hidden,
             Reveal(3),
             ChildOf(person),
@@ -368,7 +372,7 @@ fn dress(
                     armature: None,
                 },
                 SceneRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(body_path(outfit.sex)))),
-                Transform::from_xyz(0.0, -0.24, 0.02).with_rotation(FLIP).with_scale(Vec3::splat(MODEL_SCALE * 0.95)),
+                Transform::from_xyz(0.0, -0.24 + lift, 0.02).with_rotation(FLIP).with_scale(Vec3::splat(MODEL_SCALE * 0.95)),
                 Visibility::Hidden,
                 Reveal(3),
                 ChildOf(person),
@@ -569,14 +573,21 @@ fn bind_rig(
                     commands.spawn((LampSocket, Transform::from_translation(lamp + v(0.0, 0.0, 0.06)), Visibility::default(), ChildOf(c)));
                     // Hard-shell helmet (worn where there's no air).
                     let h = holder(&mut commands, head);
-                    for (mesh, mat, t) in [
-                        (Sphere::new(0.165).mesh().uv(24, 16), &gm.shell, Transform::from_xyz(0.0, 1.72, 0.0).with_scale(v(1.0, 0.95, 1.1))),
-                        (Sphere::new(0.15).mesh().uv(24, 16), &gm.visor, Transform::from_xyz(0.0, 1.69, 0.05).with_scale(v(0.95, 0.72, 0.9))),
-                        (Cuboid::new(0.05, 0.03, 0.03).into(), &gm.metal, Transform::from_xyz(0.0, 1.86, 0.14)),
-                        (Cylinder::new(0.045, 0.04).into(), &gm.metal, Transform::from_xyz(0.17, 1.69, 0.0).with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2))),
-                        (Cylinder::new(0.045, 0.04).into(), &gm.metal, Transform::from_xyz(-0.17, 1.69, 0.0).with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2))),
-                    ] {
-                        let e = put(&mut commands, h, mesh, mat, t);
+                    let cy = if rig.sex == Sex::Female { 1.69 } else { 1.72 };
+                    let shell = materials.add(StandardMaterial { base_color: Color::srgb(0.86, 0.87, 0.85), perceptual_roughness: 0.42, clearcoat: 0.4, reflectance: 0.45, double_sided: true, cull_mode: None, ..default() });
+                    let visor = materials.add(StandardMaterial { base_color: Color::srgb(0.25, 0.18, 0.06), metallic: 0.95, perceptual_roughness: 0.06, reflectance: 0.9, double_sided: true, cull_mode: None, ..default() });
+                    let trim = materials.add(StandardMaterial { base_color: Color::srgb(0.3, 0.31, 0.33), metallic: 0.8, perceptual_roughness: 0.32, double_sided: true, cull_mode: None, ..default() });
+                    let dark = materials.add(StandardMaterial { base_color: Color::srgb(0.06, 0.06, 0.07), perceptual_roughness: 0.6, double_sided: true, cull_mode: None, ..default() });
+                    let glow = materials.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::rgb(0.6, 3.0, 4.0), ..default() });
+                    for (mesh, which) in crate::clothes::helmet_parts(cy) {
+                        let mat = match which {
+                            crate::clothes::HelmetMat::Shell => &shell,
+                            crate::clothes::HelmetMat::Visor => &visor,
+                            crate::clothes::HelmetMat::Trim => &trim,
+                            crate::clothes::HelmetMat::Dark => &dark,
+                            crate::clothes::HelmetMat::Glow => &glow,
+                        };
+                        let e = put(&mut commands, h, mesh, mat, Transform::default());
                         commands.entity(e).insert(HelmetPart);
                     }
                 }
