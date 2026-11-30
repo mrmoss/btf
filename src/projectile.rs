@@ -1,0 +1,368 @@
+//! Ballistics: bullets are real, fast-moving projectiles with tracers that
+//! hit creatures (blood), walls and rock (sparks, scorch) and anything with
+//! a collider. Also the gore system: blood spray that falls and splats.
+
+use bevy::{light::NotShadowCaster, math::Affine3A, prelude::*};
+
+use crate::{
+    audio::{Sfx, SfxQueue},
+    combat::{ray_spheres, Attacks, DamageQueue, HitSphere, HullSphere},
+    physics::{penetrate_world, Collider},
+    ship::Deck,
+};
+
+pub struct ProjectilePlugin;
+
+impl Plugin for ProjectilePlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Gore>()
+            .add_systems(Startup, setup)
+            .add_systems(Update, (fly_bullets, spray_gore, fall_droplets, fade_flashes).chain().after(crate::player::PlayerSet).after(crate::ship::ShipSim));
+    }
+}
+
+/// Things that bleed when hit.
+#[derive(Component)]
+pub struct Bleeds;
+
+#[derive(Component)]
+pub struct Bullet {
+    /// Velocity in the parent frame (a deck) or world frame.
+    pub vel: Vec3,
+    pub life: f32,
+    pub damage: f32,
+    pub shooter: Option<Entity>,
+    pub heavy: bool,
+}
+
+#[derive(Component)]
+struct Droplet {
+    vel: Vec3,
+    life: f32,
+}
+
+#[derive(Component)]
+struct Flash(f32, Vec3);
+
+#[derive(Component)]
+struct Splat(u32);
+
+/// Blood requests: (world position, world spray direction, amount, deck to land on).
+#[derive(Resource, Default)]
+pub struct Gore(pub Vec<(Vec3, Vec3, usize, Option<Entity>)>);
+
+#[derive(Resource)]
+pub struct BulletAssets {
+    tracer: Handle<Mesh>,
+    tracer_mat: Handle<StandardMaterial>,
+    heavy_mat: Handle<StandardMaterial>,
+    flash_mat: Handle<StandardMaterial>,
+    drop: Handle<Mesh>,
+    blood: Handle<StandardMaterial>,
+    splat: Handle<Mesh>,
+    splat_mat: Handle<StandardMaterial>,
+    spark: Handle<StandardMaterial>,
+    scorch: Handle<StandardMaterial>,
+}
+
+fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
+    let glow = |materials: &mut Assets<StandardMaterial>, c: LinearRgba| {
+        materials.add(StandardMaterial { base_color: Color::BLACK, emissive: c, ..default() })
+    };
+    commands.insert_resource(BulletAssets {
+        tracer: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
+        tracer_mat: glow(&mut materials, LinearRgba::rgb(14.0, 8.0, 2.5)),
+        heavy_mat: glow(&mut materials, LinearRgba::rgb(20.0, 9.0, 2.0)),
+        flash_mat: glow(&mut materials, LinearRgba::rgb(30.0, 18.0, 6.0)),
+        drop: meshes.add(Sphere::new(1.0).mesh().ico(1).unwrap()),
+        blood: materials.add(StandardMaterial { base_color: Color::srgb(0.45, 0.02, 0.02), perceptual_roughness: 0.2, ..default() }),
+        splat: meshes.add(Circle::new(1.0)),
+        splat_mat: materials.add(StandardMaterial {
+            base_color: Color::srgba(0.3, 0.01, 0.01, 0.9),
+            alpha_mode: AlphaMode::Blend,
+            perceptual_roughness: 0.15,
+            ..default()
+        }),
+        spark: glow(&mut materials, LinearRgba::rgb(20.0, 12.0, 4.0)),
+        scorch: materials.add(StandardMaterial {
+            base_color: Color::srgba(0.02, 0.018, 0.015, 0.85),
+            alpha_mode: AlphaMode::Blend,
+            perceptual_roughness: 1.0,
+            ..default()
+        }),
+    });
+}
+
+/// Spawns a bullet. `parent` is the deck it's fired inside (positions and
+/// velocity are then deck-local), or None for world space.
+#[allow(clippy::too_many_arguments)]
+pub fn fire(
+    commands: &mut Commands,
+    a: &BulletAssets,
+    parent: Option<Entity>,
+    from: Vec3,
+    vel: Vec3,
+    damage: f32,
+    shooter: Option<Entity>,
+    heavy: bool,
+) -> Entity {
+    fire_carried(commands, a, parent, from, vel, Vec3::ZERO, damage, shooter, heavy)
+}
+
+/// Fires from something moving at `carrier` (world m/s): the round leaves with
+/// the carrier's velocity plus `rel`, so to the shooter it flies straight out
+/// of the muzzle no matter how fast they're going. The tracer is drawn along
+/// `rel` (how it looks from the moving gun) and the flash rides along.
+#[allow(clippy::too_many_arguments)]
+pub fn fire_carried(
+    commands: &mut Commands,
+    a: &BulletAssets,
+    parent: Option<Entity>,
+    from: Vec3,
+    rel: Vec3,
+    carrier: Vec3,
+    damage: f32,
+    shooter: Option<Entity>,
+    heavy: bool,
+) -> Entity {
+    let vel = rel + carrier;
+    let dir = rel.normalize_or(Vec3::Z);
+    let len = if heavy { 4.0 } else { 0.7 };
+    let w = if heavy { 0.12 } else { 0.025 };
+    let mut e = commands.spawn((
+        Bullet { vel, life: if heavy { 6.0 } else { 1.5 }, damage, shooter, heavy },
+        Mesh3d(a.tracer.clone()),
+        MeshMaterial3d(if heavy { a.heavy_mat.clone() } else { a.tracer_mat.clone() }),
+        Transform::from_translation(from).looking_to(dir, if dir.y.abs() > 0.9 { Vec3::X } else { Vec3::Y }).with_scale(Vec3::new(w, w, len)),
+        NotShadowCaster,
+    ));
+    if let Some(p) = parent {
+        e.insert(ChildOf(p));
+    }
+    let bullet = e.id();
+    // Muzzle flash: a brief hot sphere and light.
+    let mut f = commands.spawn((
+        Flash(0.05, carrier),
+        Mesh3d(a.drop.clone()),
+        MeshMaterial3d(a.flash_mat.clone()),
+        PointLight { color: Color::srgb(1.0, 0.7, 0.35), intensity: if heavy { 400_000.0 } else { 20_000.0 }, range: if heavy { 40.0 } else { 6.0 }, ..default() },
+        Transform::from_translation(from).with_scale(Vec3::splat(if heavy { 0.6 } else { 0.07 })),
+        NotShadowCaster,
+    ));
+    if let Some(p) = parent {
+        f.insert(ChildOf(p));
+    }
+    bullet
+}
+
+/// Shells that burst on impact, with this blast radius.
+#[derive(Component)]
+pub struct Blast(pub f32);
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn fly_bullets(
+    mut commands: Commands,
+    time: Res<Time>,
+    a: Option<Res<BulletAssets>>,
+    mut damage: ResMut<DamageQueue>,
+    mut gore: ResMut<Gore>,
+    mut sfx: ResMut<SfxQueue>,
+    mut bullets: Query<(Entity, &mut Bullet, &mut Transform, Option<&ChildOf>, Option<&Blast>)>,
+    mut booms: ResMut<crate::ordnance::Explosions>,
+    frames: Query<&GlobalTransform>,
+    decks: Query<(Entity, &Deck, &GlobalTransform, Option<&ChildOf>)>,
+    spheres: Query<(&HitSphere, &GlobalTransform, Has<HullSphere>)>,
+    mut attacks: ResMut<Attacks>,
+    bleeders: Query<(), With<Bleeds>>,
+    parents: Query<&ChildOf, Without<Bullet>>,
+    colliders: Query<(&Collider, &GlobalTransform)>,
+    mut splats: Query<(Entity, &mut Splat)>,
+) {
+    let Some(a) = a else { return };
+    let dt = time.delta_secs();
+    for (e, mut b, mut tf, parent, blast) in &mut bullets {
+        b.life -= dt;
+        if b.life <= 0.0 {
+            commands.entity(e).despawn();
+            continue;
+        }
+        let frame = parent.and_then(|p| frames.get(p.parent()).ok().copied()).unwrap_or(GlobalTransform::IDENTITY);
+        let deck_e = parent.map(|p| p.parent());
+        let p0 = tf.translation;
+        let p1 = p0 + b.vel * dt;
+        let w0 = frame.transform_point(p0);
+        let w1 = frame.transform_point(p1);
+        let seg = w1 - w0;
+        let seg_len = seg.length().max(1e-4);
+        let dir = seg / seg_len;
+
+        // Creatures and other hit spheres.
+        let mut hit: Option<(f32, Option<Entity>, Vec3)> = ray_spheres(w0, dir, seg_len, spheres.iter().filter(|s| parent.is_none() || !s.2).map(|s| (s.0, s.1)), b.shooter).map(|(o, t)| (t, Some(o), -dir));
+        // Deck walls, floors and ceilings.
+        if let Some((_, deck, _, _)) = deck_e.and_then(|d| decks.get(d).ok()) {
+            // Ships parked on this deck: their hulls stop bullets too.
+            let attached: Vec<(&Deck, Affine3A)> = decks
+                .iter()
+                .filter(|(e, _, _, p)| Some(*e) != deck_e && p.is_some_and(|p| Some(p.parent()) == deck_e))
+                .map(|(_, d, gt, _)| (d, gt.affine().inverse() * frame.affine()))
+                .collect();
+            let steps = ((p1 - p0).length() / 0.1).ceil().max(1.0) as i32;
+            for k in 1..=steps {
+                let q = p0.lerp(p1, k as f32 / steps as f32);
+                let hull = attached.iter().any(|(d, m)| d.solid_strict(m.transform_point3(q)));
+                if deck.solid_at(q) || hull {
+                    let t = seg_len * k as f32 / steps as f32;
+                    if hit.is_none_or(|h| t < h.0) {
+                        let prev = p0.lerp(p1, (k - 1) as f32 / steps as f32);
+                        let n = frame.affine().transform_vector3((prev - q).normalize_or(Vec3::Y));
+                        hit = Some((t, None, n));
+                    }
+                    break;
+                }
+            }
+        }
+        // Anything solid in space (only for shots fired out in space).
+        if hit.is_none() && deck_e.is_none() {
+            for (c, gt) in &colliders {
+                if Some(c.owner) == b.shooter {
+                    continue;
+                }
+                if let Some((n, _)) = penetrate_world(c, gt, w1, 0.0) {
+                    hit = Some((seg_len, None, n));
+                    break;
+                }
+            }
+        }
+
+        match hit {
+            None => {
+                tf.translation = p1;
+            }
+            Some((t, owner, n)) => {
+                let at = w0 + dir * t;
+                commands.entity(e).despawn();
+                if let Some(Blast(r)) = blast {
+                    booms.0.push((at, *r, b.damage, b.shooter));
+                }
+                let bleeds = owner.is_some_and(|o| bleeders.contains(o));
+                if let Some(o) = owner {
+                    damage.0.push((o, b.damage));
+                    if let Some(s) = b.shooter {
+                        attacks.0.push((o, s, b.damage));
+                    }
+                }
+                if bleeds {
+                    // Land the blood on the deck the creature stands on.
+                    let floor = owner.and_then(|o| parents.get(o).ok()).map(|p| p.parent());
+                    gore.0.push((at, -dir * 0.6 + Vec3::Y * 0.5, if b.heavy { 26 } else { 10 }, floor));
+                    sfx.play(Sfx::Flesh, at, 1.0);
+                } else {
+                    sfx.play(Sfx::Metal, at, if b.heavy { 1.6 } else { 0.7 });
+                    // Sparks.
+                    for k in 0..6 {
+                        let j = Vec3::new((k as f32 * 2.3).sin(), (k as f32 * 1.7).cos(), (k as f32 * 3.1).sin()) * 0.5;
+                        commands.spawn((
+                            Droplet { vel: (n + j) * 6.0, life: 0.25 },
+                            Mesh3d(a.drop.clone()),
+                            MeshMaterial3d(a.spark.clone()),
+                            Transform::from_translation(at).with_scale(Vec3::splat(if b.heavy { 0.15 } else { 0.02 })),
+                            NotShadowCaster,
+                        ));
+                    }
+                    if let (Some(d), false) = (deck_e, b.heavy) {
+                        // Scorch mark on the wall.
+                        let local = frame.affine().inverse();
+                        let lp = local.transform_point3(at);
+                        let ln = local.transform_vector3(n).normalize_or(Vec3::Y);
+                        spawn_splat(&mut commands, &a, &mut splats, d, lp + ln * 0.01, ln, 0.05, true);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_splat(commands: &mut Commands, a: &BulletAssets, splats: &mut Query<(Entity, &mut Splat)>, deck: Entity, at: Vec3, n: Vec3, size: f32, scorch: bool) {
+    let count = splats.iter().count();
+    if count > 120 {
+        if let Some((old, _)) = splats.iter().min_by_key(|(_, s)| s.0) {
+            commands.entity(old).despawn();
+        }
+    }
+    let serial = splats.iter_mut().map(|(_, s)| s.0).max().unwrap_or(0) + 1;
+    commands.spawn((
+        Splat(serial),
+        Mesh3d(a.splat.clone()),
+        MeshMaterial3d(if scorch { a.scorch.clone() } else { a.splat_mat.clone() }),
+        Transform::from_translation(at)
+            .looking_to(-n, if n.y.abs() > 0.9 { Vec3::X } else { Vec3::Y })
+            .with_scale(Vec3::new(size, size * (0.8 + (serial % 5) as f32 * 0.1), size)),
+        NotShadowCaster,
+        ChildOf(deck),
+    ));
+}
+
+/// Turns gore requests into flying droplets in the right deck's frame.
+fn spray_gore(mut commands: Commands, a: Option<Res<BulletAssets>>, mut gore: ResMut<Gore>, frames: Query<&GlobalTransform>, time: Res<Time>) {
+    let Some(a) = a else { return };
+    let t = time.elapsed_secs();
+    for (at, dir, n, deck) in gore.0.drain(..) {
+        let frame = deck.and_then(|d| frames.get(d).ok().copied());
+        let inv = frame.map(|f| f.affine().inverse());
+        for k in 0..n {
+            let h = |j: f32| ((t * 97.0 + k as f32 * 12.9898 + j * 78.233).sin() * 43758.547).fract() - 0.5;
+            let v = (dir.normalize_or(Vec3::Y) + Vec3::new(h(1.0), h(2.0) + 0.3, h(3.0)) * 1.4) * (2.0 + h(4.0).abs() * 6.0);
+            let (pos, vel) = match inv {
+                Some(i) => (i.transform_point3(at), i.transform_vector3(v)),
+                None => (at, v),
+            };
+            let mut e = commands.spawn((
+                Droplet { vel, life: 2.5 },
+                Mesh3d(a.drop.clone()),
+                MeshMaterial3d(a.blood.clone()),
+                Transform::from_translation(pos).with_scale(Vec3::splat(0.04 + h(5.0).abs() * 0.1)),
+                NotShadowCaster,
+            ));
+            if let Some(d) = deck {
+                e.insert(ChildOf(d));
+            }
+        }
+    }
+}
+
+fn fall_droplets(
+    mut commands: Commands,
+    time: Res<Time>,
+    a: Option<Res<BulletAssets>>,
+    mut drops: Query<(Entity, &mut Droplet, &mut Transform, Option<&ChildOf>, &MeshMaterial3d<StandardMaterial>)>,
+    mut splats: Query<(Entity, &mut Splat)>,
+) {
+    let Some(a) = a else { return };
+    let dt = time.delta_secs();
+    for (e, mut d, mut tf, parent, mat) in &mut drops {
+        d.life -= dt;
+        d.vel.y -= 9.0 * dt;
+        tf.translation += d.vel * dt;
+        let is_blood = mat.0 == a.blood;
+        if let (Some(p), true, true) = (parent, tf.translation.y <= 0.02, is_blood) {
+            let size = 0.15 + tf.scale.x * 2.5;
+            spawn_splat(&mut commands, &a, &mut splats, p.parent(), Vec3::new(tf.translation.x, 0.012, tf.translation.z), Vec3::Y, size, false);
+            commands.entity(e).despawn();
+            continue;
+        }
+        if d.life <= 0.0 {
+            commands.entity(e).despawn();
+        }
+    }
+}
+
+fn fade_flashes(mut commands: Commands, time: Res<Time>, mut q: Query<(Entity, &mut Flash, &mut Transform)>) {
+    for (e, mut f, mut tf) in &mut q {
+        tf.translation += f.1 * time.delta_secs();
+        f.0 -= time.delta_secs();
+        if f.0 <= 0.0 {
+            commands.entity(e).despawn();
+        }
+    }
+}

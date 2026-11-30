@@ -1,0 +1,914 @@
+//! The player character. You always stand on some vessel's [`Deck`] (your
+//! ship, or a station) and walk in its local frame, so whatever the vessel
+//! is doing, its artificial gravity keeps you on the floor. Walking off one
+//! deck's floor onto another's (say, through a docked airlock) moves you
+//! across. Sitting in a helm seat flies the vessel that deck belongs to.
+
+use bevy::{
+    core_pipeline::{tonemapping::Tonemapping, Skybox},
+    input::mouse::AccumulatedMouseMotion,
+    post_process::bloom::Bloom,
+    prelude::*,
+    window::{CursorGrabMode, CursorOptions},
+};
+
+use crate::{
+    ship::{Deck, PlayerShip, Ship, Vessel},
+    world::SkyboxImage,
+};
+
+pub struct PlayerPlugin;
+
+impl Plugin for PlayerPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Controls>()
+            .init_resource::<BodyType>()
+            .init_resource::<ForceBody>()
+            .add_systems(PostStartup, spawn_player)
+            .add_systems(
+                Update,
+                (cursor_grab, change_body, interact, walk, helm, camera_rig, animate_body)
+                    .chain()
+                    .in_set(PlayerSet)
+                    .before(crate::ship::ShipSim),
+            );
+    }
+}
+
+/// Player input and camera systems.
+#[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
+pub struct PlayerSet;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Walking,
+    Piloting,
+}
+
+#[derive(Component)]
+pub struct Player {
+    /// Look direction, in the current deck's frame.
+    pub yaw: f32,
+    pub pitch: f32,
+    pub mode: Mode,
+    pub bob: f32,
+    pub moving: f32,
+    /// Which way the body faces (deck frame); lags the look in third person.
+    pub body_yaw: f32,
+    /// The helm seat currently occupied.
+    pub seat: Vec3,
+    /// Height above the floor (jumping) and vertical speed.
+    pub hop: f32,
+    pub vy: f32,
+    /// 0 = standing, 1 = crouched.
+    pub crouch: f32,
+    /// Combat roll progress (0..1), negative when not rolling.
+    pub roll: f32,
+    pub roll_dir: Vec2,
+    /// Height of what you're standing on above the deck's ground (a crate, a table).
+    pub stand: f32,
+}
+
+#[derive(Component)]
+pub struct PlayerCamera;
+
+/// Root of the player's visible body.
+#[derive(Component)]
+pub struct Body;
+
+/// Shared control state the HUD also reads.
+#[derive(Resource, Default)]
+pub struct Controls {
+    pub grabbed: bool,
+    /// Third person on foot; chase camera at the helm.
+    pub external: bool,
+    /// Mouse-aim cursor offset from screen centre, length <= 1.
+    pub aim: Vec2,
+    /// Chase-camera orbit (yaw, pitch), dragged with the right mouse button.
+    pub orbit: Vec2,
+    pub near_chair: Option<Vec3>,
+    /// Label of a usable ladder/hatch within reach.
+    pub near_hatch: Option<&'static str>,
+    /// Set by the debug screenshot script to stop real input interfering.
+    pub scripted: bool,
+}
+
+pub const EYE_STANDING: f32 = 1.65;
+pub const EYE_SEATED: f32 = 1.22;
+const RADIUS: f32 = 0.3;
+const WALK_SPEED: f32 = 2.1;
+const RUN_SPEED: f32 = 5.0;
+const LOOK_SENS: f32 = 0.0022;
+/// Mouse pixels to move the aim cursor from centre to the edge of its ring.
+const AIM_PIXELS: f32 = 380.0;
+pub const AIM_DEADZONE: f32 = 0.06;
+
+pub fn spawn_player(
+    mut commands: Commands,
+    ship: Single<Entity, With<PlayerShip>>,
+    skybox: Res<SkyboxImage>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    seed: Res<crate::alien::UniverseSeed>,
+    mut body_type: ResMut<BodyType>,
+) {
+    let species = std::env::var("BTF_LOOK").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let outfit = std::env::var("BTF_OUTFIT").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    commands.insert_resource(PlayerLook { seed: seed.0, species, outfit });
+    // A different you every game.
+    *body_type = [BodyType::Male, BodyType::Female, BodyType::Androgynous][(crate::textures::hash3(seed.0 as i32, 1, 2, 77) * 3.0) as usize % 3];
+    let player = commands
+        .spawn((
+            Name::new("Player"),
+            Player {
+                yaw: std::f32::consts::FRAC_PI_4,
+                pitch: 0.0,
+                mode: Mode::Walking,
+                bob: 0.0,
+                moving: 0.0,
+                body_yaw: std::f32::consts::FRAC_PI_4,
+                seat: Vec3::ZERO,
+                hop: 0.0,
+                vy: 0.0,
+                crouch: 0.0,
+                roll: -1.0,
+                roll_dir: Vec2::Y,
+                stand: 0.0,
+            },
+            Transform::from_xyz(0.5, 0.0, 6.5),
+            Visibility::default(),
+            // Base 100, plus the vest (+50) and trauma implant (+25) you start with.
+            crate::combat::Health::new(175.0),
+            ChildOf(*ship),
+            children![(
+                PlayerCamera,
+                Camera3d::default(),
+                Projection::Perspective(PerspectiveProjection {
+                    fov: 75f32.to_radians(),
+                    near: 0.05,
+                    far: 3.0e6,
+                    ..default()
+                }),
+                Tonemapping::TonyMcMapface,
+                Bloom::NATURAL,
+                Skybox { image: skybox.0.clone(), brightness: 900.0, rotation: Quat::IDENTITY },
+                Transform::from_xyz(0.0, EYE_STANDING, 0.0),
+            )],
+        ))
+        .id();
+    spawn_body(&mut commands, player, &mut meshes, &mut materials, *body_type, seed.0, PlayerLook { seed: seed.0, species, outfit }.morph(seed.0));
+}
+
+/// Body types, cycled with B.
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BodyType {
+    #[default]
+    Male,
+    Female,
+    Androgynous,
+}
+
+impl BodyType {
+    pub fn label(self) -> &'static str {
+        match self {
+            BodyType::Male => "MALE",
+            BodyType::Female => "FEMALE",
+            BodyType::Androgynous => "ANDROGYNOUS",
+        }
+    }
+}
+
+/// A spacer in utilitarian work gear: slate coverall, hi-vis bands, harness,
+/// life-support pack, work gloves and boots, and a hard-shell helmet.
+fn spawn_body(commands: &mut Commands, player: Entity, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, body: BodyType, seed: u32, morph: crate::alien::Morph) {
+    let mut mat = |c: Color, rough: f32, metal: f32| materials.add(StandardMaterial { base_color: c, perceptual_roughness: rough, metallic: metal, ..default() });
+    let kit = crate::humanoid::SpaceKit {
+        shell: mat(Color::srgb(0.85, 0.4, 0.1), 0.45, 0.0),
+        visor: mat(Color::srgb(0.03, 0.04, 0.05), 0.06, 0.6),
+        gear: mat(Color::srgb(0.95, 0.5, 0.1), 0.5, 0.0),
+        metal: mat(Color::srgb(0.45, 0.45, 0.44), 0.35, 0.8),
+        gloves: mat(Color::srgb(0.36, 0.28, 0.19), 0.8, 0.0),
+        lamp: materials.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::rgb(8.0, 7.5, 6.0), ..default() }),
+    };
+    let mut mat = |c: Color, rough: f32| materials.add(StandardMaterial { base_color: c, perceptual_roughness: rough, ..default() });
+    let (skin, hair) = match body {
+        BodyType::Male => (Color::srgb(0.66, 0.48, 0.37), Color::srgb(0.09, 0.07, 0.05)),
+        BodyType::Female => (Color::srgb(0.74, 0.55, 0.45), Color::srgb(0.25, 0.13, 0.07)),
+        BodyType::Androgynous => (Color::srgb(0.55, 0.4, 0.31), Color::srgb(0.12, 0.12, 0.13)),
+    };
+    let look = crate::humanoid::Look {
+        skin: mat(skin, 0.55),
+        suit: mat(Color::srgb(0.2, 0.25, 0.27), 0.85),
+        trim: mat(Color::srgb(0.1, 0.11, 0.11), 0.75),
+        boots: mat(Color::srgb(0.18, 0.13, 0.09), 0.6),
+        hair: Some(mat(hair, 0.85)),
+        eyes: mat(Color::srgb(0.03, 0.03, 0.03), 0.2),
+        build: 1.0,
+        giant: false,
+        ribbed: false,
+        spacesuit: Some(kit),
+        physique: match body {
+            BodyType::Male => crate::humanoid::Physique::male(),
+            BodyType::Female => crate::humanoid::Physique::female(),
+            BodyType::Androgynous => crate::humanoid::Physique::androgynous(),
+        },
+    };
+    let root = crate::humanoid::spawn(commands, meshes, player, &look, Transform::default(), &Vec::new());
+    use crate::rig::{HairStyle, Kit, Outfit, Sex};
+    // Hair, its colour, skin tone, build and the colour of your coveralls all
+    // come from this game's seed.
+    let r = |k: i32| crate::textures::hash3(seed as i32, k, 41, 9);
+    let pick = (r(0) * 4.0) as usize % 4;
+    let (sex, hair) = match body {
+        BodyType::Male => (Sex::Male, [vec![HairStyle::Buzzed], vec![HairStyle::Buzzed, HairStyle::Beard], vec![HairStyle::Parted], vec![HairStyle::Parted, HairStyle::Beard]][pick].clone()),
+        BodyType::Female => (Sex::Female, [vec![HairStyle::Buns], vec![HairStyle::Long], vec![HairStyle::BuzzedFemale], vec![HairStyle::Long]][pick].clone()),
+        BodyType::Androgynous => (Sex::Female, [vec![HairStyle::BuzzedFemale], vec![HairStyle::Buzzed], vec![HairStyle::Parted], vec![HairStyle::BuzzedFemale]][pick].clone()),
+    };
+    let mut outfit = Outfit::for_look(sex, Kit::Player, hair, &look);
+    outfit.helmeted = true;
+    const HAIR: [(f32, f32, f32); 8] = [(0.04, 0.03, 0.03), (0.1, 0.06, 0.04), (0.22, 0.13, 0.07), (0.35, 0.14, 0.06), (0.62, 0.48, 0.28), (0.45, 0.45, 0.45), (0.1, 0.2, 0.45), (0.5, 0.08, 0.1)];
+    let (hr, hg, hb) = HAIR[(r(1) * HAIR.len() as f32) as usize % HAIR.len()];
+    outfit.hair_color = Color::srgb(hr, hg, hb);
+    // Your build and skin tone vary; the coverall stays a coverall (no hue shift).
+    if morph.key < 900 || morph.key >= 1000 {
+        // Not human: no hair.
+        outfit.hair.clear();
+    }
+    outfit.morph = Some(morph);
+    commands.entity(root).insert((Body, Visibility::Hidden, outfit));
+}
+
+/// How you look: K rolls a new one (body, hair, skin, build, and species).
+#[derive(Resource, Clone, Copy, PartialEq, Debug)]
+pub struct PlayerLook {
+    pub seed: u32,
+    /// 0 human, 1 Tessari, 2 Vorr, 3 this game's unknown species.
+    pub species: u8,
+    /// Which of your outfits you're wearing (O cycles).
+    pub outfit: u8,
+}
+
+impl PlayerLook {
+    pub fn morph(&self, universe: u32) -> crate::alien::Morph {
+        match self.species {
+            1 => crate::alien::Morph::tessari(self.seed),
+            2 => crate::alien::Morph::vorr(self.seed),
+            3 => crate::alien::Morph::random(universe.wrapping_mul(2654435761)),
+            _ => {
+                let mut m = crate::alien::Morph::human(self.seed, true);
+                m.key = 900 + m.key % 100;
+                m
+            }
+        }
+    }
+    pub fn species_name(&self) -> &'static str {
+        ["HUMAN", "TESSARI", "VORR", "UNKNOWN SPECIES"][self.species as usize % 4]
+    }
+}
+
+/// Set by the screenshot script to switch body type directly.
+#[derive(Resource, Default)]
+pub struct ForceBody(pub Option<BodyType>);
+
+/// B cycles male / female / androgynous and rebuilds the body.
+#[allow(clippy::too_many_arguments)]
+fn change_body(
+    mut commands: Commands,
+    keys: Res<ButtonInput<KeyCode>>,
+    controls: Res<Controls>,
+    mut force: ResMut<ForceBody>,
+    walker: Single<&Player>,
+    mut body_type: ResMut<BodyType>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    player: Single<Entity, With<Player>>,
+    body: Query<Entity, With<Body>>,
+    seed: Res<crate::alien::UniverseSeed>,
+    mut look: ResMut<PlayerLook>,
+    mut rolls: Local<u32>,
+) {
+    if !controls.scripted && walker.mode == Mode::Walking && keys.just_pressed(KeyCode::KeyO) {
+        // Next outfit: rebuild the body (its clothes are cut to fit it).
+        look.outfit = (look.outfit + 1) % crate::clothes::PLAYER_OUTFITS as u8;
+        for e in &body {
+            commands.entity(e).despawn();
+        }
+        spawn_body(&mut commands, *player, &mut meshes, &mut materials, *body_type, look.seed, look.morph(seed.0));
+        return;
+    }
+    if !controls.scripted && walker.mode == Mode::Walking && keys.just_pressed(KeyCode::KeyK) {
+        // A whole new you.
+        *rolls += 1;
+        let s = seed.0 ^ rolls.wrapping_mul(0x9E3779B9);
+        let r = |k: i32| crate::textures::hash3(s as i32, k, 5, 5);
+        look.seed = s;
+        look.species = if r(1) < 0.5 { 0 } else { 1 + (r(2) * 3.0) as u8 % 3 };
+        *body_type = [BodyType::Male, BodyType::Female, BodyType::Androgynous][(r(3) * 3.0) as usize % 3];
+        for e in &body {
+            commands.entity(e).despawn();
+        }
+        spawn_body(&mut commands, *player, &mut meshes, &mut materials, *body_type, look.seed, look.morph(seed.0));
+        return;
+    }
+    if let Some(forced) = force.0.take() {
+        if forced == *body_type {
+            return;
+        }
+        *body_type = forced;
+    } else {
+        if controls.scripted || walker.mode != Mode::Walking || !keys.just_pressed(KeyCode::KeyB) {
+            return;
+        }
+        *body_type = match *body_type {
+            BodyType::Male => BodyType::Female,
+            BodyType::Female => BodyType::Androgynous,
+            BodyType::Androgynous => BodyType::Male,
+        };
+    }
+    for e in &body {
+        commands.entity(e).despawn();
+    }
+    spawn_body(&mut commands, *player, &mut meshes, &mut materials, *body_type, look.seed, look.morph(seed.0));
+}
+
+fn cursor_grab(
+    mut cursor: Single<&mut CursorOptions>,
+    window: Single<&Window>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut controls: ResMut<Controls>,
+) {
+    if controls.scripted {
+        return;
+    }
+    let want = if keys.just_pressed(KeyCode::Escape) || !window.focused {
+        false
+    } else if mouse.just_pressed(MouseButton::Left) {
+        true
+    } else {
+        controls.grabbed
+    };
+    if want != controls.grabbed {
+        controls.grabbed = want;
+        cursor.visible = !want;
+        cursor.grab_mode = if want { CursorGrabMode::Locked } else { CursorGrabMode::None };
+    }
+}
+
+fn interact(
+    mut commands: Commands,
+    keys: Res<ButtonInput<KeyCode>>,
+    decks: Query<&Deck>,
+    parents: Query<&ChildOf>,
+    mut controls: ResMut<Controls>,
+    mut player: Single<(Entity, &mut Player, &mut Transform, &ChildOf)>,
+) {
+    let (player_e, ref mut p, ref mut tf, parent) = *player;
+    let deck_e = parent.parent();
+    let Ok(deck) = decks.get(deck_e) else { return };
+    controls.near_chair = None;
+    controls.near_hatch = None;
+    // A hatch works when the deck on the other end is docked to this one.
+    let linked = |target: Entity| {
+        parents.get(target).is_ok_and(|c| c.parent() == deck_e) || parents.get(deck_e).is_ok_and(|c| c.parent() == target)
+    };
+    let mut hatch_use = None;
+    if p.mode == Mode::Walking {
+        for h in &deck.hatches {
+            let Some(target) = h.target else { continue };
+            if linked(target) && Vec2::new(tf.translation.x - h.pos.x, tf.translation.z - h.pos.z).length() < 1.0 {
+                controls.near_hatch = Some(h.label);
+                hatch_use = Some((target, h.arrive));
+            }
+        }
+    }
+    if p.mode == Mode::Walking {
+        for c in &deck.chairs {
+            let d = Vec2::new(tf.translation.x - c.x, tf.translation.z - c.z).length();
+            if d < 1.5 {
+                controls.near_chair = Some(*c);
+            }
+        }
+    }
+    tf.rotation = Quat::from_rotation_y(p.yaw);
+    if controls.scripted {
+        return;
+    }
+    if keys.just_pressed(KeyCode::KeyV) {
+        controls.external = !controls.external;
+    }
+    if !keys.just_pressed(KeyCode::KeyF) {
+        return;
+    }
+    if let (Some((target, arrive)), None) = (hatch_use, controls.near_chair) {
+        commands.entity(player_e).insert(ChildOf(target));
+        tf.translation = arrive;
+        controls.near_hatch = None;
+        return;
+    }
+    match (p.mode, controls.near_chair) {
+        (Mode::Walking, Some(chair)) => {
+            p.mode = Mode::Piloting;
+            p.seat = chair;
+            p.yaw = 0.0;
+            p.body_yaw = 0.0;
+            p.pitch = 0.0;
+            tf.translation = chair;
+            controls.aim = Vec2::ZERO;
+        }
+        (Mode::Piloting, _) => {
+            p.mode = Mode::Walking;
+            // Step out behind the seat, still facing forward.
+            tf.translation = p.seat + Vec3::new(0.0, 0.0, 0.9);
+        }
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk(
+    mut commands: Commands,
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<AccumulatedMouseMotion>,
+    controls: Res<Controls>,
+    gear: Res<crate::gear::Gear>,
+    decks: Query<(Entity, &Deck, &GlobalTransform)>,
+    parents: Query<&ChildOf, Without<Player>>,
+    mut player: Single<(Entity, &mut Player, &mut Transform, &ChildOf, &crate::combat::Health)>,
+) {
+    let (player_e, ref mut p, ref mut tf, parent, hp) = *player;
+    if p.mode != Mode::Walking || !hp.alive() {
+        return;
+    }
+    let Ok((deck_e, deck, deck_gt)) = decks.get(parent.parent()) else { return };
+    let dt = time.delta_secs().min(0.05);
+    if controls.grabbed {
+        p.yaw -= mouse.delta.x * LOOK_SENS;
+        p.pitch = (p.pitch - mouse.delta.y * LOOK_SENS).clamp(-1.45, 1.45);
+    }
+    tf.rotation = Quat::from_rotation_y(p.yaw);
+
+    let mut input = Vec2::ZERO;
+    let live = !controls.scripted;
+    if live {
+        input.y += keys.pressed(KeyCode::KeyW) as i32 as f32 - keys.pressed(KeyCode::KeyS) as i32 as f32;
+        input.x += keys.pressed(KeyCode::KeyD) as i32 as f32 - keys.pressed(KeyCode::KeyA) as i32 as f32;
+    }
+    let input = input.normalize_or_zero();
+    let grounded = p.hop <= p.stand + 0.01 && p.vy <= 0.0;
+
+    // Crouch (Ctrl, hold), jump (Space), combat roll (R).
+    let crouch_want = if live && keys.pressed(KeyCode::ControlLeft) && p.roll < 0.0 { 1.0 } else { 0.0 };
+    p.crouch += (crouch_want - p.crouch) * (dt * 10.0).min(1.0);
+    if live && keys.just_pressed(KeyCode::Space) && grounded && p.roll < 0.0 && p.crouch < 0.5 {
+        p.vy = if gear.jump_jets { 7.5 } else { 4.6 };
+    }
+    if live && keys.just_pressed(KeyCode::KeyR) && grounded && p.roll < 0.0 {
+        let dir = if input == Vec2::ZERO { Vec2::new(0.0, 1.0) } else { input };
+        p.roll = 0.0;
+        p.roll_dir = dir;
+    }
+    p.vy -= 9.8 * dt;
+    p.hop = (p.hop + p.vy * dt).max(p.stand);
+    if p.hop <= p.stand {
+        p.vy = p.vy.max(0.0);
+    }
+    // Head against the ceiling: stop rising.
+    let here_xz = tf.translation.xz();
+    if let Some(ceil) = deck.ceiling_at(here_xz) {
+        let headroom = ceil - deck.ground_y(here_xz) - (1.85 - 0.7 * p.crouch);
+        if p.hop > headroom.max(p.stand) {
+            p.hop = headroom.max(p.stand);
+            p.vy = p.vy.min(0.0);
+        }
+    }
+
+    let mut speed = if keys.pressed(KeyCode::ShiftLeft) && p.crouch < 0.5 { RUN_SPEED } else { WALK_SPEED };
+    speed *= 1.0 - 0.55 * p.crouch;
+    let mut wish = (tf.rotation * Vec3::NEG_Z * input.y + tf.rotation * Vec3::X * input.x) * speed;
+    if p.roll >= 0.0 {
+        // Committed to the roll: fast and in a straight line.
+        p.roll += dt / 0.65;
+        let d = p.roll_dir;
+        wish = (tf.rotation * Vec3::NEG_Z * d.y + tf.rotation * Vec3::X * d.x) * 6.5 * (1.0 - p.roll * 0.5);
+        if p.roll >= 1.0 {
+            p.roll = -1.0;
+        }
+    }
+
+    let target = if input == Vec2::ZERO { 0.0 } else { 1.0 };
+    p.moving += (target - p.moving) * (dt * 8.0).min(1.0);
+    p.bob += dt * speed * 2.4 * p.moving;
+    if !controls.external || gear.item != crate::gear::Item::Hands {
+        p.body_yaw = p.yaw;
+    } else if input != Vec2::ZERO || p.roll >= 0.0 {
+        // In third person the body turns to face where it's moving.
+        let want = (-wish.x).atan2(-wish.z);
+        let diff = (want - p.body_yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        p.body_yaw += diff * (dt * 10.0).min(1.0);
+    }
+
+    let old = Vec2::new(tf.translation.x, tf.translation.z);
+    let feet = p.hop;
+    let mut pos = resolve_collisions(old + Vec2::new(wish.x, wish.z) * dt, deck, feet);
+    // Ships parked on (or beside) this deck are solid too: collide with their
+    // walls in their own frame, and step aboard once you're on their floor.
+    let here_parent = parents.get(deck_e).ok().map(|c| c.parent());
+    let to_here = deck_gt.affine().inverse();
+    let mut aboard: Option<Entity> = None;
+    for (other_e, other, other_gt) in &decks {
+        if other_e == deck_e {
+            continue;
+        }
+        let op = parents.get(other_e).ok().map(|c| c.parent());
+        let attached = op == Some(deck_e) || (op.is_some() && op == here_parent);
+        if !attached {
+            continue;
+        }
+        let to_other = other_gt.affine().inverse();
+        let q = to_other.transform_point3(deck_gt.transform_point(Vec3::new(pos.x, deck.ground_y(pos), pos.y)));
+        if (q.y - other.ground_y(q.xz())).abs() > 1.5 {
+            continue;
+        }
+        let q2 = resolve_collisions(q.xz(), other, feet);
+        let back = to_here.transform_point3(other_gt.transform_point(Vec3::new(q2.x, q.y, q2.y)));
+        pos = back.xz();
+        if other.on_floor(q2) && !deck.airlocks.iter().any(|a| a.rect.contains(pos)) {
+            aboard = Some(other_e);
+        }
+    }
+    // What's underfoot here: the top of a crate or table you're above, or the floor.
+    p.stand = support(pos, deck, feet);
+    if p.hop < p.stand {
+        p.hop = p.stand;
+        p.vy = p.vy.max(0.0);
+    }
+    let place = |tf: &mut Transform, d: &Deck, xz: Vec2, hop: f32| {
+        tf.translation = Vec3::new(xz.x, d.ground_y(xz) + hop, xz.y);
+    };
+    if aboard.is_none() && deck.on_floor(pos) {
+        place(tf, deck, pos, p.hop);
+        return;
+    }
+    // Off this deck, or stepping aboard: whose floor is here?
+    let world = deck_gt.transform_point(Vec3::new(pos.x, deck.ground_y(pos), pos.y));
+    let mut order: Vec<_> = decks.iter().filter(|(e, ..)| *e != deck_e).collect();
+    order.sort_by_key(|(e, ..)| Some(*e) != aboard);
+    for (other_e, other, other_gt) in order {
+        let local = other_gt.affine().inverse().transform_point3(world);
+        if (local.y - other.ground_y(local.xz())).abs() < 1.0 && other.on_floor(local.xz()) {
+            // Keep facing the same way in the world.
+            let rel = other_gt.rotation().inverse() * deck_gt.rotation();
+            let f = rel * Vec3::NEG_Z;
+            let delta = (-f.x).atan2(-f.z);
+            p.yaw += delta;
+            p.body_yaw += delta;
+            place(tf, other, local.xz(), p.hop);
+            tf.rotation = Quat::from_rotation_y(p.yaw);
+            commands.entity(player_e).insert(ChildOf(other_e));
+            return;
+        }
+    }
+    if deck.on_floor(pos) {
+        place(tf, deck, pos, p.hop);
+        return;
+    }
+    // Nowhere to stand: stay put (but still follow the ground and any jump).
+    let here = tf.translation.xz();
+    place(tf, deck, here, p.hop);
+}
+
+/// How far up you can step without jumping.
+const STEP: f32 = 0.35;
+
+/// Height (above the deck's ground) of the highest thing under you that you
+/// are at or above: box tops you've climbed or jumped onto, else 0.
+fn support(p: Vec2, deck: &Deck, feet: f32) -> f32 {
+    deck.boxes
+        .iter()
+        .zip(&deck.tops)
+        .filter(|(r, top)| **top <= feet + STEP && **top < 2.4 && Rect::from_corners(r.min - RADIUS * 0.5, r.max + RADIUS * 0.5).contains(p))
+        .map(|(_, top)| *top)
+        .fold(0.0, f32::max)
+}
+
+/// Pushes a circle of radius [`RADIUS`] out of every collider that's taller
+/// than where your feet are (low things you're above, you walk over).
+fn resolve_collisions(mut p: Vec2, deck: &Deck, feet: f32) -> Vec2 {
+    let closed: Vec<Rect> = deck.airlocks.iter().filter(|a| !a.open).map(|a| a.rect).collect();
+    let tops: Vec<f32> = deck.tops.iter().copied().chain(closed.iter().map(|_| f32::MAX)).collect();
+    for _ in 0..4 {
+        for (r, top) in deck.boxes.iter().chain(closed.iter()).zip(&tops) {
+            if *top <= feet + STEP {
+                continue;
+            }
+            let closest = p.clamp(r.min, r.max);
+            let d = p - closest;
+            let dist = d.length();
+            if dist < RADIUS {
+                if dist > 1e-5 {
+                    p = closest + d / dist * RADIUS;
+                } else {
+                    let pushes = [
+                        Vec2::new(r.min.x - RADIUS - p.x, 0.0),
+                        Vec2::new(r.max.x + RADIUS - p.x, 0.0),
+                        Vec2::new(0.0, r.min.y - RADIUS - p.y),
+                        Vec2::new(0.0, r.max.y + RADIUS - p.y),
+                    ];
+                    let best = pushes.iter().min_by(|a, b| a.length().total_cmp(&b.length())).unwrap();
+                    p += *best;
+                }
+            }
+        }
+        for (c, r) in &deck.circles {
+            let d = p - *c;
+            let min = r + RADIUS;
+            if d.length_squared() < min * min {
+                p = *c + d.normalize_or(Vec2::X) * min;
+            }
+        }
+    }
+    p
+}
+
+/// The vessel a deck belongs to: the deck itself, or its parent.
+pub fn vessel_of(deck: Entity, is_ship: &Query<(), With<Ship>>, parents: &Query<&ChildOf>) -> Option<Entity> {
+    if is_ship.contains(deck) {
+        return Some(deck);
+    }
+    parents.get(deck).ok().map(|c| c.parent()).filter(|p| is_ship.contains(*p))
+}
+
+fn helm(
+    keys: Res<ButtonInput<KeyCode>>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    mouse: Res<AccumulatedMouseMotion>,
+    mut controls: ResMut<Controls>,
+    player: Single<(&Player, &ChildOf)>,
+    is_ship: Query<(), With<Ship>>,
+    parents: Query<&ChildOf>,
+    mut ships: Query<&mut Ship>,
+) {
+    if controls.scripted {
+        return;
+    }
+    let (player, parent) = *player;
+    // Every vessel without a pilot coasts with engines idle; gyros hold attitude.
+    for mut ship in &mut ships {
+        ship.thrust = Vec3::ZERO;
+        ship.rot_cmd = Vec3::ZERO;
+        ship.braking = false;
+    }
+    if player.mode != Mode::Piloting {
+        return;
+    }
+    let Some(vessel) = vessel_of(parent.parent(), &is_ship, &parents) else { return };
+    let Ok(mut ship) = ships.get_mut(vessel) else { return };
+
+    // Mouse-aim: the cursor stays where you leave it; the ship turns toward
+    // it, faster the further it is from centre.
+    if controls.grabbed {
+        if controls.external && buttons.pressed(MouseButton::Right) {
+            // Orbit the chase camera instead of steering.
+            controls.orbit += Vec2::new(-mouse.delta.x, -mouse.delta.y) * 0.005;
+            controls.orbit.y = controls.orbit.y.clamp(-1.3, 1.3);
+        } else {
+            controls.aim += Vec2::new(mouse.delta.x, mouse.delta.y) / AIM_PIXELS;
+        }
+    }
+    controls.aim = controls.aim.clamp_length_max(1.0);
+    if keys.just_pressed(KeyCode::KeyC) {
+        controls.aim = Vec2::ZERO;
+        controls.orbit = Vec2::ZERO;
+    }
+    let mag = controls.aim.length();
+    let k = ((mag - AIM_DEADZONE) / (1.0 - AIM_DEADZONE)).clamp(0.0, 1.0).powf(1.5);
+    let dir = if mag > 0.0 { controls.aim / mag } else { Vec2::ZERO };
+
+    let axis = |pos: KeyCode, neg: KeyCode| (keys.pressed(pos) as i32 - keys.pressed(neg) as i32) as f32;
+    ship.thrust = Vec3::new(
+        axis(KeyCode::KeyD, KeyCode::KeyA),
+        axis(KeyCode::Space, KeyCode::ControlLeft),
+        axis(KeyCode::KeyS, KeyCode::KeyW),
+    );
+    ship.rot_cmd = Vec3::new(-dir.y * k, -dir.x * k, axis(KeyCode::KeyQ, KeyCode::KeyE));
+    ship.braking = keys.pressed(KeyCode::KeyX);
+    if keys.just_pressed(KeyCode::Tab) {
+        ship.dampers = !ship.dampers;
+    }
+}
+
+#[allow(clippy::type_complexity)]
+fn camera_rig(
+    controls: Res<Controls>,
+    player: Single<(&Player, &Transform, &ChildOf), Without<PlayerCamera>>,
+    decks: Query<(&Deck, &Transform, Has<Ship>), Without<PlayerCamera>>,
+    vessels: Query<&Vessel>,
+    parents: Query<&ChildOf>,
+    mut cam: Single<&mut Transform, With<PlayerCamera>>,
+    status: Res<crate::moon::MoonStatus>,
+    sliced: Query<(), With<crate::universe::Sliced>>,
+) {
+    let (player, ptf, parent) = *player;
+    let deck_e = parent.parent();
+    let Ok((deck, deck_tf, deck_is_vessel)) = decks.get(deck_e) else { return };
+    let tf = &mut *cam;
+    if status.player_dead_t > 0.0 {
+        // Death camera: high over the body, slowly pulling up and away and
+        // turning. If your ship was cut apart, far enough to watch the halves drift.
+        let k = status.player_dead_t;
+        let ease = 1.0 - (-k * 0.55).exp();
+        let vessel = if deck_is_vessel { Some(deck_e) } else { parents.get(deck_e).ok().map(|c| c.parent()) };
+        let cut = vessel.is_some_and(|v| sliced.contains(v));
+        let far = if cut { 80.0 } else { 9.0 };
+        let target = Vec3::new(0.0, 0.3, 0.0);
+        let want = Quat::from_rotation_y(0.5 + k * 0.22) * Vec3::new(0.0, 2.2 + ease * far * 0.7, 1.6 + ease * far);
+        let mut reach = want.length();
+        if !cut {
+            // Stay inside the room.
+            let dir = want / reach;
+            for i in 1..=32 {
+                let d = reach * i as f32 / 32.0;
+                if !camera_clear(deck, ptf.translation + ptf.rotation * (target + dir * d)) {
+                    reach = (d - 0.3).max(0.6);
+                    break;
+                }
+            }
+        }
+        let pos = target + want.normalize() * reach;
+        tf.translation = pos;
+        tf.rotation = Transform::from_translation(pos).looking_at(target, Vec3::Y).rotation;
+        return;
+    }
+    match (player.mode, controls.external) {
+        (Mode::Walking, false) => {
+            let bob = player.bob.sin() * 0.035 * player.moving;
+            let sway = (player.bob * 0.5).sin() * 0.02 * player.moving;
+            let roll = if player.roll >= 0.0 { (player.roll * std::f32::consts::PI).sin() } else { 0.0 };
+            let eye = EYE_STANDING * (1.0 - 0.38 * player.crouch) - roll * 0.9;
+            tf.translation = Vec3::new(sway, eye + bob, 0.0);
+            tf.rotation = Quat::from_rotation_x(player.pitch - roll * 0.5);
+        }
+        (Mode::Walking, true) => {
+            // Over the shoulder, pulled in so it never leaves the room.
+            let pivot = Vec3::new(0.0, 1.55, 0.0);
+            let rot = Quat::from_rotation_x(player.pitch);
+            // Debug: BTF_FRONT_CAM looks at you from the front-left.
+            let front = std::env::var_os("BTF_FRONT_CAM").is_some();
+            let side_cam = std::env::var("BTF_FRONT_CAM").is_ok_and(|v| v == "side");
+            let back_cam = std::env::var("BTF_FRONT_CAM").is_ok_and(|v| v == "back");
+            let want = if back_cam { Quat::from_rotation_y(0.7) * Vec3::new(0.0, 0.1, 2.0) } else if side_cam { Quat::from_rotation_y(-1.57) * Vec3::new(0.0, 0.0, 1.5) } else if front { Quat::from_rotation_y(-2.4) * Vec3::new(0.0, 0.1, 2.2) } else { rot * Vec3::new(0.45, 0.2, 2.8) };
+            let len = want.length();
+            let dir = want / len;
+            let mut reach = len;
+            let steps = 28;
+            for i in 1..=steps {
+                let d = len * i as f32 / steps as f32;
+                let in_deck = ptf.translation + ptf.rotation * (pivot + dir * d);
+                if !camera_clear(deck, in_deck) {
+                    reach = (d - 0.25).max(0.2);
+                    break;
+                }
+            }
+            tf.translation = pivot + dir * reach;
+            tf.rotation = if front { Transform::from_translation(tf.translation).looking_at(pivot - Vec3::Y * 0.4, Vec3::Y).rotation } else { rot };
+        }
+        (Mode::Piloting, false) => {
+            tf.translation = Vec3::new(0.0, EYE_SEATED, -0.05);
+            tf.rotation = Quat::IDENTITY;
+        }
+        (Mode::Piloting, true) => {
+            let vessel = if deck_is_vessel { Some(deck_e) } else { parents.get(deck_e).ok().map(|c| c.parent()) };
+            let chase = vessel
+                .and_then(|v| vessels.get(v).ok())
+                .map(|v| v.chase)
+                .unwrap_or(Vec3::new(0.0, 7.5, 36.0));
+            // Look at the vessel's origin, expressed relative to the seat.
+            let origin_in_deck = if deck_is_vessel { Vec3::ZERO } else { -deck_tf.translation };
+            let target = origin_in_deck - ptf.translation + Vec3::Y * chase.y * 0.3;
+            let orbit = Quat::from_rotation_y(controls.orbit.x) * Quat::from_rotation_x(controls.orbit.y);
+            if controls.orbit.length() < 0.01 {
+                // Default chase view: up and behind, looking well past the
+                // nose, so the ship sits low and you can see what's ahead.
+                let ship = origin_in_deck - ptf.translation;
+                let eye = ship + Vec3::new(chase.x, chase.y * 1.35, chase.z);
+                let ahead = ship + Vec3::new(0.0, chase.y * 0.55, -chase.z * 6.0);
+                tf.translation = eye;
+                tf.look_at(ahead, Vec3::Y);
+            } else {
+                tf.translation = target + orbit * (chase - target);
+                tf.look_at(target, orbit * Vec3::Y);
+            }
+        }
+    }
+}
+
+/// The camera may sit anywhere over this deck's floor, clear of walls.
+fn camera_clear(deck: &Deck, p: Vec3) -> bool {
+    let xz = p.xz();
+    let Some(ceiling) = deck.ceiling_at(xz) else { return false };
+    if p.y < deck.ground_y(xz) + 0.2 || p.y > ceiling - 0.15 {
+        return false;
+    }
+    !deck
+        .boxes
+        .iter()
+        .zip(&deck.tops)
+        .any(|(r, top)| p.y < top + 0.15 && Rect::from_corners(r.min - 0.15, r.max + 0.15).contains(xz))
+}
+
+fn animate_body(
+    controls: Res<Controls>,
+    gear: Res<crate::gear::Gear>,
+    time: Res<Time>,
+    player: Single<&Player>,
+    mut body: Single<(Entity, &mut Transform, &mut Visibility), With<Body>>,
+    children: Query<&Children>,
+    mut joints: Query<(&crate::humanoid::Joint, &mut Transform), Without<Body>>,
+    player_deck: Single<&ChildOf, With<Player>>,
+    no_air: Query<(), With<crate::moon::NoAir>>,
+    mut helmet: Query<&mut Visibility, (With<crate::humanoid::HelmetPart>, Without<Body>, Without<crate::humanoid::HairPart>)>,
+    mut hair: Query<&mut Visibility, (With<crate::humanoid::HairPart>, Without<Body>, Without<crate::humanoid::HelmetPart>)>,
+    status: Res<crate::moon::MoonStatus>,
+) {
+    let dead = status.player_dead_t > 0.0;
+    // In first person the body is hidden (the held-item view has its own hands).
+    let first_person = !controls.external && player.mode == Mode::Walking && !dead;
+    // Helmet on where there's no air; otherwise off, showing face and hair.
+    let suited = no_air.contains(player_deck.parent());
+    for mut v in &mut helmet {
+        v.set_if_neq(if suited && !first_person { Visibility::Inherited } else { Visibility::Hidden });
+    }
+    for mut v in &mut hair {
+        v.set_if_neq(if suited || first_person { Visibility::Hidden } else { Visibility::Inherited });
+    }
+    use crate::humanoid::{walk_pose, Joint, Side};
+    let visible = (controls.external && player.mode == Mode::Walking) || dead;
+    let (body_e, ref mut btf, ref mut vis) = *body;
+    vis.set_if_neq(if visible { Visibility::Inherited } else { Visibility::Hidden });
+    if !visible {
+        return;
+    }
+    if dead {
+        // Crumple, then lie still on your back, limbs thrown out.
+        let k = (status.player_dead_t / 0.7).min(1.0);
+        let k = k * k;
+        // The death animation does the falling; just keep facing the same way.
+        btf.rotation = Quat::from_rotation_y(player.body_yaw - player.yaw);
+        btf.translation.y = 0.0;
+        for e in children.iter_descendants(body_e) {
+            let Ok((joint, mut tf)) = joints.get_mut(e) else { continue };
+            let want = match *joint {
+                Joint::Shoulder(side) => Quat::from_rotation_z(side.sign() * 1.1) * Quat::from_rotation_x(-0.3),
+                Joint::Elbow(_) => Quat::from_rotation_x(0.5),
+                Joint::Hip(Side::Left) => Quat::from_rotation_z(-0.18) * Quat::from_rotation_x(0.1),
+                Joint::Hip(Side::Right) => Quat::from_rotation_z(0.22) * Quat::from_rotation_x(0.35),
+                Joint::Knee(Side::Right) => Quat::from_rotation_x(-0.7),
+                Joint::Neck => Quat::from_rotation_y(0.5) * Quat::from_rotation_x(-0.2),
+                _ => Quat::IDENTITY,
+            };
+            tf.rotation = tf.rotation.slerp(want, k);
+        }
+        return;
+    }
+    let rolling = player.roll >= 0.0;
+    let spin = if rolling { player.roll * std::f32::consts::TAU } else { 0.0 };
+    // The roll and crouch animations move the body; the root only turns.
+    let _ = spin;
+    btf.rotation = Quat::from_rotation_y(player.body_yaw - player.yaw);
+    // Roll pivots around the body's middle; crouch lowers the hips.
+    let tuck = if rolling { 1.0 } else { player.crouch.max((player.hop * 2.0).min(0.6)) };
+    btf.translation.y = 0.0;
+    let breathe = (time.elapsed_secs() * 1.6).sin();
+    let armed = gear.item != crate::gear::Item::Hands;
+    let two_handed = matches!(gear.item, crate::gear::Item::Carbine | crate::gear::Item::Relic);
+    for e in children.iter_descendants(body_e) {
+        let Ok((joint, mut tf)) = joints.get_mut(e) else { continue };
+        tf.rotation = match *joint {
+            // Holding something: right arm raised to aim along the look direction.
+            Joint::Shoulder(Side::Right) if armed => {
+                Quat::from_rotation_x(std::f32::consts::FRAC_PI_2 + player.pitch * 0.8) * Quat::from_rotation_z(-0.05)
+            }
+            Joint::Elbow(Side::Right) if armed => Quat::from_rotation_x(0.05),
+            // Long guns: the off hand comes across to the foregrip.
+            Joint::Shoulder(Side::Left) if two_handed => {
+                Quat::from_rotation_x(std::f32::consts::FRAC_PI_2 * 0.85 + player.pitch * 0.8) * Quat::from_rotation_z(0.55)
+            }
+            Joint::Elbow(Side::Left) if two_handed => Quat::from_rotation_x(0.75),
+            j => {
+                let base = walk_pose(j, player.bob, player.moving * (1.0 - tuck), breathe);
+                // Bend for crouching, tucking mid-jump and rolling.
+                let bend = match j {
+                    Joint::Hip(_) => Quat::from_rotation_x(1.3 * tuck),
+                    Joint::Knee(_) => Quat::from_rotation_x(-2.0 * tuck),
+                    Joint::Ankle(_) => Quat::from_rotation_x(0.6 * tuck),
+                    Joint::Spine => Quat::from_rotation_x(-0.45 * tuck),
+                    Joint::Shoulder(Side::Left) => Quat::from_rotation_x(0.8 * tuck),
+                    _ => Quat::IDENTITY,
+                };
+                bend * base
+            }
+        };
+    }
+}

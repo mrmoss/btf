@@ -1,0 +1,462 @@
+//! Aliens made by modding the human base model at runtime.
+//!
+//! A [`Morph`] says how to change a body: bone proportions (head, chest,
+//! arms, legs, hands), skin colour and pattern, how glossy the skin is, a hue
+//! shift for the clothes, and bits bolted onto the head (crests, horns, tusks,
+//! compound eyes, mandibles, antennae, frills...). Skin textures are generated
+//! when first needed by recolouring the baked outfit through its skin/cloth
+//! mask. Each new game also rolls a few never-before-seen species.
+
+use bevy::{
+    asset::RenderAssetUsages,
+    image::{CompressedImageFormats, ImageSampler, ImageType},
+    light::NotShadowCaster,
+    prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+};
+
+use crate::{
+    meshes::{profile, spline, tube},
+    rig::{Kit, Sex},
+    textures::{fbm3, hash3},
+};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Pattern {
+    Plain,
+    Spots,
+    Stripes,
+    Scales,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Extra {
+    Crest(Color),
+    Horns,
+    Tusks,
+    BrowPlate,
+    CompoundEyes,
+    Mandibles,
+    Antennae,
+    Frill(Color),
+    ThirdEye(Color),
+    GlowEyes(Color),
+}
+
+#[derive(Component, Clone, Debug)]
+pub struct Morph {
+    /// Identifies the generated skin texture (same key, same texture).
+    pub key: u32,
+    pub head: f32,
+    pub chest: f32,
+    pub arms: f32,
+    pub legs: f32,
+    pub hands: f32,
+    pub skin: Color,
+    pub pattern: Pattern,
+    pub pattern_color: Color,
+    /// 0 = matte hide, 1 = glossy chitin.
+    pub gloss: f32,
+    /// Clothing hue rotation in degrees.
+    pub cloth_hue: f32,
+    pub extras: Vec<Extra>,
+    /// Belly and hip width (1 = average; up to ~1.4 heavy, ~0.8 slight).
+    pub girth: f32,
+    /// A second pair of arms, below the first.
+    pub arms4: bool,
+    /// Neck length (1 = human).
+    pub neck: f32,
+    /// A tail, in this colour.
+    pub tail: Option<Color>,
+}
+
+impl Morph {
+    /// Tall, slender, blue-grey, a swept crest.
+    pub fn tessari(variant: u32) -> Self {
+        let crest = [Color::srgb(0.8, 0.45, 0.15), Color::srgb(0.25, 0.6, 0.85), Color::srgb(0.7, 0.2, 0.4)][variant as usize % 3];
+        Self {
+            key: 100 + variant % 3,
+            head: 1.0,
+            chest: 0.92,
+            arms: 1.08,
+            legs: 1.06,
+            hands: 1.15,
+            skin: Color::srgb(0.45, 0.56, 0.66),
+            pattern: Pattern::Stripes,
+            pattern_color: Color::srgb(0.3, 0.38, 0.5),
+            gloss: 0.2,
+            cloth_hue: 150.0,
+            extras: vec![Extra::Crest(crest), Extra::GlowEyes(Color::srgb(0.6, 0.9, 1.0))],
+            girth: 0.9,
+            arms4: false,
+            neck: 1.7,
+            tail: None,
+        }
+    }
+
+    /// Heavy-worlders: broad, ochre, spotted, tusked, brow-plated.
+    pub fn vorr(variant: u32) -> Self {
+        Self {
+            key: 200 + variant % 2,
+            head: 1.12,
+            chest: 1.22,
+            arms: 1.12,
+            legs: 1.05,
+            hands: 1.2,
+            skin: Color::srgb(0.58, 0.38, 0.2),
+            pattern: Pattern::Spots,
+            pattern_color: Color::srgb(0.28, 0.16, 0.08),
+            gloss: 0.1,
+            cloth_hue: if variant % 2 == 0 { -20.0 } else { 40.0 },
+            extras: vec![Extra::Tusks, Extra::BrowPlate, Extra::Horns],
+            girth: 1.25,
+            arms4: false,
+            neck: 0.8,
+            tail: Some(Color::srgb(0.5, 0.33, 0.18)),
+        }
+    }
+
+    /// Chitinous insectoids: glossy dark green, compound eyes, mandibles, antennae.
+    pub fn ixil(variant: u32) -> Self {
+        Self {
+            key: 300 + variant % 2,
+            head: 1.22,
+            chest: 0.86,
+            arms: 1.1,
+            legs: 1.0,
+            hands: 1.25,
+            skin: Color::srgb(0.1, 0.22, 0.14),
+            pattern: Pattern::Scales,
+            pattern_color: Color::srgb(0.05, 0.12, 0.08),
+            gloss: 0.85,
+            cloth_hue: if variant % 2 == 0 { 220.0 } else { 280.0 },
+            extras: vec![Extra::CompoundEyes, Extra::Mandibles, Extra::Antennae],
+            girth: 0.85,
+            arms4: true,
+            neck: 1.15,
+            tail: None,
+        }
+    }
+
+    /// An ordinary human, varied: skin tone, build, and the colour of their
+    /// clothes. `uniform` keeps the clothes as issued (guards).
+    pub fn human(seed: u32, uniform: bool) -> Self {
+        let r = |k: i32| hash3(seed as i32, k, 23, 811);
+        const TONES: [(f32, f32, f32); 5] = [(0.86, 0.68, 0.57), (0.76, 0.57, 0.45), (0.62, 0.44, 0.32), (0.47, 0.32, 0.22), (0.33, 0.22, 0.15)];
+        let tone = (r(0) * TONES.len() as f32) as usize % TONES.len();
+        let (sr, sg, sb) = TONES[tone];
+        let hue = if uniform { 0 } else { (r(1) * 4.0) as u32 % 4 };
+        Self {
+            // Textures are shared between people with the same tone and clothing hue.
+            key: 500 + tone as u32 * 10 + hue,
+            head: 0.93 + r(2) * 0.14,
+            chest: 0.85 + r(3) * 0.35,
+            arms: 0.94 + r(4) * 0.12,
+            legs: 0.9 + r(5) * 0.18,
+            hands: 1.0,
+            girth: 0.82 + r(6).powf(1.6) * 0.6,
+            skin: Color::srgb(sr, sg, sb),
+            pattern: Pattern::Plain,
+            pattern_color: Color::srgb(sr, sg, sb),
+            gloss: 0.05,
+            cloth_hue: [0.0, 35.0, -40.0, 160.0][hue as usize],
+            extras: Vec::new(),
+            arms4: false,
+            neck: 1.0,
+            tail: None,
+        }
+    }
+
+    /// A species nobody has catalogued: rolled from the universe seed.
+    pub fn random(seed: u32) -> Self {
+        let r = |k: i32| hash3(seed as i32, k, 17, 404);
+        let hue = r(0) * 360.0;
+        let skin = Color::hsl(hue, 0.25 + r(1) * 0.45, 0.25 + r(2) * 0.3);
+        let accent = Color::hsl((hue + 120.0 + r(3) * 120.0) % 360.0, 0.7, 0.5);
+        let pattern = [Pattern::Plain, Pattern::Spots, Pattern::Stripes, Pattern::Scales][(r(4) * 4.0) as usize % 4];
+        let pool = [
+            Extra::Crest(accent),
+            Extra::Horns,
+            Extra::Tusks,
+            Extra::BrowPlate,
+            Extra::CompoundEyes,
+            Extra::Mandibles,
+            Extra::Antennae,
+            Extra::Frill(accent),
+            Extra::ThirdEye(accent),
+            Extra::GlowEyes(accent),
+        ];
+        let mut extras = Vec::new();
+        for (k, e) in pool.iter().enumerate() {
+            if r(10 + k as i32) < 0.28 {
+                extras.push(*e);
+            }
+        }
+        if extras.is_empty() {
+            extras.push(pool[(r(30) * pool.len() as f32) as usize % pool.len()]);
+        }
+        Self {
+            key: 1000 + seed % 100_000,
+            head: 0.92 + r(5) * 0.25,
+            chest: 0.85 + r(6) * 0.4,
+            arms: 0.9 + r(7) * 0.3,
+            legs: 0.9 + r(8) * 0.2,
+            hands: 0.9 + r(9) * 0.45,
+            skin,
+            pattern,
+            pattern_color: skin.darker(0.12),
+            gloss: r(31),
+            cloth_hue: r(32) * 360.0,
+            extras,
+            girth: 0.85 + r(37) * 0.45,
+            arms4: r(33) < 0.35,
+            neck: if r(34) < 0.3 { 1.4 + r(35) * 0.5 } else { 0.9 + r(35) * 0.2 },
+            tail: (r(36) < 0.4).then_some(skin),
+        }
+    }
+
+    /// Bone scales by name (non-uniform: necks stretch along their length).
+    pub fn bone_scale3(&self, bone: &str) -> Option<Vec3> {
+        match bone {
+            // The neck bone runs along its local Y; stretch it, and squash the
+            // head back so it isn't stretched too.
+            "neck_01" if self.neck != 1.0 => Some(Vec3::new(1.0, self.neck, 1.0)),
+            // Girth: a wider middle and heavier legs; the chest above is
+            // scaled back so shoulders, arms and head stay in proportion.
+            "spine_01" if self.girth != 1.0 => Some(Vec3::new(self.girth, 1.0, self.girth)),
+            "spine_03" if self.girth != 1.0 => Some(Vec3::new(self.chest / self.girth.sqrt(), self.chest, self.chest / self.girth.sqrt())),
+            "thigh_l" | "thigh_r" if self.girth != 1.0 => Some(Vec3::new(self.legs * self.girth.sqrt(), self.legs, self.legs * self.girth.sqrt())),
+            "Head" => Some(Vec3::new(self.head, self.head / self.neck, self.head)),
+            _ => self.bone_scale(bone).map(Vec3::splat),
+        }
+    }
+
+    /// Bone scales by name.
+    pub fn bone_scale(&self, bone: &str) -> Option<f32> {
+        Some(match bone {
+            "Head" => self.head,
+            "spine_03" => self.chest,
+            "upperarm_l" | "upperarm_r" => self.arms,
+            "thigh_l" | "thigh_r" => self.legs,
+            "hand_l" | "hand_r" => self.hands / self.arms.max(0.01),
+            _ => return None,
+        })
+    }
+}
+
+/// A made-up species name from a seed: two or three syllables.
+pub fn species_name(seed: u32) -> String {
+    const A: [&str; 16] = ["Kesh", "Vael", "Oru", "Thrax", "Ilu", "Zan", "Mor", "Quel", "Ryss", "Ath", "Gul", "Sei", "Brak", "Nym", "Ost", "Yrr"];
+    const B: [&str; 12] = ["ari", "en", "oth", "ix", "una", "esh", "ar", "ul", "ai", "ok", "ith", "ae"];
+    let r = |k: i32| (hash3(seed as i32, k, 3, 77) * 1000.0) as usize;
+    let mut s = format!("{}{}", A[r(0) % A.len()], B[r(1) % B.len()]);
+    if r(2) % 3 == 0 {
+        s += &format!("'{}", B[r(3) % B.len()]);
+    }
+    s.to_uppercase()
+}
+
+/// This universe's random seed (a new one each run, or BTF_SEED=<n>).
+#[derive(Resource, Clone, Copy)]
+pub struct UniverseSeed(pub u32);
+
+impl Default for UniverseSeed {
+    fn default() -> Self {
+        let seed = std::env::var("BTF_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| {
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() ^ d.as_secs() as u32).unwrap_or(7)
+        });
+        Self(seed)
+    }
+}
+
+fn asset_root() -> std::path::PathBuf {
+    crate::assets_dir()
+}
+
+fn read_rgba(path: &std::path::Path, srgb: bool) -> Option<(Vec<u8>, u32, u32)> {
+    let fail = |why: &str| {
+        warn!("alien skin: {why}: {}", path.display());
+        None
+    };
+    let Ok(bytes) = std::fs::read(path) else { return fail("can't read") };
+    let ext = path.extension()?.to_str()?;
+    let img = match Image::from_buffer(&bytes, ImageType::Extension(ext), CompressedImageFormats::NONE, srgb, ImageSampler::Default, RenderAssetUsages::default()) {
+        Ok(i) => i,
+        Err(e) => return fail(&format!("can't decode ({e})")),
+    };
+    let format = img.texture_descriptor.format;
+    let img = if matches!(format, TextureFormat::Rgba8UnormSrgb | TextureFormat::Rgba8Unorm) {
+        img
+    } else {
+        match img.convert(if srgb { TextureFormat::Rgba8UnormSrgb } else { TextureFormat::Rgba8Unorm }) {
+            Some(i) => i,
+            None => return fail(&format!("can't convert from {format:?}")),
+        }
+    };
+    let (w, h) = (img.width(), img.height());
+    match img.data {
+        Some(d) => Some((d, w, h)),
+        None => fail("no pixel data"),
+    }
+}
+
+/// The outfit texture for (sex, kit), with alien skin painted through the mask
+/// and the clothes hue-shifted. Half resolution (1024²) to keep memory sane.
+pub fn alien_texture(sex: Sex, kit: Kit, m: &Morph) -> Option<Image> {
+    let sex_s = match sex {
+        Sex::Male => "male",
+        Sex::Female => "female",
+    };
+    let base = asset_root().join("quaternius/outfits").join(format!("{sex_s}_{}", kit.file()));
+    let (color, cw, ch) = read_rgba(&base.with_file_name(format!("{sex_s}_{}_color.jpg", kit.file())), true)?;
+    let (mask, mw, mh) = read_rgba(&base.with_file_name(format!("{sex_s}_{}_mask.png", kit.file())), false)?;
+    let (w, h) = (mw, mh);
+    let step = (cw / w).max(1);
+    let skin = m.skin.to_srgba();
+    let spot = m.pattern_color.to_srgba();
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            // Downsample the colour map to the mask's resolution.
+            let (sx, sy) = ((x * step).min(cw - 1), (y * step).min(ch - 1));
+            let ci = ((sy * cw + sx) * 4) as usize;
+            let c = Vec3::new(color[ci] as f32, color[ci + 1] as f32, color[ci + 2] as f32) / 255.0;
+            let mi = ((y * w + x) * 4) as usize;
+            let (ks, kc) = (mask[mi] as f32 / 255.0, mask[mi + 1] as f32 / 255.0);
+            let mut px = c;
+            if ks > 0.0 {
+                // Keep the painted shading, swap the colour.
+                let lum = c.dot(Vec3::new(0.3, 0.55, 0.15));
+                let shade = (lum / 0.5).powf(0.8).clamp(0.3, 1.6);
+                let uv = Vec3::new(x as f32 / w as f32, y as f32 / h as f32, 0.0);
+                let p = match m.pattern {
+                    Pattern::Plain => 0.0,
+                    Pattern::Spots => ((fbm3(uv * 38.0, 2, m.key) - 0.55) * 8.0).clamp(0.0, 1.0),
+                    Pattern::Stripes => (((uv.y * 90.0 + fbm3(uv * 12.0, 3, m.key) * 14.0).sin() - 0.3) * 2.0).clamp(0.0, 1.0),
+                    Pattern::Scales => {
+                        let q = uv.truncate() * 160.0;
+                        let cell = (q - q.round()).length();
+                        (cell * 2.4).clamp(0.0, 1.0) * 0.8
+                    }
+                };
+                let tint = Vec3::new(skin.red, skin.green, skin.blue).lerp(Vec3::new(spot.red, spot.green, spot.blue), p);
+                let alien = tint * shade;
+                px = px.lerp(alien, ks);
+            }
+            if kc > 0.0 && m.cloth_hue != 0.0 {
+                let shifted: Srgba = Hsla::from(Srgba::new(c.x, c.y, c.z, 1.0)).rotate_hue(m.cloth_hue).into();
+                px = px.lerp(Vec3::new(shifted.red, shifted.green, shifted.blue), kc);
+            }
+            out[mi] = (px.x.clamp(0.0, 1.0) * 255.0) as u8;
+            out[mi + 1] = (px.y.clamp(0.0, 1.0) * 255.0) as u8;
+            out[mi + 2] = (px.z.clamp(0.0, 1.0) * 255.0) as u8;
+            out[mi + 3] = 255;
+        }
+    }
+    Some(Image::new(
+        Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        out,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    ))
+}
+
+/// Builds the head attachments in the model's own (T-pose) space: head about
+/// y = 1.70, face toward +Z. The caller parents the result to the head bone.
+pub fn spawn_extras(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, parent: Entity, m: &Morph) {
+    fn mat(materials: &mut Assets<StandardMaterial>, c: Color, rough: f32, metal: f32) -> Handle<StandardMaterial> {
+        materials.add(StandardMaterial { base_color: c, perceptual_roughness: rough, metallic: metal, ..default() })
+    }
+    fn glow(materials: &mut Assets<StandardMaterial>, c: Color) -> Handle<StandardMaterial> {
+        let l = c.to_linear();
+        materials.add(StandardMaterial { base_color: c, emissive: LinearRgba::rgb(l.red * 6.0, l.green * 6.0, l.blue * 6.0), ..default() })
+    }
+    fn put(commands: &mut Commands, meshes: &mut Assets<Mesh>, parent: Entity, mesh: Mesh, mat: &Handle<StandardMaterial>, t: Transform) {
+        commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat.clone()), t, ChildOf(parent)));
+    }
+    fn curve(pts: &[Vec3], r0: f32, r1: f32) -> Mesh {
+        let p = spline(pts, 4);
+        let n = p.len();
+        tube(&p, &profile(&[Vec2::splat(r0), Vec2::splat(r1)], n), 8)
+    }
+    let bone = mat(materials, Color::srgb(0.85, 0.8, 0.68), 0.35, 0.0);
+    let skin = mat(materials, m.skin, 0.9 - m.gloss * 0.7, m.gloss * 0.3);
+    let dark = mat(materials, m.pattern_color, 0.5, 0.2);
+    let v = Vec3::new;
+    for e in &m.extras {
+        match *e {
+            Extra::Crest(c) => {
+                let crest = mat(materials, c, 0.45, 0.0);
+                let p = spline(&[v(0.0, 1.79, 0.06), v(0.0, 1.9, -0.02), v(0.0, 1.92, -0.12), v(0.0, 1.84, -0.24)], 4);
+                let n = p.len();
+                put(commands, meshes, parent, tube(&p, &profile(&[Vec2::new(0.012, 0.03), Vec2::new(0.012, 0.07), Vec2::new(0.008, 0.05), Vec2::new(0.003, 0.01)], n), 8), &crest, Transform::default());
+            }
+            Extra::Horns => {
+                for s in [-1.0f32, 1.0] {
+                    put(commands, meshes, parent, curve(&[v(s * 0.055, 1.8, 0.02), v(s * 0.11, 1.87, -0.03), v(s * 0.12, 1.95, -0.12)], 0.02, 0.004), &bone, Transform::default());
+                }
+            }
+            Extra::Tusks => {
+                for s in [-1.0f32, 1.0] {
+                    put(commands, meshes, parent, curve(&[v(s * 0.03, 1.625, 0.085), v(s * 0.045, 1.655, 0.11), v(s * 0.04, 1.69, 0.12)], 0.011, 0.002), &bone, Transform::default());
+                }
+            }
+            Extra::BrowPlate => {
+                put(commands, meshes, parent, Cuboid::new(0.15, 0.028, 0.05).into(), &dark, Transform::from_xyz(0.0, 1.755, 0.085).with_rotation(Quat::from_rotation_x(-0.3)));
+            }
+            Extra::CompoundEyes => {
+                let eye = materials.add(StandardMaterial { base_color: Color::srgb(0.08, 0.02, 0.12), perceptual_roughness: 0.05, metallic: 0.6, emissive: LinearRgba::rgb(0.2, 0.05, 0.3), ..default() });
+                for s in [-1.0f32, 1.0] {
+                    commands.spawn((Mesh3d(meshes.add(Sphere::new(1.0).mesh().ico(2).unwrap())), MeshMaterial3d(eye.clone()), Transform::from_xyz(s * 0.042, 1.71, 0.072).with_scale(v(0.032, 0.04, 0.028)), ChildOf(parent)));
+                }
+            }
+            Extra::Mandibles => {
+                for s in [-1.0f32, 1.0] {
+                    put(commands, meshes, parent, curve(&[v(s * 0.035, 1.63, 0.07), v(s * 0.045, 1.6, 0.11), v(s * 0.012, 1.585, 0.13)], 0.009, 0.003), &dark, Transform::default());
+                }
+            }
+            Extra::Antennae => {
+                for s in [-1.0f32, 1.0] {
+                    put(commands, meshes, parent, curve(&[v(s * 0.025, 1.8, 0.06), v(s * 0.07, 1.93, 0.08), v(s * 0.13, 2.0, 0.02)], 0.005, 0.002), &skin, Transform::default());
+                }
+            }
+            Extra::Frill(c) => {
+                let frill = materials.add(StandardMaterial { base_color: c, perceptual_roughness: 0.6, double_sided: true, cull_mode: None, ..default() });
+                commands.spawn((
+                    Mesh3d(meshes.add(Cylinder::new(0.17, 0.006))),
+                    MeshMaterial3d(frill),
+                    Transform::from_xyz(0.0, 1.72, -0.06).with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2 - 0.25)),
+                    NotShadowCaster,
+                    ChildOf(parent),
+                ));
+            }
+            Extra::ThirdEye(c) => {
+                let g = glow(materials, c);
+                put(commands, meshes, parent, Sphere::new(0.012).into(), &g, Transform::from_xyz(0.0, 1.765, 0.092));
+            }
+            Extra::GlowEyes(c) => {
+                let g = glow(materials, c);
+                for s in [-1.0f32, 1.0] {
+                    put(commands, meshes, parent, Sphere::new(0.011).into(), &g, Transform::from_xyz(s * 0.032, 1.705, 0.083));
+                }
+            }
+        }
+    }
+}
+
+/// A tail from the base of the spine, in the model's T-pose space (the caller
+/// parents it to the pelvis).
+pub fn spawn_tail(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, parent: Entity, m: &Morph) {
+    let Some(c) = m.tail else { return };
+    let v = Vec3::new;
+    let path = spline(&[v(0.0, 0.95, -0.12), v(0.0, 0.78, -0.42), v(0.0, 0.45, -0.75), v(0.0, 0.2, -1.1), v(0.0, 0.12, -1.35)], 5);
+    let n = path.len();
+    let mat = materials.add(StandardMaterial { base_color: c, perceptual_roughness: 0.9 - m.gloss * 0.6, metallic: m.gloss * 0.2, ..default() });
+    commands.spawn((
+        Mesh3d(meshes.add(tube(&path, &profile(&[Vec2::splat(0.1), Vec2::splat(0.08), Vec2::splat(0.055), Vec2::splat(0.03), Vec2::splat(0.006)], n), 10))),
+        MeshMaterial3d(mat),
+        Transform::default(),
+        ChildOf(parent),
+    ));
+}
