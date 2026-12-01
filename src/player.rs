@@ -21,7 +21,8 @@ pub struct PlayerPlugin;
 
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Controls>()
+        // Start in third person.
+        app.insert_resource(Controls { external: true, ..default() })
             .init_resource::<BodyType>()
             .init_resource::<ForceBody>()
             .add_systems(PostStartup, spawn_player)
@@ -91,6 +92,12 @@ pub struct Controls {
     pub near_hatch: Option<&'static str>,
     /// Set by the debug screenshot script to stop real input interfering.
     pub scripted: bool,
+    /// The outfitter is open: the camera circles in front of you.
+    pub customize: bool,
+    pub spin: f32,
+    pub tilt: f32,
+    /// Outfitter camera distance (0 = default).
+    pub zoom: f32,
 }
 
 pub const EYE_STANDING: f32 = 1.65;
@@ -114,9 +121,18 @@ pub fn spawn_player(
 ) {
     let species = std::env::var("BTF_LOOK").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     let outfit = std::env::var("BTF_OUTFIT").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-    commands.insert_resource(PlayerLook { seed: seed.0, species, outfit });
+    let mut look = PlayerLook { seed: seed.0, species, outfit, ..default() };
+    // BTF_CFG=helmet,armour,boots,primary,secondary,plate,lights (testing the outfitter).
+    if let Ok(v) = std::env::var("BTF_CFG") {
+        let n: Vec<u8> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+        if n.len() == 7 {
+            (look.helmet, look.armour, look.boots, look.primary, look.secondary, look.plate, look.lights) = (n[0], n[1], n[2], n[3], n[4], n[5], n[6]);
+        }
+    }
+    commands.insert_resource(look);
     // A different you every game.
-    *body_type = [BodyType::Male, BodyType::Female, BodyType::Androgynous][(crate::textures::hash3(seed.0 as i32, 1, 2, 77) * 3.0) as usize % 3];
+    // You start male (B cycles body types, K rolls a new look).
+    *body_type = BodyType::Male;
     let player = commands
         .spawn((
             Name::new("Player"),
@@ -156,7 +172,7 @@ pub fn spawn_player(
             )],
         ))
         .id();
-    spawn_body(&mut commands, player, &mut meshes, &mut materials, *body_type, seed.0, PlayerLook { seed: seed.0, species, outfit }.morph(seed.0));
+    spawn_body(&mut commands, player, &mut meshes, &mut materials, *body_type, seed.0, look.morph(seed.0));
 }
 
 /// Body types, cycled with B.
@@ -239,13 +255,23 @@ fn spawn_body(commands: &mut Commands, player: Entity, meshes: &mut Assets<Mesh>
 }
 
 /// How you look: K rolls a new one (body, hair, skin, build, and species).
-#[derive(Resource, Clone, Copy, PartialEq, Debug)]
+#[derive(Resource, Clone, Copy, PartialEq, Debug, Default)]
 pub struct PlayerLook {
     pub seed: u32,
     /// 0 human, 1 Tessari, 2 Vorr, 3 this game's unknown species.
     pub species: u8,
     /// Which of your outfits you're wearing (O cycles).
     pub outfit: u8,
+    /// Customizer overrides (0 = the outfit's own): helmet style, armour
+    /// style, boots, and palette colours for the main fabric, the trim,
+    /// the plates and the lights.
+    pub helmet: u8,
+    pub armour: u8,
+    pub boots: u8,
+    pub primary: u8,
+    pub secondary: u8,
+    pub plate: u8,
+    pub lights: u8,
 }
 
 impl PlayerLook {
@@ -287,6 +313,14 @@ fn change_body(
     mut look: ResMut<PlayerLook>,
     mut rolls: Local<u32>,
 ) {
+    // Changed from the outfitter: rebuild with the new look.
+    if look.is_changed() && !look.is_added() && controls.customize {
+        for e in &body {
+            commands.entity(e).despawn();
+        }
+        spawn_body(&mut commands, *player, &mut meshes, &mut materials, *body_type, look.seed, look.morph(seed.0));
+        return;
+    }
     if !controls.scripted && walker.mode == Mode::Walking && keys.just_pressed(KeyCode::KeyO) {
         // Next outfit: rebuild the body (its clothes are cut to fit it).
         look.outfit = (look.outfit + 1) % crate::clothes::PLAYER_OUTFITS as u8;
@@ -443,7 +477,9 @@ fn walk(
     }
     let Ok((deck_e, deck, deck_gt)) = decks.get(parent.parent()) else { return };
     let dt = time.delta_secs().min(0.05);
-    if controls.grabbed {
+    if controls.customize {
+        // The outfitter turns the camera with the mouse instead (customize.rs).
+    } else if controls.grabbed {
         p.yaw -= mouse.delta.x * LOOK_SENS;
         p.pitch = (p.pitch - mouse.delta.y * LOOK_SENS).clamp(-1.45, 1.45);
     }
@@ -500,7 +536,9 @@ fn walk(
     let target = if input == Vec2::ZERO { 0.0 } else { 1.0 };
     p.moving += (target - p.moving) * (dt * 8.0).min(1.0);
     p.bob += dt * speed * 2.4 * p.moving;
-    if !controls.external || gear.item != crate::gear::Item::Hands {
+    // Gun up (just fired, or aiming with RMB): face the aim. Otherwise walk
+    // like you would empty-handed.
+    if !controls.external || (gear.item != crate::gear::Item::Hands && gear.ready > 0.0) {
         p.body_yaw = p.yaw;
     } else if input != Vec2::ZERO || p.roll >= 0.0 {
         // In third person the body turns to face where it's moving.
@@ -758,7 +796,16 @@ fn camera_rig(
             let front = std::env::var_os("BTF_FRONT_CAM").is_some();
             let side_cam = std::env::var("BTF_FRONT_CAM").is_ok_and(|v| v == "side");
             let back_cam = std::env::var("BTF_FRONT_CAM").is_ok_and(|v| v == "back");
-            let want = if back_cam { Quat::from_rotation_y(0.7) * Vec3::new(0.0, 0.1, 2.0) } else if side_cam { Quat::from_rotation_y(-1.57) * Vec3::new(0.0, 0.0, 1.5) } else if front { Quat::from_rotation_y(-2.4) * Vec3::new(0.0, 0.1, 2.2) } else { rot * Vec3::new(0.45, 0.2, 2.8) };
+            // The outfitter: circle slowly in front of you.
+            let by = player.body_yaw - player.yaw;
+            let front = front || controls.customize;
+            // Debug: BTF_CAM=yaw,height,distance (close-ups).
+            let custom_cam: Option<Vec3> = std::env::var("BTF_CAM").ok().and_then(|v| {
+                let n: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+                (n.len() == 3).then(|| Quat::from_rotation_y(n[0]) * Vec3::new(0.0, n[1], n[2]))
+            });
+            let front = front || custom_cam.is_some();
+            let want = if let Some(c) = custom_cam { c } else if controls.customize { Quat::from_rotation_y(by + controls.spin) * Quat::from_rotation_x(-controls.tilt) * Vec3::new(0.0, 0.05, if controls.zoom > 0.0 { controls.zoom } else { 2.5 }) } else if back_cam { Quat::from_rotation_y(0.7) * Vec3::new(0.0, 0.1, 2.0) } else if side_cam { Quat::from_rotation_y(-1.57) * Vec3::new(0.0, 0.0, 1.5) } else if front { Quat::from_rotation_y(-2.4) * Vec3::new(0.0, 0.1, 2.2) } else { rot * Vec3::new(0.45, 0.2, 2.8) };
             let len = want.length();
             let dir = want / len;
             let mut reach = len;
@@ -831,12 +878,20 @@ fn animate_body(
     mut helmet: Query<&mut Visibility, (With<crate::humanoid::HelmetPart>, Without<Body>, Without<crate::humanoid::HairPart>)>,
     mut hair: Query<&mut Visibility, (With<crate::humanoid::HairPart>, Without<Body>, Without<crate::humanoid::HelmetPart>)>,
     status: Res<crate::moon::MoonStatus>,
+    (keys, mut helmet_off): (Res<ButtonInput<KeyCode>>, Local<bool>),
+    dressed: Query<(), (With<crate::rig::RigModel>, Without<crate::rig::Reveal>)>,
 ) {
+    // J takes your helmet off or puts it back on (where there's air to
+    // breathe); you start with it on.
+    if keys.just_pressed(KeyCode::KeyJ) && !controls.scripted {
+        *helmet_off = !*helmet_off;
+    }
+    let helmet_on = !*helmet_off && std::env::var_os("BTF_HELMET_OFF").is_none();
     let dead = status.player_dead_t > 0.0;
     // In first person the body is hidden (the held-item view has its own hands).
     let first_person = !controls.external && player.mode == Mode::Walking && !dead;
     // Helmet on where there's no air; otherwise off, showing face and hair.
-    let suited = no_air.contains(player_deck.parent());
+    let suited = no_air.contains(player_deck.parent()) || helmet_on;
     for mut v in &mut helmet {
         v.set_if_neq(if suited && !first_person { Visibility::Inherited } else { Visibility::Hidden });
     }
@@ -846,7 +901,10 @@ fn animate_body(
     use crate::humanoid::{walk_pose, Joint, Side};
     let visible = (controls.external && player.mode == Mode::Walking) || dead;
     let (body_e, ref mut btf, ref mut vis) = *body;
-    vis.set_if_neq(if visible { Visibility::Inherited } else { Visibility::Hidden });
+    // A new body (K, B, the outfitter) stays hidden until its real model is
+    // dressed and posed: never flash the stand-in.
+    let ready = children.iter_descendants(body_e).any(|d| dressed.contains(d));
+    vis.set_if_neq(if visible && ready { Visibility::Inherited } else { Visibility::Hidden });
     if !visible {
         return;
     }

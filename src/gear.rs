@@ -63,6 +63,8 @@ pub enum Item {
 #[derive(Resource, Default)]
 pub struct Gear {
     pub item: Item,
+    /// Seconds left of standing ready (gun up, facing the aim) after firing.
+    pub ready: f32,
     pub flashlight: bool,
     /// Picked up the carbine / relic yet?
     pub has_carbine: bool,
@@ -205,7 +207,7 @@ fn attach_props(
     }
     for item in [Item::Pistol, Item::Scanner, Item::Carbine, Item::Relic] {
         let root = build_item(&mut commands, &mut meshes, &ga, body, item, Transform::default(), true);
-        commands.entity(root).insert(crate::rig::HeldItem { owner: owner.parent(), player: true, grip: grip_point(item), fore: fore_point(item), butt: butt_point(item), view: false });
+        commands.entity(root).insert(crate::rig::HeldItem { owner: owner.parent(), player: true, grip: grip_point(item), fore: fore_point(item), butt: butt_point(item), view: false, relaxed: false });
     }
 }
 
@@ -250,7 +252,7 @@ fn first_person_rig(
     }
     for item in [Item::Pistol, Item::Scanner, Item::Carbine, Item::Relic] {
         let root = build_item(&mut commands, &mut meshes, &ga, rig, item, Transform::default(), false);
-        commands.entity(root).insert(crate::rig::HeldItem { owner: *camera, player: false, grip: grip_point(item), fore: fore_point(item), butt: butt_point(item), view: true });
+        commands.entity(root).insert(crate::rig::HeldItem { owner: *camera, player: false, grip: grip_point(item), fore: fore_point(item), butt: butt_point(item), view: true, relaxed: false });
     }
 }
 
@@ -490,6 +492,10 @@ fn use_gear(
 ) {
     let dt = time.delta_secs();
     gear.cooldown = (gear.cooldown - dt).max(0.0);
+    gear.ready = (gear.ready - dt).max(0.0);
+    if mouse.pressed(MouseButton::Right) && gear.item != Item::Hands {
+        gear.ready = 2.5;
+    }
     if let Some(r) = &mut gear.result {
         r.2 -= dt;
         if r.2 <= 0.0 {
@@ -537,6 +543,7 @@ fn use_gear(
                 return;
             }
             gear.cooldown = if auto { 0.11 } else if relic { 0.6 } else { 0.18 };
+            gear.ready = 2.5;
             let Some(bullets) = bullets else { return };
             let muzzle = muzzles
                 .iter()
@@ -636,7 +643,13 @@ fn show_gear(
         Some(s) => player_gt.affine().inverse().transform_point3(s.translation()),
         None => Vec3::new(0.15, crate::player::EYE_STANDING * (1.0 - 0.38 * player.crouch) - 0.2, -0.1),
     };
-    ltf.rotation = Quat::from_rotation_x(player.pitch);
+    // The lamp is on your body: it points where the body faces (a touch down),
+    // not where the mouse looks. In first person, the body is the view.
+    ltf.rotation = if controls.external {
+        Quat::from_rotation_y(player.body_yaw - player.yaw) * Quat::from_rotation_x(-0.12)
+    } else {
+        Quat::from_rotation_x(player.pitch)
+    };
     // The lens glows when it's on.
     for m in &lenses {
         if let Some(mat) = materials.get_mut(&m.0) {

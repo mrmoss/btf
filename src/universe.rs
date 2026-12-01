@@ -26,7 +26,7 @@ impl Plugin for UniversePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SliceQueue>()
             .add_systems(Startup, (spawn_worlds, spawn_traffic, spawn_wreck).after(crate::station::spawn_station))
-            .add_systems(Update, (fly_traffic.in_set(FlyTrafficSet), traffic_guns, drift_bodies, globe_brain, sphere_ray, wreck_ships, slice_ships, restore_sliced, globe_death, fade_scars, globe_bar).chain().after(ShipSim).after(crate::law::LawSet));
+            .add_systems(Update, (fly_traffic.in_set(FlyTrafficSet), traffic_guns, drift_bodies, debug_commandeer, globe_brain, commandeer_globe, sphere_ray, wreck_ships, slice_ships, restore_sliced, globe_death, fade_scars, globe_bar).chain().after(ShipSim).after(crate::law::LawSet));
     }
 }
 
@@ -225,14 +225,15 @@ pub(crate) fn spawn_traffic(mut commands: Commands, assets: Res<AssetServer>, mu
 fn fly_traffic(
     time: Res<Time>,
     mut booms: ResMut<crate::ordnance::Explosions>,
-    globe: Single<(&Transform, &Health), (With<Globe>, Without<Traffic>)>,
+    globe: Single<(&Transform, &Health, &Globe), Without<Traffic>>,
     law: Res<crate::law::Law>,
     you: Res<crate::law::PlayerVessel>,
     mut slices: ResMut<SliceQueue>,
     mut q: Query<(Entity, &mut Traffic, &mut Transform, &mut Health, &mut Visibility, &Scannable)>,
 ) {
     let dt = time.delta_secs();
-    let (gtf, ghp) = *globe;
+    let (gtf, ghp, gg) = *globe;
+    let globe_hostile = ghp.alive() && !gg.yours;
     for (e, mut t, mut tf, mut hp, mut vis, scan) in &mut q {
         t.len = scan.radius * 2.0;
         if !hp.alive() {
@@ -266,7 +267,7 @@ fn fly_traffic(
         }
         // Cutters break off and engage: you, if you've made enemies of them,
         // otherwise the sphere when it's in reach.
-        if let Some((enemy, _, ring)) = enemy_of(&t, tf.translation, &law, &you, gtf.translation, ghp.alive()) {
+        if let Some((enemy, _, ring)) = enemy_of(&t, tf.translation, &law, &you, gtf.translation, globe_hostile) {
             let away = (tf.translation - enemy).normalize_or(Vec3::X);
             // Circle it, firing as they come round.
             let orbit = enemy + Quat::from_rotation_y(0.35) * away * ring;
@@ -322,6 +323,8 @@ pub struct Globe {
     glow: Handle<StandardMaterial>,
     /// What the beam was on last frame, and where.
     last_hit: Option<(Entity, Vec3)>,
+    /// Killed, then taken over: you fly it now (and fire the beam).
+    pub(crate) yours: bool,
 }
 
 /// Ships the beam has just finished cutting: (ship, where, beam direction).
@@ -497,7 +500,7 @@ pub(crate) fn spawn_wreck(mut commands: Commands, mut meshes: ResMut<Assets<Mesh
     let globe = commands
         .spawn((
             Name::new("Green sphere"),
-            Globe { target: None, retarget: 0.0, cycle: 4.0, dead_t: 0.0, glow: green_glow.clone(), last_hit: None },
+            Globe { target: None, retarget: 0.0, cycle: 4.0, dead_t: 0.0, glow: green_glow.clone(), last_hit: None, yours: false },
             Health::new(1500.0),
             Mesh3d(meshes.add(Sphere::new(40.0).mesh().uv(48, 24))),
             MeshMaterial3d(green.clone()),
@@ -552,7 +555,7 @@ fn globe_brain(
     origin: Res<crate::origin::Origin>,
 ) {
     let (ref mut g, ref mut tf, hp) = *globe;
-    if !hp.alive() {
+    if !hp.alive() || g.yours {
         g.target = None;
         return;
     }
@@ -609,11 +612,12 @@ fn sphere_ray(
     mut ships: Query<&mut Ship>,
     colliders: Query<(&Collider, &GlobalTransform)>,
     (hulls, origin): (Query<(), Or<(With<crate::law::ShipHull>, With<Traffic>)>>, Res<crate::origin::Origin>),
+    (mouse, pilot): (Res<ButtonInput<MouseButton>>, Single<(&crate::player::Player, &ChildOf)>),
 ) {
     let dt = time.delta_secs();
     let (globe_e, ref mut g, ggt, ghp) = *globe;
     let (ref mut r, ref mut tf, ref mut vis, ref mut light) = *ray;
-    if !ghp.alive() {
+    if !ghp.alive() && !g.yours {
         g.last_hit = None;
         **vis = Visibility::Hidden;
         light.intensity = 0.0;
@@ -621,7 +625,40 @@ fn sphere_ray(
     }
     let from = ggt.transform_point(Vec3::new(0.0, 0.0, -40.0));
     let mut hit_point: Option<(Vec3, Option<Entity>)> = None;
-    if let Some(t) = g.target {
+    if g.yours {
+        // Yours: the beam fires where the sphere faces, while you hold fire.
+        let (p, seat) = *pilot;
+        if p.mode == crate::player::Mode::Piloting && seat.parent() == globe_e && mouse.pressed(MouseButton::Left) {
+            let dir = ggt.forward().as_vec3();
+            let far = from + dir * RANGE * 1.2;
+            match beam_block(from, far, &colliders, globe_e) {
+                Some((end, victim)) => {
+                    hit_point = Some((end, Some(victim)));
+                    damage.0.push((victim, 70.0 * dt));
+                    attacks.0.push((victim, globe_e, 70.0 * dt));
+                    // Held on one ship long enough, it cuts it in two.
+                    if hulls.contains(victim) {
+                        g.cycle = match g.last_hit {
+                            Some((v, _)) if v == victim => g.cycle + dt,
+                            _ => 0.0,
+                        };
+                        g.last_hit = Some((victim, end));
+                        if g.cycle > FIRE_TIME {
+                            slices.0.push((victim, end, dir, true));
+                            g.cycle = 0.0;
+                            g.last_hit = None;
+                        }
+                    } else {
+                        g.last_hit = None;
+                    }
+                }
+                None => {
+                    hit_point = Some((far, None));
+                    g.last_hit = None;
+                }
+            }
+        }
+    } else if let Some(t) = g.target {
         let before = g.cycle;
         g.cycle = (g.cycle + dt) % CYCLE;
         // A full burst on the same ship cuts it in two where the beam was.
@@ -753,19 +790,20 @@ fn traffic_guns(
     time: Res<Time>,
     bullets: Option<Res<crate::projectile::BulletAssets>>,
     mut sfx: ResMut<crate::audio::SfxQueue>,
-    globe: Single<(&Transform, &Health), (With<Globe>, Without<Traffic>)>,
+    globe: Single<(&Transform, &Health, &Globe), Without<Traffic>>,
     law: Res<crate::law::Law>,
     you: Res<crate::law::PlayerVessel>,
     mut q: Query<(Entity, &mut Traffic, &Transform, &Health)>,
 ) {
     let Some(bullets) = bullets else { return };
-    let (gtf, ghp) = *globe;
+    let (gtf, ghp, gg) = *globe;
+    let globe_hostile = ghp.alive() && !gg.yours;
     for (e, mut t, tf, hp) in &mut q {
         t.cool -= time.delta_secs();
         if !t.armed || !hp.alive() || t.cool > 0.0 {
             continue;
         }
-        let Some((enemy, enemy_vel, _)) = enemy_of(&t, tf.translation, &law, &you, gtf.translation, ghp.alive()) else { continue };
+        let Some((enemy, enemy_vel, _)) = enemy_of(&t, tf.translation, &law, &you, gtf.translation, globe_hostile) else { continue };
         // Lead a moving target.
         let dist = enemy.distance(tf.translation);
         let aim = enemy + (enemy_vel - t.vel) * (dist / 900.0);
@@ -793,7 +831,7 @@ fn globe_death(
     mut globe: Single<(&mut Globe, &Transform, &mut Health)>,
 ) {
     let (ref mut g, tf, ref mut hp) = *globe;
-    if hp.alive() {
+    if hp.alive() || g.yours {
         return;
     }
     let dt = time.delta_secs();
@@ -1085,7 +1123,7 @@ struct GlobeBar;
 fn globe_bar(
     mut commands: Commands,
     mut bar: Query<(&mut Text, &mut Visibility), With<GlobeBar>>,
-    globe: Single<(&GlobalTransform, &Health), With<Globe>>,
+    globe: Single<(&GlobalTransform, &Health, &Globe)>,
     camera: Single<&GlobalTransform, With<crate::player::PlayerCamera>>,
 ) {
     let Ok((mut text, mut vis)) = bar.single_mut() else {
@@ -1099,8 +1137,8 @@ fn globe_bar(
         ));
         return;
     };
-    let (gt, hp) = *globe;
-    let near = gt.translation().distance(camera.translation()) < 6000.0 && hp.alive();
+    let (gt, hp, g) = *globe;
+    let near = gt.translation().distance(camera.translation()) < 6000.0 && hp.alive() && !g.yours;
     vis.set_if_neq(if near { Visibility::Inherited } else { Visibility::Hidden });
     if near {
         let f = hp.hp / hp.max;
@@ -1382,4 +1420,76 @@ fn wreck_interior(
         commands.entity(d).insert((Health { hp: 0.0, max: 40.0, since_hit: 99.0 }, crate::rig::Frozen { floating: false }));
     }
     decks
+}
+
+/// Sit at the dead sphere's helm and it's yours: it comes back to life as a
+/// ship you fly (its own mind gone for good).
+pub(crate) fn commandeer_globe(
+    mut commands: Commands,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    player: Single<(&crate::player::Player, &ChildOf)>,
+    mut globes: Query<(&mut Globe, &mut Health, Has<Ship>)>,
+) {
+    let (p, seat) = *player;
+    if p.mode != crate::player::Mode::Piloting {
+        return;
+    }
+    let e = seat.parent();
+    let Ok((mut g, mut hp, already)) = globes.get_mut(e) else { return };
+    if already || hp.alive() {
+        return;
+    }
+    g.yours = true;
+    g.target = None;
+    hp.hp = hp.max;
+    if let Some(m) = materials.get_mut(&g.glow) {
+        m.emissive = LinearRgba::rgb(1.0, 12.0, 2.0);
+    }
+    commands.entity(e).insert((
+        Ship::at_rest(),
+        crate::ship::Thrusters { main: 14.0, retro: 8.0, lateral: 6.0, vertical: 6.0, max_rate: Vec3::new(0.6, 0.5, 0.8), ang_accel: 0.8 },
+        crate::ship::HullClass::Freighter,
+        crate::ship::Airlock { center: Vec3::new(40.6, 0.0, 0.0), outward: Vec3::X },
+        crate::physics::HullRadius(40.0),
+        crate::ship::Vessel { name: "THE GREEN SPHERE", chase: Vec3::new(0.0, 32.0, 125.0), bounds: (Vec3::splat(-45.0), Vec3::splat(45.0)) },
+        crate::law::ShipHull,
+    ));
+}
+
+/// Debug: BTF_COMMANDEER=1 (with BTF_BOARD=sphere) kills the sphere, seats you
+/// at its helm, then holds fire and turns.
+pub(crate) fn debug_commandeer(
+    time: Res<Time>,
+    mut done: Local<u8>,
+    mut globe: Single<(Entity, &mut Health), With<Globe>>,
+    mut player: Single<(&mut crate::player::Player, &mut Transform, &ChildOf)>,
+    mut mouse: ResMut<ButtonInput<MouseButton>>,
+    mut ships: Query<&mut Ship>,
+) {
+    if std::env::var_os("BTF_COMMANDEER").is_none() {
+        return;
+    }
+    let t = time.elapsed_secs();
+    let (ge, ref mut hp) = *globe;
+    if *done == 0 && t > 3.0 {
+        hp.hp = 0.0;
+        *done = 1;
+    }
+    let (ref mut p, ref mut tf, seat) = *player;
+    if *done == 1 && t > 5.0 && seat.parent() == ge {
+        p.mode = crate::player::Mode::Piloting;
+        p.seat = Vec3::new(0.0, 0.0, -8.0);
+        tf.translation = p.seat;
+        *done = 2;
+        println!("SEATED");
+    }
+    if *done == 2 && t > 7.0 {
+        mouse.press(MouseButton::Left);
+        if let Ok(mut s) = ships.get_mut(ge) {
+            s.ang_vel = Vec3::new(0.0, 0.25, 0.0);
+            if t < 7.2 {
+                println!("FLYING THE SPHERE");
+            }
+        }
+    }
 }

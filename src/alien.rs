@@ -29,6 +29,7 @@ pub enum Pattern {
     Scales,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Extra {
     Crest(Color),
@@ -73,7 +74,7 @@ pub struct Morph {
 impl Morph {
     /// Tall, slender, blue-grey, a swept crest.
     pub fn tessari(variant: u32) -> Self {
-        let crest = [Color::srgb(0.8, 0.45, 0.15), Color::srgb(0.25, 0.6, 0.85), Color::srgb(0.7, 0.2, 0.4)][variant as usize % 3];
+        let _ = variant;
         Self {
             key: 100 + variant % 3,
             head: 1.0,
@@ -86,10 +87,11 @@ impl Morph {
             pattern_color: Color::srgb(0.3, 0.38, 0.5),
             gloss: 0.2,
             cloth_hue: 150.0,
-            extras: vec![Extra::Crest(crest), Extra::GlowEyes(Color::srgb(0.6, 0.9, 1.0))],
+            // Subtle: striped blue-grey skin and pale glowing eyes.
+            extras: vec![Extra::GlowEyes(Color::srgb(0.6, 0.9, 1.0))],
             girth: 0.9,
             arms4: false,
-            neck: 1.7,
+            neck: 1.1,
             tail: None,
         }
     }
@@ -108,11 +110,12 @@ impl Morph {
             pattern_color: Color::srgb(0.28, 0.16, 0.08),
             gloss: 0.1,
             cloth_hue: if variant % 2 == 0 { -20.0 } else { 40.0 },
-            extras: vec![Extra::Tusks, Extra::BrowPlate, Extra::Horns],
-            girth: 1.25,
+            // Subtle: mottled spotted hide and a heavy brow ridge.
+            extras: vec![Extra::BrowPlate],
+            girth: 1.2,
             arms4: false,
-            neck: 0.8,
-            tail: Some(Color::srgb(0.5, 0.33, 0.18)),
+            neck: 0.92,
+            tail: None,
         }
     }
 
@@ -173,31 +176,21 @@ impl Morph {
         let hue = r(0) * 360.0;
         let skin = Color::hsl(hue, 0.25 + r(1) * 0.45, 0.25 + r(2) * 0.3);
         let accent = Color::hsl((hue + 120.0 + r(3) * 120.0) % 360.0, 0.7, 0.5);
-        let pattern = [Pattern::Plain, Pattern::Spots, Pattern::Stripes, Pattern::Scales][(r(4) * 4.0) as usize % 4];
-        let pool = [
-            Extra::Crest(accent),
-            Extra::Horns,
-            Extra::Tusks,
-            Extra::BrowPlate,
-            Extra::CompoundEyes,
-            Extra::Mandibles,
-            Extra::Antennae,
-            Extra::Frill(accent),
-            Extra::ThirdEye(accent),
-            Extra::GlowEyes(accent),
-        ];
+        // Subtle, like most aliens on screen: patterned skin, a brow ridge,
+        // odd eyes; or the classic big-headed grey. No horns, no tails.
+        let kind = (r(4) * 4.0) as usize % 4;
+        let pattern = [Pattern::Spots, Pattern::Scales, Pattern::Stripes, Pattern::Plain][kind];
         let mut extras = Vec::new();
-        for (k, e) in pool.iter().enumerate() {
-            if r(10 + k as i32) < 0.28 {
-                extras.push(*e);
-            }
+        if r(11) < 0.5 {
+            extras.push(Extra::BrowPlate);
         }
-        if extras.is_empty() {
-            extras.push(pool[(r(30) * pool.len() as f32) as usize % pool.len()]);
+        if kind == 3 || r(12) < 0.3 {
+            extras.push(Extra::GlowEyes(if kind == 3 { Color::srgb(0.03, 0.03, 0.04) } else { accent }));
         }
+        let skin = if kind == 3 { Color::srgb(0.55, 0.6, 0.58) } else { skin };
         Self {
             key: 1000 + seed % 100_000,
-            head: 0.92 + r(5) * 0.25,
+            head: if kind == 3 { 1.15 } else { 0.95 + r(5) * 0.12 },
             chest: 0.85 + r(6) * 0.4,
             arms: 0.9 + r(7) * 0.3,
             legs: 0.9 + r(8) * 0.2,
@@ -209,9 +202,9 @@ impl Morph {
             cloth_hue: r(32) * 360.0,
             extras,
             girth: 0.85 + r(37) * 0.45,
-            arms4: r(33) < 0.35,
-            neck: if r(34) < 0.3 { 1.4 + r(35) * 0.5 } else { 0.9 + r(35) * 0.2 },
-            tail: (r(36) < 0.4).then_some(skin),
+            arms4: false,
+            neck: 0.95 + r(35) * 0.15,
+            tail: None,
         }
     }
 
@@ -402,9 +395,8 @@ pub fn spawn_extras(commands: &mut Commands, meshes: &mut Assets<Mesh>, material
                     put(commands, meshes, parent, curve(&[v(s * 0.03, 1.625, 0.085), v(s * 0.045, 1.655, 0.11), v(s * 0.04, 1.69, 0.12)], 0.011, 0.002), &bone, Transform::default());
                 }
             }
-            Extra::BrowPlate => {
-                put(commands, meshes, parent, Cuboid::new(0.15, 0.028, 0.05).into(), &dark, Transform::from_xyz(0.0, 1.755, 0.085).with_rotation(Quat::from_rotation_x(-0.3)));
-            }
+            // Brow ridges and eye colour are made on the body mesh itself (clothes.rs / rig.rs).
+            Extra::BrowPlate => {}
             Extra::CompoundEyes => {
                 let eye = materials.add(StandardMaterial { base_color: Color::srgb(0.08, 0.02, 0.12), perceptual_roughness: 0.05, metallic: 0.6, emissive: LinearRgba::rgb(0.2, 0.05, 0.3), ..default() });
                 for s in [-1.0f32, 1.0] {
@@ -435,12 +427,7 @@ pub fn spawn_extras(commands: &mut Commands, meshes: &mut Assets<Mesh>, material
                 let g = glow(materials, c);
                 put(commands, meshes, parent, Sphere::new(0.012).into(), &g, Transform::from_xyz(0.0, 1.765, 0.092));
             }
-            Extra::GlowEyes(c) => {
-                let g = glow(materials, c);
-                for s in [-1.0f32, 1.0] {
-                    put(commands, meshes, parent, Sphere::new(0.011).into(), &g, Transform::from_xyz(s * 0.032, 1.705, 0.083));
-                }
-            }
+            Extra::GlowEyes(_) => {}
         }
     }
 }

@@ -52,6 +52,7 @@ fn live_snaps(
     mut exit: MessageWriter<AppExit>,
     mut done: Local<usize>,
     mut burst: Local<usize>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
 ) {
     let dir = std::env::var("BTF_LIVE").unwrap_or_default();
     // BTF_LIVE_FP: stay in first person, looking down at yourself.
@@ -68,6 +69,11 @@ fn live_snaps(
         gear.flashlight = true;
         gear.has_carbine = true;
         gear.item = if time.elapsed_secs() < 6.0 { Item::Carbine } else { Item::Pistol };
+    }
+    // BTF_LIVE_WALK: walk in a slow circle from 3 s.
+    if std::env::var_os("BTF_LIVE_WALK").is_some() && time.elapsed_secs() > 3.0 {
+        keys.press(KeyCode::KeyW);
+        player.yaw += time.delta_secs() * 0.5;
     }
     const AT: [f32; 4] = [2.0, 4.0, 8.0, 14.0];
     let t = time.elapsed_secs();

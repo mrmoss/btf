@@ -154,6 +154,9 @@ pub struct HeldItem {
     pub butt: Option<Vec3>,
     /// Your first-person arms: carried a little lower and further out.
     pub view: bool,
+    /// Carried, not aimed (set each frame): pistol down at the side, rifle
+    /// at low ready.
+    pub relaxed: bool,
 }
 
 /// A second copy of an alien's body that only shows its arms: a lower pair.
@@ -227,6 +230,8 @@ const CLIPS: &[&str] = &[
     "Crouch_Fwd_Loop",
     "Roll",
     "Jump_Loop",
+    "Jump_Start",
+    "Jump_Land",
     "Death01",
     "Driving_Loop",
     "Sitting_Idle_Loop",
@@ -535,6 +540,10 @@ fn bind_rig(
                 }
             }
             let h = holder(&mut commands, head);
+            // Under a helmet, head features are hidden with the hair.
+            if rig.helmeted {
+                commands.entity(h).insert(HairPart);
+            }
             crate::alien::spawn_extras(&mut commands, &mut meshes, &mut materials, h, m);
             if let Some(pelvis) = bone("pelvis") {
                 let p = holder(&mut commands, pelvis);
@@ -570,26 +579,8 @@ fn bind_rig(
                     // The pack, straps, pockets and lamp are built onto the body
                     // mesh (clothes.rs); this is just where the beam starts.
                     let lamp = v(0.17, 1.39 * f, 0.1 * f);
-                    commands.spawn((LampSocket, Transform::from_translation(lamp + v(0.0, 0.0, 0.06)), Visibility::default(), ChildOf(c)));
-                    // Hard-shell helmet (worn where there's no air).
-                    let h = holder(&mut commands, head);
-                    let cy = if rig.sex == Sex::Female { 1.69 } else { 1.72 };
-                    let shell = materials.add(StandardMaterial { base_color: Color::srgb(0.86, 0.87, 0.85), perceptual_roughness: 0.42, clearcoat: 0.4, reflectance: 0.45, double_sided: true, cull_mode: None, ..default() });
-                    let visor = materials.add(StandardMaterial { base_color: Color::srgb(0.25, 0.18, 0.06), metallic: 0.95, perceptual_roughness: 0.06, reflectance: 0.9, double_sided: true, cull_mode: None, ..default() });
-                    let trim = materials.add(StandardMaterial { base_color: Color::srgb(0.3, 0.31, 0.33), metallic: 0.8, perceptual_roughness: 0.32, double_sided: true, cull_mode: None, ..default() });
-                    let dark = materials.add(StandardMaterial { base_color: Color::srgb(0.06, 0.06, 0.07), perceptual_roughness: 0.6, double_sided: true, cull_mode: None, ..default() });
-                    let glow = materials.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::rgb(0.6, 3.0, 4.0), ..default() });
-                    for (mesh, which) in crate::clothes::helmet_parts(cy) {
-                        let mat = match which {
-                            crate::clothes::HelmetMat::Shell => &shell,
-                            crate::clothes::HelmetMat::Visor => &visor,
-                            crate::clothes::HelmetMat::Trim => &trim,
-                            crate::clothes::HelmetMat::Dark => &dark,
-                            crate::clothes::HelmetMat::Glow => &glow,
-                        };
-                        let e = put(&mut commands, h, mesh, mat, Transform::default());
-                        commands.entity(e).insert(HelmetPart);
-                    }
+                    let _ = (lamp, c);
+                    // (The helmet is built onto the body: clothes.rs.)
                 }
                 Kit::Guard => {
                     // The plate carrier is part of the uniform texture; just a
@@ -600,7 +591,7 @@ fn bind_rig(
                         let pistol = assets.load(GltfAssetLabel::Scene(0).from_asset(gun.path));
                         let held = commands
                             .spawn((
-                                HeldItem { owner: owner.parent(), player: false, grip: Vec3::ZERO, fore: None, butt: None, view: false },
+                                HeldItem { owner: owner.parent(), player: false, grip: Vec3::ZERO, fore: None, butt: None, view: false, relaxed: false },
                                 DrawnOnAlert(true),
                                 Transform::default(),
                                 Visibility::Hidden,
@@ -631,7 +622,7 @@ fn bind_rig(
 /// Frames to wait (after binding) before showing a model, so its first
 /// animation pose is in place.
 #[derive(Component)]
-struct Reveal(u8);
+pub(crate) struct Reveal(u8);
 
 fn reveal(mut commands: Commands, mut q: Query<(Entity, &RigModel, &mut Reveal, &mut Visibility)>) {
     for (e, rig, mut r, mut vis) in &mut q {
@@ -667,7 +658,7 @@ fn blade_stance(
     mut locals: Query<&mut Transform, Without<HeldItem>>,
 ) {
     for (item, holder, vis) in &items {
-        if item.butt.is_none() || !vis.get() {
+        if item.butt.is_none() || !vis.get() || item.relaxed {
             continue;
         }
         let person = holder.parent();
@@ -693,15 +684,35 @@ fn blade_stance(
 /// line; a pistol out in front at arm's length. The arms are then solved to
 /// reach them (see `arms_to_gun`).
 fn hold_items(
-    mut items: Query<(&HeldItem, &ChildOf, &mut Transform)>,
+    mut items: Query<(&mut HeldItem, &ChildOf, &mut Transform)>,
     globals: Query<&GlobalTransform>,
     players: Query<&crate::player::Player>,
+    gear: Res<crate::gear::Gear>,
     children: Query<&Children>,
     names: Query<&Name>,
     mut chests: Local<HashMap<Entity, Entity>>,
 ) {
-    for (item, parent, mut tf) in &mut items {
+    for (mut item, parent, mut tf) in &mut items {
         let (Ok(holder), Ok(owner)) = (globals.get(parent.parent()), globals.get(item.owner)) else { continue };
+        item.relaxed = item.player && !item.view && gear.ready <= 0.0;
+        if item.relaxed {
+            // Carried: in the holder's own frame (the way the body faces).
+            match item.butt {
+                Some(butt) => {
+                    // Low ready: stock at the chest, muzzle angled down and across.
+                    let rot = Quat::from_rotation_y(0.35) * Quat::from_rotation_x(-0.75);
+                    tf.rotation = rot;
+                    tf.translation = Vec3::new(0.12, 1.2, -0.24) - rot * (butt * tf.scale.x);
+                }
+                None => {
+                    // Pistol: down at the right side, muzzle to the floor ahead.
+                    let rot = Quat::from_rotation_x(-1.25);
+                    tf.rotation = rot;
+                    tf.translation = Vec3::new(0.27, 0.9, -0.1) - rot * (item.grip * tf.scale.x);
+                }
+            }
+            continue;
+        }
         // The gun goes where the chest goes (walk bob, sway, crouch): where
         // the animated chest was last frame, in the holder's frame.
         let chest = if item.view {
@@ -791,6 +802,10 @@ fn arms_to_gun(
                 None => basis(Vec3::X, Vec3::new(0.0, -0.45, -0.9)),
             };
         for (side, target, sign, hand_rot) in [("r", grip, 1.0f32, right_rot), ("l", support, -1.0, left_rot)] {
+            // A pistol carried at the side is one-handed.
+            if side == "l" && item.relaxed && item.fore.is_none() {
+                continue;
+            }
             let (Some(upper), Some(lower), Some(hand)) = (bone(&format!("upperarm_{side}")), bone(&format!("lowerarm_{side}")), bone(&format!("hand_{side}"))) else { continue };
             let (Ok(gu), Ok(gl), Ok(gh)) = (globals.get(upper).copied(), globals.get(lower).copied(), globals.get(hand).copied()) else { continue };
             let s = gu.translation();
@@ -806,7 +821,7 @@ fn arms_to_gun(
             let d = to.length().clamp((a - b).abs() + 1e-3, a + b - 1e-3);
             let n = to.normalize_or(Vec3::NEG_Z);
             // Elbows bend down, out to the side, and a little back.
-            let pole = owner.rotation() * Vec3::new(sign * 0.7, -1.0, 0.35);
+            let pole = owner.rotation() * Vec3::new(sign * 1.1, -0.75, -0.2);
             let perp = (pole - n * pole.dot(n)).normalize_or(Vec3::NEG_Y);
             let cos_a = ((a * a + d * d - b * b) / (2.0 * a * d)).clamp(-1.0, 1.0);
             let elbow = s + n * a * cos_a + perp * a * (1.0 - cos_a * cos_a).sqrt();
@@ -931,7 +946,7 @@ fn choose_anims(
             add(n(if armed { "Pistol_Aim_Neutral" } else { "Idle_Loop" }, Part::Full), 1.0, 1.0, true);
         } else if let Ok(p) = player.get(owner) {
             // You.
-            let armed = !matches!(gear.item, crate::gear::Item::Hands | crate::gear::Item::Scanner);
+            let armed = !matches!(gear.item, crate::gear::Item::Hands | crate::gear::Item::Scanner) && gear.ready > 0.0;
             if status.player_dead_t > 0.0 {
                 add(n("Death01", Part::Full), 1.0, 1.0, false);
             } else if p.mode == crate::player::Mode::Piloting {
@@ -939,9 +954,16 @@ fn choose_anims(
             } else if p.roll >= 0.0 {
                 add(n("Roll", Part::Full), 1.0, 1.3, false);
             } else if p.hop > p.stand + 0.05 && !armed {
-                // A plain hop: mostly standing, knees drawn up a little.
-                add(n("Idle_Loop", Part::Full), 0.7, 1.0, true);
-                add(n("Jump_Loop", Part::Full), 0.3, 1.0, true);
+                // A jump in three parts: push off, hang, and reach for the
+                // ground on the way down.
+                if p.vy > 0.8 {
+                    add(n("Jump_Start", Part::Full), 1.0, 1.5, false);
+                } else if p.vy < -1.0 && p.hop - p.stand < 0.7 {
+                    add(n("Jump_Land", Part::Full), 1.0, 1.2, false);
+                } else {
+                    add(n("Idle_Loop", Part::Full), 0.55, 1.0, true);
+                    add(n("Jump_Loop", Part::Full), 0.45, 1.0, true);
+                }
             } else if p.hop > p.stand + 0.05 {
                 // Jumping with a gun: legs hop, arms keep aiming.
                 add(n("Idle_Loop", Part::Lower), 0.7, 1.0, true);
@@ -1071,6 +1093,24 @@ fn skin_outfits(
                 let base = materials.get(&current.0).cloned().unwrap_or_default();
                 let brow = materials.add(StandardMaterial { base_color: c, alpha_mode: AlphaMode::Mask(0.4), ..base });
                 commands.entity(e).insert(MeshMaterial3d(brow));
+            }
+            continue;
+        }
+        // Eyes: some species' glow (or are dark and glossy): the eye mesh's own material.
+        if names.get(parent.parent()).is_ok_and(|n| n.as_str() == "Eyes") {
+            if let Some(c) = parents.iter_ancestors(e).find_map(|a| models.get(a).ok()).and_then(|r| r.morph.as_ref()).and_then(|m| m.extras.iter().find_map(|x| if let crate::alien::Extra::GlowEyes(c) = x { Some(*c) } else { None })) {
+                let base = materials.get(&current.0).cloned().unwrap_or_default();
+                let l = c.to_linear();
+                let dark = l.red + l.green + l.blue < 0.3;
+                let eye = materials.add(StandardMaterial {
+                    base_color: if dark { c } else { base.base_color },
+                    base_color_texture: if dark { None } else { base.base_color_texture.clone() },
+                    emissive: if dark { LinearRgba::BLACK } else { LinearRgba::rgb(l.red * 3.0, l.green * 3.0, l.blue * 3.0) },
+                    perceptual_roughness: if dark { 0.05 } else { base.perceptual_roughness },
+                    reflectance: if dark { 0.8 } else { base.reflectance },
+                    ..base
+                });
+                commands.entity(e).insert(MeshMaterial3d(eye));
             }
             continue;
         }

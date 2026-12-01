@@ -31,6 +31,7 @@ impl Plugin for ClothesPlugin {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[allow(dead_code)]
 pub enum Garment {
     Trousers,
     Shirt,
@@ -68,6 +69,12 @@ pub enum Garment {
     SuitTop,
     WorkTop,
     Tunic,
+    /// Bulky, quilted EVA pressure suit (top and legs).
+    EvaTop,
+    EvaLegs,
+    /// Loose PVC quarantine suit (cut like the EVA suit, in glossy plastic).
+    HazTop,
+    HazLegs,
     /// Detail cut from the body over the clothes: pockets, straps, pads.
     Patch(Patch),
     /// Small rigid pieces riding one bone: collar, buttons, boxes, lamp.
@@ -75,6 +82,7 @@ pub enum Garment {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[allow(dead_code)]
 pub enum Patch {
     ChestPockets,
     ThighPockets,
@@ -88,17 +96,34 @@ pub enum Patch {
     Belt,
     Backpack,
     PackStraps,
-    /// A forearm computer on the left wrist, and its glowing readout.
-    WristPad,
-    WristScreen,
-    /// A row of status LEDs on the left chest.
-    StatusLights,
+    /// A suit computer and its glowing readout, and status LEDs: where they
+    /// sit depends on who made the suit (0-3).
+    WristPad(u8),
+    WristScreen(u8),
+    StatusLights(u8),
+    /// Contrast panel across the shoulders, chest top and back.
+    Yoke,
+    /// Contrast strips down the sides of the torso and the outside of the legs.
+    SidePanels,
+    /// Ribbed rings at elbows, knees and waist (pressure-suit joints).
+    Bellows,
+    /// Metal bearing rings where the arms join the suit.
+    ShoulderRings,
+    /// Gauntlet cuffs over the gloves.
+    Cuffs,
+    /// A hard chest plate (EVA suits).
+    ChestPlate,
+    /// Corrugated hoses from the chest unit round to the pack.
+    Hoses,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[allow(dead_code)]
 pub enum Part {
     /// A stand collar round the neck.
     Collar,
+    /// Seals the suit to the helmet ring (worn with the helmet).
+    NeckSeal,
     /// Two rows of buttons down a tunic.
     Buttons,
     /// A flight suit's chest control box.
@@ -108,8 +133,56 @@ pub enum Part {
     Pouches,
     Radio,
     PackPockets,
-    Lamp,
-    LampLens,
+    Lamp(Mount),
+    LampLens(Mount),
+}
+
+/// Where an outfit carries its lamp.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Mount {
+    /// Out on the left shoulder.
+    Shoulder,
+    /// On the right of the chest.
+    Chest,
+    /// High on the left collarbone.
+    Collar,
+}
+
+impl Mount {
+    /// The bone it rides on.
+    pub fn bone(self) -> &'static str {
+        match self {
+            Mount::Shoulder => "clavicle_l",
+            _ => "spine_03",
+        }
+    }
+    /// (x, height below the neck, standoff from the chest surface).
+    fn spot(self) -> (f32, f32, f32) {
+        match self {
+            Mount::Shoulder => (0.13, 0.17, 0.05),
+            Mount::Chest => (-0.165, 0.13, 0.055),
+            Mount::Collar => (0.1, 0.035, 0.035),
+        }
+    }
+}
+
+/// Which lamp mount each of your outfits uses.
+pub fn player_mount(i: u8) -> Mount {
+    match i as usize % PLAYER_OUTFITS {
+        1 | 3 | 8 => Mount::Collar,
+        2 | 5 | 7 | 9 | 10 => Mount::Chest,
+        _ => Mount::Shoulder,
+    }
+}
+
+/// Where a lamp's lens sits (T-pose model space), for the beam.
+pub fn lamp_point(src: &Mesh, joints: &[String], rest: &[Vec3], mount: Mount) -> Option<Vec3> {
+    let neck = joints.iter().position(|j| j == "neck_01").and_then(|i| rest.get(i))?.y;
+    let Some(VertexAttributeValues::Float32x3(pos)) = src.attribute(Mesh::ATTRIBUTE_POSITION) else { return None };
+    let (x, dy, off) = mount.spot();
+    let y = neck - dy;
+    let z = pos.iter().map(|p| Vec3::from(*p)).filter(|p| (p.x - x).abs() < 0.03 && (p.y - y).abs() < 0.03).map(|p| p.z).fold(-1.0, f32::max);
+    Some(Vec3::new(x, y, z + off + 0.035))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -206,23 +279,23 @@ fn armor(style: Style, plates: &[Plate], c: Color) -> Vec<(Garment, Color)> {
     let glow = match style {
         Style::Rounded => Color::srgb(0.3, 0.85, 1.0),
         Style::Blocky => Color::srgb(1.0, 0.6, 0.15),
-        Style::Segmented => Color::srgb(1.0, 0.2, 0.15),
+        Style::Segmented => Color::srgb(1.0, 0.7, 0.2),
     };
     w.push((Garment::ArmorLights(style), glow));
     w
 }
 
 /// The electronics on a working suit: wrist computer, readout, status LEDs.
-fn suit_kit(led: Color) -> Vec<(Garment, Color)> {
+fn suit_kit(led: Color, maker: u8) -> Vec<(Garment, Color)> {
     vec![
-        (Garment::Patch(Patch::WristPad), Color::srgb(0.12, 0.13, 0.14)),
-        (Garment::Patch(Patch::WristScreen), Color::srgb(0.3, 1.0, 0.55)),
-        (Garment::Patch(Patch::StatusLights), led),
+        (Garment::Patch(Patch::WristPad(maker)), Color::srgb(0.12, 0.13, 0.14)),
+        (Garment::Patch(Patch::WristScreen(maker)), Color::srgb(0.3, 1.0, 0.55)),
+        (Garment::Patch(Patch::StatusLights(maker)), led),
     ]
 }
 
 /// Your outfits (O cycles through them): name and pieces.
-pub const PLAYER_OUTFITS: usize = 9;
+pub const PLAYER_OUTFITS: usize = 11;
 
 pub fn player_outfit(i: u8) -> (&'static str, Vec<(Garment, Color)>) {
     use Garment::*;
@@ -231,79 +304,124 @@ pub fn player_outfit(i: u8) -> (&'static str, Vec<(Garment, Color)>) {
     let black = c(0.05, 0.05, 0.06);
     let brown = c(0.17, 0.11, 0.07);
     let webbing = c(0.12, 0.12, 0.11);
-    let (name, mut w) = match i as usize % PLAYER_OUTFITS {
+    let p = |x: self::Patch| Patch(x);
+    let pt = |x: self::Part| Part(x);
+    let (name, mut w): (&str, Vec<(Garment, Color)>) = match i as usize % PLAYER_OUTFITS {
+        // Indoors: work clothes.
         0 => ("SPACER", vec![
-            (Trousers, c(0.2, 0.21, 0.2)), (Patch(self::Patch::ThighPockets), c(0.17, 0.18, 0.17)),
-            (WorkTop, c(0.33, 0.3, 0.25)), (Patch(self::Patch::ChestPockets), c(0.29, 0.26, 0.21)), (Patch(self::Patch::Zipper), c(0.5, 0.5, 0.5)),
-            (Patch(self::Patch::Belt), brown), (Part(self::Part::Pouches), c(0.25, 0.22, 0.16)), (Boots, brown),
+            (Trousers, c(0.2, 0.21, 0.2)), (p(self::Patch::ThighPockets), c(0.17, 0.18, 0.17)),
+            (WorkTop, c(0.33, 0.3, 0.25)), (p(self::Patch::ChestPockets), c(0.29, 0.26, 0.21)), (p(self::Patch::Zipper), c(0.5, 0.5, 0.5)),
+            (p(self::Patch::Belt), brown), (pt(self::Part::Pouches), c(0.25, 0.22, 0.16)), (Boots, brown),
         ]),
-        1 => ("FLIGHT SUIT", vec![
-            (Breeches, c(0.3, 0.33, 0.22)), (SuitTop, c(0.3, 0.33, 0.22)), (Patch(self::Patch::Zipper), c(0.55, 0.55, 0.55)),
-            (Patch(self::Patch::ChestPockets), c(0.26, 0.29, 0.19)), (Patch(self::Patch::ThighPockets), c(0.26, 0.29, 0.19)), (Patch(self::Patch::KneePads), c(0.12, 0.12, 0.1)),
-            (Patch(self::Patch::Harness), webbing), (Gloves, black), (FlightBoots, black),
-        ]
-        .into_iter()
-        .chain(suit_kit(c(0.3, 1.0, 0.4)))
-        .collect()),
-        2 => ("OFFICER", vec![
-            (Breeches, c(0.08, 0.09, 0.13)), (Stripe, c(0.55, 0.42, 0.1)), (Tunic, c(0.08, 0.09, 0.13)),
-            (Part(self::Part::Collar), c(0.08, 0.09, 0.13)), (Part(self::Part::Buttons), c(0.75, 0.6, 0.25)), (Patch(self::Patch::ShoulderBoards), c(0.55, 0.42, 0.1)),
-            (Patch(self::Patch::Belt), black), (Gloves, black), (HighBoots, black),
-        ]),
-        3 => ("ENGINEER", vec![
-            (Breeches, c(0.75, 0.55, 0.06)), (SuitTop, c(0.75, 0.55, 0.06)), (Patch(self::Patch::Reflective), c(0.75, 0.76, 0.75)),
-            (Vest, c(0.22, 0.2, 0.18)), (Patch(self::Patch::ChestPockets), c(0.18, 0.16, 0.14)), (Patch(self::Patch::ThighPockets), c(0.62, 0.45, 0.05)),
-            (Patch(self::Patch::KneePads), c(0.1, 0.1, 0.1)), (Part(self::Part::Pouches), c(0.2, 0.18, 0.15)), (Gloves, c(0.2, 0.2, 0.2)), (MagBoots, c(0.2, 0.2, 0.2)),
-        ]
-        .into_iter()
-        .chain(suit_kit(c(1.0, 0.7, 0.1)))
-        .collect()),
-        4 => ("PILOT", vec![
-            (Breeches, c(0.62, 0.28, 0.08)), (SuitTop, c(0.62, 0.28, 0.08)), (Patch(self::Patch::Zipper), c(0.6, 0.6, 0.6)),
-            (Patch(self::Patch::Harness), c(0.8, 0.8, 0.76)), (Part(self::Part::ChestBox), c(0.35, 0.36, 0.38)), (Part(self::Part::ChestLights), c(1.0, 0.4, 0.2)),
-            (Patch(self::Patch::ThighPockets), c(0.54, 0.24, 0.07)), (Gloves, black), (FlightBoots, black),
-        ]
-        .into_iter()
-        .chain(suit_kit(c(0.3, 0.8, 1.0)))
-        .collect()),
+        // A two-tone one-piece flight suit: dark yoke and side panels, harness, pads.
+        1 => {
+            let suit = c(0.36, 0.4, 0.44);
+            let mut w = vec![
+                (Breeches, suit), (SuitTop, suit), (p(self::Patch::Yoke), c(0.12, 0.13, 0.15)), (p(self::Patch::SidePanels), c(0.12, 0.13, 0.15)),
+                (p(self::Patch::Zipper), c(0.6, 0.6, 0.6)), (p(self::Patch::ThighPockets), c(0.3, 0.33, 0.37)), (p(self::Patch::KneePads), black),
+                (p(self::Patch::Harness), webbing), (Gloves, black), (FlightBoots, black),
+            ];
+            w.extend(suit_kit(c(0.3, 1.0, 0.4), 1));
+            ("FLIGHT SUIT", w)
+        }
+        // Strike pilot: a slate jumpsuit, dark side panels, harness and a chest life-support unit.
+        2 => {
+            let suit = c(0.22, 0.28, 0.34);
+            let mut w = vec![
+                (Breeches, suit), (SuitTop, suit), (p(self::Patch::SidePanels), c(0.14, 0.17, 0.2)),
+                (p(self::Patch::Harness), c(0.12, 0.12, 0.12)), (pt(self::Part::ChestBox), c(0.3, 0.31, 0.33)), (pt(self::Part::ChestLights), c(0.3, 0.9, 1.0)),
+                (p(self::Patch::ThighPockets), c(0.19, 0.24, 0.29)), (Gloves, black), (FlightBoots, black),
+            ];
+            w.extend(suit_kit(c(0.3, 0.9, 1.0), 2));
+            ("STRIKE PILOT", w)
+        }
+        // Void pilot: black pressure suit, chest unit and hoses, ribbed joints.
+        3 => {
+            let suit = c(0.06, 0.06, 0.07);
+            let mut w = vec![
+                (Breeches, suit), (SuitTop, suit), (p(self::Patch::Yoke), c(0.14, 0.14, 0.16)), (pt(self::Part::ChestBox), c(0.2, 0.21, 0.23)), (pt(self::Part::ChestLights), c(0.3, 0.6, 1.0)), (p(self::Patch::Harness), c(0.1, 0.1, 0.1)), (Gloves, black), (HighBoots, black),
+            ];
+            w.extend(suit_kit(c(0.3, 0.6, 1.0), 3));
+            ("VOID PILOT", w)
+        }
+        // EVA engineer: a bulky padded hazard-yellow pressure suit.
+        4 => {
+            let suit = c(0.82, 0.6, 0.05);
+            let mut w = vec![
+                (Breeches, suit), (SuitTop, suit), (p(self::Patch::SidePanels), c(0.75, 0.76, 0.75)), (p(self::Patch::ChestPlate), c(0.25, 0.25, 0.26)), (pt(self::Part::Pouches), c(0.22, 0.2, 0.17)), (Gloves, c(0.2, 0.19, 0.17)), (MagBoots, c(0.2, 0.2, 0.2)),
+            ];
+            w.extend(suit_kit(c(1.0, 0.7, 0.1), 0));
+            ("EVA ENGINEER", w)
+        }
+        // Salvager: grey coverall, orange yokes, heavy harness, chest unit.
         5 => {
-            let mut w = vec![(Breeches, c(0.16, 0.18, 0.2)), (SuitTop, c(0.2, 0.22, 0.24)), (Patch(self::Patch::Belt), black), (Gloves, black), (FlightBoots, black)];
-            w.extend(armor(Style::Rounded, &[Chest, Pauldrons, Knees, Bracers], c(0.8, 0.81, 0.78)));
-            w.extend(suit_kit(c(0.3, 0.85, 1.0)));
+            let suit = c(0.34, 0.36, 0.38);
+            let mut w = vec![
+                (Breeches, suit), (SuitTop, suit), (p(self::Patch::Yoke), c(0.75, 0.38, 0.08)), (p(self::Patch::Harness), c(0.15, 0.15, 0.14)),
+                (pt(self::Part::ChestBox), c(0.1, 0.45, 0.45)), (pt(self::Part::ChestLights), c(0.3, 1.0, 0.9)), (p(self::Patch::Belt), c(0.75, 0.38, 0.08)),
+                (p(self::Patch::KneePads), c(0.12, 0.12, 0.12)), (p(self::Patch::ThighPockets), c(0.28, 0.3, 0.32)), (Gloves, c(0.1, 0.1, 0.1)), (MagBoots, c(0.25, 0.26, 0.27)),
+            ];
+            w.extend(suit_kit(c(0.3, 1.0, 0.9), 1));
+            ("SALVAGER", w)
+        }
+        // Light armour: white plates over a black and red undersuit.
+        6 => {
+            let mut w = vec![(Breeches, black), (SuitTop, black), (p(self::Patch::SidePanels), c(0.3, 0.31, 0.33)), (Gloves, black), (FlightBoots, black)];
+            w.extend(armor(Style::Rounded, &[Chest, Pauldrons, Bracers, Thighs, Knees], c(0.85, 0.86, 0.84)));
+            w.extend(suit_kit(c(0.3, 0.85, 1.0), 2));
             ("LIGHT ARMOUR", w)
         }
-        6 => {
-            let mut w = vec![(Breeches, c(0.12, 0.12, 0.12)), (SuitTop, c(0.15, 0.15, 0.15)), (Part(self::Part::Pouches), c(0.18, 0.2, 0.16)), (Gloves, black), (MagBoots, c(0.16, 0.18, 0.15))];
-            w.extend(armor(Style::Blocky, &[Chest, Pauldrons, Bracers, Thighs, Knees, Belt], c(0.3, 0.34, 0.27)));
-            w.extend(suit_kit(c(1.0, 0.6, 0.15)));
+        // Heavy armour: black and white plate over a grey suit.
+        7 => {
+            let mut w = vec![(Breeches, c(0.18, 0.18, 0.19)), (SuitTop, c(0.18, 0.18, 0.19)), (pt(self::Part::Pouches), c(0.1, 0.1, 0.11)), (Gloves, black), (MagBoots, c(0.12, 0.12, 0.13))];
+            w.extend(armor(Style::Blocky, &[Chest, Pauldrons, Bracers, Thighs, Knees, Belt], c(0.1, 0.1, 0.11)));
+            w.push((p(self::Patch::Yoke), c(0.82, 0.83, 0.82)));
+            w.extend(suit_kit(c(0.3, 0.85, 1.0), 3));
             ("HEAVY ARMOUR", w)
         }
-        7 => {
-            let mut w = vec![(Breeches, c(0.08, 0.08, 0.09)), (SuitTop, c(0.1, 0.1, 0.11)), (Patch(self::Patch::Belt), black), (Gloves, black), (MagBoots, c(0.1, 0.1, 0.11))];
-            w.extend(armor(Style::Segmented, &[Chest, Pauldrons, Bracers, Thighs, Knees], c(0.45, 0.1, 0.08)));
-            w.extend(suit_kit(c(1.0, 0.25, 0.2)));
-            ("SEGMENTED ARMOUR", w)
+        // Marine: sand-coloured segmented plate over an olive suit.
+        8 => {
+            let mut w = vec![(Breeches, c(0.24, 0.26, 0.19)), (SuitTop, c(0.24, 0.26, 0.19)), (p(self::Patch::Belt), black), (Gloves, black), (MagBoots, c(0.1, 0.1, 0.11))];
+            w.extend(armor(Style::Segmented, &[Chest, Pauldrons, Bracers, Thighs, Knees], c(0.62, 0.55, 0.42)));
+            w.extend(suit_kit(c(1.0, 0.7, 0.2), 0));
+            ("MARINE", w)
         }
+        // Quarantine, present-day: a loose sealed yellow PVC coverall, taped rubber cuffs,
+        // rubber gloves and boots, a zip flap down the front.
+        9 => {
+            let suit = c(0.88, 0.74, 0.1);
+            let rubber = c(0.2, 0.21, 0.2);
+            let w = vec![
+                (HazLegs, suit), (HazTop, suit), (p(self::Patch::Zipper), c(0.7, 0.58, 0.08)), (p(self::Patch::Cuffs), rubber),
+                (Gloves, rubber), (Boots, rubber),
+            ];
+            ("HAZMAT", w)
+        }
+        // Tactical, present-day: black fatigues, a soft plate carrier with
+        // pouches and a radio, knee pads, a duty belt.
         _ => {
-            // Combat fatigues: a plate carrier with pouches, pads, armoured shoulders.
-            let mut w = vec![
-                (Breeches, c(0.17, 0.18, 0.15)), (Patch(self::Patch::ThighPockets), c(0.14, 0.15, 0.12)), (Patch(self::Patch::KneePads), c(0.08, 0.08, 0.08)),
-                (SuitTop, c(0.19, 0.2, 0.17)), (Vest, c(0.13, 0.14, 0.12)), (Part(self::Part::Pouches), c(0.15, 0.16, 0.13)), (Part(self::Part::Radio), c(0.08, 0.08, 0.08)),
+            let navy = c(0.06, 0.07, 0.09);
+            let w = vec![
+                (Breeches, navy), (p(self::Patch::ThighPockets), c(0.05, 0.06, 0.08)), (p(self::Patch::KneePads), black),
+                (WorkTop, navy), (Vest, c(0.09, 0.1, 0.11)), (p(self::Patch::ChestPockets), c(0.08, 0.09, 0.1)),
+                (pt(self::Part::Pouches), c(0.08, 0.09, 0.1)), (pt(self::Part::Radio), black), (p(self::Patch::Belt), black),
                 (Gloves, black), (FlightBoots, black),
             ];
-            w.extend(suit_kit(c(1.0, 0.3, 0.2)));
-            w.extend(armor(Style::Blocky, &[Pauldrons], c(0.2, 0.21, 0.19)));
-            ("COMBAT", w)
+            ("SWAT", w)
         }
     };
     // Everything you carry, built onto you: the life-support pack and its
     // straps, pockets on the pack, the shoulder lamp.
+    // (Not on today's gear: hazmat and SWAT carry a plain chest torch only.)
+    if (i as usize % PLAYER_OUTFITS) >= 9 {
+        w.extend([(Part(self::Part::Lamp(player_mount(i))), c(0.1, 0.1, 0.1)), (Part(self::Part::LampLens(player_mount(i))), c(1.0, 0.95, 0.8))]);
+        return (name, w);
+    }
     w.extend([
         (Patch(self::Patch::Backpack), c(0.22, 0.23, 0.22)),
-        (Patch(self::Patch::PackStraps), webbing),
         (Part(self::Part::PackPockets), c(0.17, 0.18, 0.17)),
-        (Part(self::Part::Lamp), c(0.25, 0.26, 0.27)),
-        (Part(self::Part::LampLens), c(1.0, 0.95, 0.8)),
+        (Part(self::Part::Lamp(player_mount(i))), c(0.25, 0.26, 0.27)),
+        (Part(self::Part::LampLens(player_mount(i))), c(1.0, 0.95, 0.8)),
     ]);
     (name, w)
 }
@@ -313,6 +431,93 @@ struct GarmentCache {
     meshes: HashMap<(AssetId<Mesh>, Garment), Handle<Mesh>>,
     /// Surface normal maps by kind (weave, canvas, leather, knit).
     surfaces: HashMap<u8, Handle<Image>>,
+    /// Bodies with the skin under their clothes removed.
+    bodies: HashMap<(AssetId<Mesh>, u32), Handle<Mesh>>,
+}
+
+const TOPS: [Garment; 8] = [Garment::Shirt, Garment::ShortShirt, Garment::SuitTop, Garment::WorkTop, Garment::EvaTop, Garment::HazTop, Garment::Jacket, Garment::Tunic];
+const LEGS: [Garment; 4] = [Garment::Trousers, Garment::Breeches, Garment::EvaLegs, Garment::HazLegs];
+
+/// Which body regions an outfit covers, as bits (for caching cut bodies).
+fn coverage_key(gs: &[Garment]) -> u32 {
+    let has = |g: Garment| gs.contains(&g);
+    let top = TOPS.iter().any(|t| has(*t) && *t != Garment::ShortShirt) as u32;
+    let short = (has(Garment::ShortShirt) && top == 0) as u32;
+    let legs = LEGS.iter().any(|l| has(*l)) as u32;
+    let gloves = has(Garment::Gloves) as u32;
+    let boots = gs.iter().any(|g| matches!(g, Garment::Boot(_, BootPart::Upper))) as u32;
+    top | short << 1 | legs << 2 | gloves << 3 | boots << 4
+}
+
+/// The body mesh without the triangles the clothes cover (kept a little
+/// inside every hem so no gap opens).
+fn hide_covered(src: &Mesh, joints: &[String], rest: &[Vec3], gs: &[Garment], brow: bool) -> Option<Mesh> {
+    let key = coverage_key(gs) | (brow as u32) << 5;
+    if key == 0 {
+        return None;
+    }
+    let joint = |name: &str| joints.iter().position(|j| j == name).and_then(|i| rest.get(i).copied());
+    let (waist, ankle, neck) = (joint("spine_01")?.y, joint("foot_l")?.y, joint("neck_01")?.y);
+    let (shoulder_x, elbow_x, wrist_x) = (joint("upperarm_l")?.x.abs(), joint("lowerarm_l")?.x.abs(), joint("hand_l")?.x.abs());
+    let Some(VertexAttributeValues::Float32x3(pos)) = src.attribute(Mesh::ATTRIBUTE_POSITION) else { return None };
+    let Some(VertexAttributeValues::Uint16x4(ji)) = src.attribute(Mesh::ATTRIBUTE_JOINT_INDEX) else { return None };
+    let Some(VertexAttributeValues::Float32x4(jw)) = src.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT) else { return None };
+    let bone = |v: usize| {
+        let (mut b, mut w) = (0usize, -1.0f32);
+        for k in 0..4 {
+            if jw[v][k] > w {
+                w = jw[v][k];
+                b = ji[v][k] as usize;
+            }
+        }
+        joints.get(b).map(|s| s.as_str()).unwrap_or("")
+    };
+    let hidden = |v: usize| -> bool {
+        let b = bone(v);
+        let p = Vec3::from(pos[v]);
+        let ax = p.x.abs();
+        let hand = ["hand", "index", "middle", "ring", "pinky", "thumb"].iter().any(|f| b.starts_with(f));
+        let foot = b.starts_with("foot") || b.starts_with("ball");
+        let body = b.starts_with("spine") || b.starts_with("clavicle") || b == "pelvis";
+        let arm = b.starts_with("upperarm") || b.starts_with("lowerarm");
+        let leg = b.starts_with("thigh") || b.starts_with("calf");
+        let sleeve = if key & 1 != 0 { wrist_x - 0.09 } else { shoulder_x + (elbow_x - shoulder_x) * 0.55 - 0.05 };
+        if key & 3 != 0 && body && p.y > waist - 0.05 && (p.y < neck - 0.02 || p.x.abs() > 0.09) {
+            return true;
+        }
+        if key & 3 != 0 && arm && ax < sleeve {
+            return true;
+        }
+        if key & 4 != 0 && (leg || b == "pelvis") && p.y < waist + 0.02 && p.y > ankle + 0.16 {
+            return true;
+        }
+        if key & 8 != 0 && hand {
+            return true;
+        }
+        if key & 16 != 0 && (foot || (b.starts_with("calf") && p.y < ankle + 0.1)) {
+            return true;
+        }
+        false
+    };
+    let idx: Vec<u32> = src.indices()?.iter().map(|i| i as u32).collect();
+    let keep: Vec<u32> = idx.chunks_exact(3).filter(|t| !t.iter().all(|v| hidden(*v as usize))).flatten().copied().collect();
+    let mut m = src.clone();
+    m.insert_indices(Indices::U32(keep));
+    // A brow ridge, sculpted into the face (bit 5).
+    if key & 32 != 0 {
+        let brow = neck + 0.225;
+        if let Some(VertexAttributeValues::Float32x3(p)) = m.attribute_mut(Mesh::ATTRIBUTE_POSITION) {
+            for (v, q) in p.iter_mut().enumerate() {
+                if bone(v) != "Head" || q[2] < 0.055 {
+                    continue;
+                }
+                let k = (1.0 - ((q[1] - brow) / 0.022).abs()).max(0.0) * (1.0 - (q[0].abs() / 0.075).powi(2)).max(0.0);
+                q[2] += 0.009 * k;
+                q[1] += 0.003 * k;
+            }
+        }
+    }
+    Some(m)
 }
 
 /// What a garment is made of.
@@ -342,6 +547,12 @@ pub enum Cloth {
     Composite,
     /// A glowing readout display.
     Screen,
+    /// Quilted pressure-suit fabric.
+    Padded,
+    /// A space suit's segmented, panelled shell fabric.
+    Plated,
+    /// Glossy plastic sheeting (quarantine suits).
+    Pvc,
 }
 
 /// The material that suits each garment (and its colour).
@@ -355,11 +566,17 @@ fn cloth_for(g: Garment, color: Color) -> Cloth {
         Garment::Boot(BootKind::Flight, BootPart::Accent) => Cloth::Nylon,
         Garment::Boot(_, BootPart::Accent) => Cloth::Leather,
         Garment::SuitTop => Cloth::Nylon,
+        Garment::EvaTop | Garment::EvaLegs => Cloth::Padded,
+        Garment::HazTop | Garment::HazLegs => Cloth::Pvc,
+        Garment::Patch(Patch::Bellows | Patch::Cuffs | Patch::Hoses) => Cloth::Rubber,
+        Garment::Patch(Patch::ShoulderRings) => Cloth::Metal,
+        Garment::Patch(Patch::ChestPlate) => Cloth::Composite,
+        Garment::Part(Part::NeckSeal) => Cloth::Rubber,
         Garment::WorkTop => Cloth::Canvas,
         Garment::Tunic => Cloth::Wool,
-        Garment::Patch(Patch::WristPad) => Cloth::Composite,
-        Garment::Patch(Patch::WristScreen) => Cloth::Screen,
-        Garment::Patch(Patch::StatusLights) | Garment::ArmorLights(_) => Cloth::Glow,
+        Garment::Patch(Patch::WristPad(_)) => Cloth::Composite,
+        Garment::Patch(Patch::WristScreen(_)) => Cloth::Screen,
+        Garment::Patch(Patch::StatusLights(_)) | Garment::ArmorLights(_) => Cloth::Glow,
         Garment::Patch(Patch::Harness | Patch::PackStraps) => Cloth::Nylon,
         Garment::Patch(Patch::Reflective) => Cloth::Reflective,
         Garment::Patch(Patch::Zipper) => Cloth::Metal,
@@ -369,8 +586,8 @@ fn cloth_for(g: Garment, color: Color) -> Cloth {
         Garment::Patch(_) => Cloth::Canvas,
         Garment::Part(Part::Collar) => Cloth::Wool,
         Garment::Part(Part::Buttons) => Cloth::Metal,
-        Garment::Part(Part::ChestBox | Part::Lamp) => Cloth::PaintedMetal,
-        Garment::Part(Part::ChestLights | Part::LampLens) => Cloth::Glow,
+        Garment::Part(Part::ChestBox | Part::Lamp(_)) => Cloth::PaintedMetal,
+        Garment::Part(Part::ChestLights | Part::LampLens(_)) => Cloth::Glow,
         Garment::Part(Part::Radio) => Cloth::Rubber,
         Garment::Part(_) => Cloth::Canvas,
         Garment::Boot(_, BootPart::Glow) => Cloth::Glow,
@@ -418,6 +635,9 @@ impl Cloth {
                 uv_transform: tile(5.0, 5.0),
                 ..base
             },
+            Cloth::Pvc => StandardMaterial { perceptual_roughness: 0.28, reflectance: 0.55, clearcoat: 0.6, clearcoat_perceptual_roughness: 0.2, ..base },
+            Cloth::Plated => StandardMaterial { base_color_texture: Some(surface(11)), normal_map_texture: Some(surface(0)), perceptual_roughness: 0.42, reflectance: 0.5, clearcoat: 0.3, clearcoat_perceptual_roughness: 0.4, uv_transform: tile(34.0, 14.0), ..base },
+            Cloth::Padded => StandardMaterial { base_color_texture: Some(surface(11)), normal_map_texture: Some(surface(4)), perceptual_roughness: 0.62, reflectance: 0.4, uv_transform: tile(14.0, 6.0), ..base },
             Cloth::Composite => StandardMaterial { metallic: 0.05, perceptual_roughness: 0.48, reflectance: 0.45, clearcoat: 0.25, clearcoat_perceptual_roughness: 0.4, ..base },
             Cloth::Screen => StandardMaterial {
                 base_color: Color::BLACK,
@@ -427,7 +647,7 @@ impl Cloth {
                 ..base
             },
             Cloth::Reflective => StandardMaterial { metallic: 0.35, perceptual_roughness: 0.3, reflectance: 0.9, ..base },
-            Cloth::Glow => StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::from(color) * 6.0, ..base },
+            Cloth::Glow => StandardMaterial { base_color: color, emissive: LinearRgba::from(color) * 2.2, ..base },
             Cloth::Metal => StandardMaterial { metallic: 0.9, perceptual_roughness: 0.28, reflectance: 0.6, uv_transform: tile(5.0, 5.0), ..base },
         }
     }
@@ -442,10 +662,9 @@ struct Clothed;
 pub struct GarmentPiece;
 
 /// What someone wears, and in what colours.
-fn wardrobe(rig: &RigModel, role: Option<crate::boarding::Role>, player_outfit_index: u8) -> Vec<(Garment, Color)> {
+fn wardrobe(rig: &RigModel, role: Option<crate::boarding::Role>, look: &crate::player::PlayerLook) -> Vec<(Garment, Color)> {
     if rig.kit == Kit::Player {
-        let w = player_outfit(player_outfit_index).1;
-        return expand_boots(w);
+        return expand_boots(customize(player_outfit(look.outfit).1, look));
     }
     if let Some(w) = role.and_then(|r| uniform(r, rig)) {
         return expand_boots(w);
@@ -482,16 +701,20 @@ fn uniform_parts(role: crate::boarding::Role, rig: &RigModel) -> Option<Vec<(Gar
     let black = c(0.05, 0.05, 0.06);
     Some(match role {
         Role::Pilot => {
-            let suit = line(c(0.62, 0.28, 0.08));
-            vec![(Trousers, suit), (SuitTop, suit), (Patch(self::Patch::Zipper), c(0.6, 0.6, 0.6)), (Patch(self::Patch::Harness), c(0.75, 0.75, 0.72)), (Part(self::Part::ChestBox), c(0.35, 0.36, 0.38)), (Part(self::Part::ChestLights), c(1.0, 0.4, 0.2)), (Gloves, black), (FlightBoots, black)]
+            let suit = line(c(0.22, 0.28, 0.34));
+            vec![(Breeches, suit), (SuitTop, suit), (Patch(self::Patch::SidePanels), c(0.12, 0.12, 0.13)), (Patch(self::Patch::Harness), c(0.12, 0.12, 0.12)), (Part(self::Part::ChestBox), c(0.35, 0.36, 0.38)), (Part(self::Part::ChestLights), c(0.3, 0.9, 1.0)), (Gloves, black), (FlightBoots, black)]
         }
         Role::Captain | Role::Navigator => {
             let tunic = line(c(0.1, 0.11, 0.16));
-            vec![(Trousers, tunic), (Stripe, line(c(0.6, 0.08, 0.08))), (Tunic, tunic), (Part(self::Part::Collar), tunic), (Part(self::Part::Buttons), c(0.75, 0.6, 0.25)), (Patch(self::Patch::ShoulderBoards), line(c(0.6, 0.08, 0.08))), (Patch(self::Patch::Belt), black), (Gloves, black), (HighBoots, black)]
+            // Command: a dark flight suit with the ship's colour on yoke and sides.
+            let mark = line(c(0.6, 0.12, 0.08));
+            let mut w = vec![(Breeches, tunic), (SuitTop, tunic), (Patch(self::Patch::Yoke), mark), (Patch(self::Patch::SidePanels), mark), (Patch(self::Patch::Zipper), c(0.6, 0.6, 0.6)), (Patch(self::Patch::Belt), black), (Gloves, black), (HighBoots, black)];
+            w.extend(suit_kit(c(0.3, 0.85, 1.0), 1));
+            w
         }
         Role::Engineer => {
             let suit = c(0.75, 0.55, 0.06);
-            vec![(Trousers, suit), (WorkTop, suit), (Patch(self::Patch::Reflective), c(0.75, 0.76, 0.75)), (Vest, c(0.22, 0.2, 0.18)), (Patch(self::Patch::ThighPockets), suit), (Patch(self::Patch::KneePads), c(0.1, 0.1, 0.1)), (Gloves, c(0.2, 0.2, 0.2)), (MagBoots, c(0.2, 0.2, 0.2))]
+            vec![(Breeches, suit), (SuitTop, suit), (Patch(self::Patch::SidePanels), c(0.75, 0.76, 0.75)), (Patch(self::Patch::ChestPlate), c(0.25, 0.25, 0.26)), (Gloves, c(0.2, 0.19, 0.17)), (MagBoots, c(0.2, 0.2, 0.2))]
         }
         Role::Security => {
             let kit = c(0.12, 0.13, 0.14);
@@ -503,7 +726,7 @@ fn uniform_parts(role: crate::boarding::Role, rig: &RigModel) -> Option<Vec<(Gar
         Role::Cook => vec![(Trousers, c(0.2, 0.2, 0.22)), (Shirt, c(0.82, 0.8, 0.74)), (Vest, c(0.82, 0.8, 0.74)), (Boots, black)],
         Role::Worker => {
             let suit = line(c(0.32, 0.36, 0.38));
-            vec![(Trousers, suit), (WorkTop, suit), (Patch(self::Patch::ThighPockets), suit), (Patch(self::Patch::KneePads), c(0.1, 0.1, 0.1)), (Vest, c(0.3, 0.22, 0.12)), (Gloves, c(0.35, 0.25, 0.12)), (Boots, c(0.18, 0.12, 0.06))]
+            vec![(Breeches, suit), (SuitTop, suit), (Patch(self::Patch::Yoke), c(0.75, 0.38, 0.08)), (Patch(self::Patch::Harness), c(0.15, 0.15, 0.14)), (Patch(self::Patch::ThighPockets), suit), (Patch(self::Patch::KneePads), c(0.1, 0.1, 0.1)), (Gloves, c(0.1, 0.1, 0.1)), (MagBoots, c(0.25, 0.26, 0.27))]
         }
         Role::Passenger => return None,
     })
@@ -583,7 +806,8 @@ fn dress_bodies(
     roles: Query<&crate::boarding::Role>,
     look: Option<Res<crate::player::PlayerLook>>,
 ) {
-    let outfit_index = look.map(|l| l.outfit).unwrap_or(0);
+    let look_now = look.map(|l| *l).unwrap_or_default();
+    let outfit_index = look_now.outfit;
     for (e, mesh, skin, tf, parent) in &bodies {
         if !names.get(parent.parent()).is_ok_and(|n| n.as_str().to_ascii_lowercase().starts_with("superhero")) {
             continue;
@@ -594,11 +818,87 @@ fn dress_bodies(
         let joints: Vec<String> = skin.joints.iter().map(|j| names.get(*j).map(|n| n.as_str().to_string()).unwrap_or_default()).collect();
         let rest: Vec<Vec3> = ibp.iter().map(|m| m.inverse().w_axis.truncate()).collect();
         let first_person = parents.iter_ancestors(e).any(|a| fp.contains(a));
+
         let role = parents.get(rig.person).ok().and_then(|o| roles.get(o.parent()).ok()).copied();
-        let list = wardrobe(rig, role, outfit_index);
+        let mut list: Vec<(Garment, Color, bool)> = wardrobe(rig, role, &look_now).into_iter().map(|(g, c)| (g, c, false)).collect();
+        if rig.kit == Kit::Player {
+            // Out in vacuum nothing shows: gloves (if the outfit has none) and a
+            // neck seal go on with the helmet.
+            if !list.iter().any(|(g, ..)| *g == Garment::Gloves) {
+                list.push((Garment::Gloves, Color::srgb(0.08, 0.08, 0.09), true));
+            }
+            list.push((Garment::Part(Part::NeckSeal), Color::srgb(0.07, 0.07, 0.08), true));
+            // Where the lamp's beam comes from: on the bone under this outfit's lamp.
+            if !first_person {
+                let mount = player_mount(outfit_index);
+                if let (Some(at), Some(j)) = (lamp_point(&src, &joints, &rest, mount), joints.iter().position(|n| n == mount.bone())) {
+                    if let (Some(bone), Some(m)) = (skin.joints.get(j), ibp.get(j)) {
+                        commands.spawn((crate::rig::LampSocket, Transform::from_translation(m.transform_point3(at)), Visibility::default(), ChildOf(*bone)));
+                    }
+                }
+            }
+        }
         // Suits for vacuum: no canvas anywhere, sealed nylon instead.
-        let space = list.iter().any(|(g, _)| *g == Garment::SuitTop);
-        for (g, color) in list {
+        // The skin under the clothes is never seen: cut it away, so it can't
+        // poke through when the body bends.
+        {
+            let gs: Vec<Garment> = list.iter().filter(|(_, _, airless)| !airless).map(|(g, ..)| *g).collect();
+            let brow = rig.morph.as_ref().is_some_and(|m| m.extras.contains(&crate::alien::Extra::BrowPlate));
+            let key = coverage_key(&gs) | (brow as u32) << 5;
+            let cut = match cache.bodies.get(&(mesh.0.id(), key)) {
+                Some(h) => Some(h.clone()),
+                None => hide_covered(&src, &joints, &rest, &gs, brow).map(|m| {
+                    let h = meshes.add(m);
+                    cache.bodies.insert((mesh.0.id(), key), h.clone());
+                    h
+                }),
+            };
+            if let Some(h) = cut {
+                commands.entity(e).insert(Mesh3d(h));
+            }
+        }
+        // One light colour across the suit: status lights, armour strips,
+        // mag-boot strips and the helmet's lights all match.
+        let led = list
+            .iter()
+            .find(|(g, ..)| matches!(g, Garment::Patch(Patch::StatusLights(_)) | Garment::ArmorLights(_) | Garment::Part(Part::ChestLights)))
+            .map(|x| x.1)
+            .unwrap_or(Color::srgb(0.3, 0.85, 1.0));
+        for (g, c, _) in &mut list {
+            if matches!(g, Garment::Boot(_, BootPart::Glow)) {
+                *c = led;
+            }
+        }
+        // Your helmet (shown where there's no air, or with J), on the head bone.
+        if rig.kit == Kit::Player && !first_person {
+            if let (Some(head), Some(neck)) = (joints.iter().position(|n| n == "Head"), joints.iter().position(|n| n == "neck_01").and_then(|i| rest.get(i))) {
+                let style = if look_now.helmet > 0 { look_now.helmet } else { default_helmet(outfit_index) };
+                let shell_c = pal(look_now.plate).unwrap_or(Color::srgb(0.86, 0.87, 0.85));
+                let glow_c = LinearRgba::from(led);
+                for (m, which) in helmet_parts(neck.y + 0.2, style) {
+                    let n = m.count_vertices();
+                    let m = m
+                        .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(vec![[head as u16, 0, 0, 0]; n]))
+                        .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1.0f32, 0.0, 0.0, 0.0]; n]);
+                    let mat = match which {
+                        HelmetMat::Shell => StandardMaterial { base_color: shell_c, perceptual_roughness: 0.42, clearcoat: 0.4, reflectance: 0.45, ..default() },
+                        HelmetMat::Visor => StandardMaterial { base_color: Color::srgb(0.25, 0.18, 0.06), metallic: 0.95, perceptual_roughness: 0.06, reflectance: 0.9, ..default() },
+                        HelmetMat::Smoke => StandardMaterial { base_color: Color::srgb(0.03, 0.035, 0.045), metallic: 0.6, perceptual_roughness: 0.05, reflectance: 0.9, ..default() },
+                        HelmetMat::Glass => StandardMaterial { base_color: Color::srgba(0.75, 0.85, 0.9, 0.18), perceptual_roughness: 0.03, reflectance: 0.9, alpha_mode: AlphaMode::Blend, ..default() },
+                        HelmetMat::Trim => StandardMaterial { base_color: Color::srgb(0.3, 0.31, 0.33), metallic: 0.8, perceptual_roughness: 0.32, ..default() },
+                        HelmetMat::Dark => StandardMaterial { base_color: Color::srgb(0.06, 0.06, 0.07), perceptual_roughness: 0.6, ..default() },
+                        HelmetMat::Glow => StandardMaterial { base_color: Color::from(glow_c), emissive: glow_c * 2.2, ..default() },
+                    };
+                    let mat = materials.add(StandardMaterial { double_sided: true, cull_mode: None::<Face>, ..mat });
+                    commands.spawn((GarmentPiece, Clothed, crate::humanoid::HelmetPart, Visibility::Hidden, Mesh3d(meshes.add(m)), MeshMaterial3d(mat), skin.clone(), *tf, ChildOf(parent.parent()), bevy::camera::visibility::NoFrustumCulling));
+                }
+            }
+        }
+        let space = list.iter().any(|(g, ..)| matches!(g, Garment::SuitTop | Garment::EvaTop));
+        let _ = led;
+        // Armoured suits: the whole shell is hard, glossy, painted plate.
+        let armoured = list.iter().any(|(g, ..)| matches!(g, Garment::Armor(..)));
+        for (g, color, airless_only) in list {
             let key = (mesh.0.id(), g);
             let handle = match cache.meshes.get(&key) {
                 Some(h) => h.clone(),
@@ -610,16 +910,28 @@ fn dress_bodies(
                 }
             };
             let cloth = match cloth_for(g, color) {
+                // Space suits: the body shell is segmented plating, the rest sealed nylon.
+                _ if armoured && matches!(g, Garment::SuitTop | Garment::Breeches) => Cloth::Composite,
+                _ if space && matches!(g, Garment::SuitTop | Garment::Breeches | Garment::EvaTop | Garment::EvaLegs) => Cloth::Plated,
                 Cloth::Canvas | Cloth::Cotton if space => Cloth::Nylon,
                 c => c,
             };
             let mat = cloth.material(color, g, &mut cache, &mut images);
+            let mut mat = mat;
+            if matches!(g, Garment::Part(Part::LampLens(_))) {
+                // Dark glass until the lamp's switched on.
+                mat.base_color = Color::srgb(0.05, 0.05, 0.05);
+            }
             let mat = materials.add(mat);
-            let mut c = commands.spawn((GarmentPiece, Clothed, Mesh3d(handle), MeshMaterial3d(mat), skin.clone(), *tf, ChildOf(parent.parent())));
+            // Skinned garments move far from their bind-pose bounds: never cull them.
+            let mut c = commands.spawn((GarmentPiece, Clothed, Mesh3d(handle), MeshMaterial3d(mat), skin.clone(), *tf, ChildOf(parent.parent()), bevy::camera::visibility::NoFrustumCulling));
             if first_person {
                 c.insert(NotShadowCaster);
             }
-            if g == Garment::Part(Part::LampLens) {
+            if airless_only {
+                c.insert((crate::humanoid::HelmetPart, Visibility::Hidden));
+            }
+            if matches!(g, Garment::Part(Part::LampLens(_))) {
                 c.insert((crate::rig::LampLens, NotShadowCaster));
             }
         }
@@ -629,6 +941,10 @@ fn dress_bodies(
 /// Tileable surface normal maps: 0 fine weave, 1 coarse twill (canvas),
 /// 2 leather grain, 3 knit ribbing.
 fn surface_normal(kind: u8) -> Image {
+    if kind == 5 {
+        let s = 256.0;
+        return build_normal(256, 6.0, move |x, y| panels(x / s, y / s).0 * 0.35);
+    }
     const S: u32 = 64;
     let cell = |x: f32, y: f32| -> f32 {
         // Leather: soft pebbled cells (wrapping Worley noise).
@@ -652,6 +968,12 @@ fn surface_normal(kind: u8) -> Image {
                 (t.fract() * std::f32::consts::PI).sin() * 0.8
             }
             2 => -cell(x, y) * 0.6,
+            4 => {
+                // Quilting: puffy diamonds between stitched seams.
+                let (u, v) = (x / S as f32 * 4.0, y / S as f32 * 4.0);
+                let (a, b) = ((u + v).fract(), (u - v).rem_euclid(1.0));
+                ((a * std::f32::consts::PI).sin() * (b * std::f32::consts::PI).sin()).sqrt()
+            }
             3 => {
                 // Knit: vertical ribs of little V stitches.
                 let u = x / S as f32 * 10.0;
@@ -663,6 +985,7 @@ fn surface_normal(kind: u8) -> Image {
         }
     };
     let strength = match kind {
+        4 => 2.4,
         1 => 2.2,
         2 => 2.6,
         3 => 2.0,
@@ -680,6 +1003,16 @@ fn surface_albedo(kind: u8) -> Image {
         for x in 0..S {
             let (u, v) = (x as f32 / S as f32 * std::f32::consts::TAU, y as f32 / S as f32 * std::f32::consts::TAU);
             let p = Vec3::new(u.cos(), u.sin(), v.cos()) * 1.5 + Vec3::new(0.0, 0.0, v.sin() * 1.5);
+            if kind == 13 {
+                // Plating: a slightly different tone per panel, dark grimy seams.
+                let (_, seam, id) = panels(x as f32 / S as f32, y as f32 / S as f32);
+                let tone = 0.9 + crate::textures::hash3(id, 5, 5, 5) * 0.12;
+                let grime = crate::textures::fbm3(Vec3::new(x as f32 * 0.05, y as f32 * 0.05, 1.0), 3, 9) * 0.08;
+                let k = (tone - grime) * (1.0 - seam * 0.55);
+                let c = (k.clamp(0.0, 1.0) * 255.0) as u8;
+                data.extend_from_slice(&[c, c, c, 255]);
+                continue;
+            }
             if kind == 12 {
                 // A readout: a waveform, bar graph, and lines of text-ish dashes.
                 let (fx, fy) = (x as f32 / S as f32, y as f32 / S as f32);
@@ -713,6 +1046,37 @@ fn surface_albedo(kind: u8) -> Image {
     sampler.address_mode_v = ImageAddressMode::Repeat;
     img.sampler = ImageSampler::Descriptor(sampler);
     img
+}
+
+/// Segmented suit plating in one tile (u, v in 0..1): rows of different
+/// heights, each split into a few panels. Returns (height 0..1, how close to a
+/// seam 0..1, which panel).
+fn panels(u: f32, v: f32) -> (f32, f32, i32) {
+    const ROWS: [f32; 4] = [0.0, 0.3, 0.52, 0.78];
+    let row = ROWS.iter().rposition(|r| v >= *r).unwrap_or(0);
+    let (r0, r1) = (ROWS[row], if row + 1 < ROWS.len() { ROWS[row + 1] } else { 1.0 });
+    let n = [2, 3, 2, 4][row];
+    let shift = [0.0, 0.17, 0.4, 0.08][row];
+    let uu = (u + shift).rem_euclid(1.0);
+    let col = (uu * n as f32).floor();
+    let (c0, c1) = (col / n as f32, (col + 1.0) / n as f32);
+    // Distance to this panel's nearest edge (tile units).
+    let d = (uu - c0).min(c1 - uu).min(v - r0).min(r1 - v);
+    let groove = 0.006;
+    let bevel = 0.03;
+    let h = if d < groove { 0.0 } else { ((d - groove) / bevel).min(1.0).powf(0.7) };
+    // Rivets near the corners of some panels.
+    let id = row as i32 * 7 + col as i32;
+    let mut h = h;
+    if id % 3 == 0 {
+        for (cu, cv) in [(c0 + 0.025, r0 + 0.025), (c1 - 0.025, r0 + 0.025), (c0 + 0.025, r1 - 0.025), (c1 - 0.025, r1 - 0.025)] {
+            let dd = Vec2::new(uu - cu, v - cv).length();
+            if dd < 0.008 {
+                h += (1.0 - dd / 0.008) * 0.6;
+            }
+        }
+    }
+    (h, (1.0 - d / 0.02).clamp(0.0, 1.0), id)
 }
 
 fn weave(x: f32, y: f32) -> f32 {
@@ -763,6 +1127,12 @@ struct Fit {
 }
 
 fn build(src: &Mesh, joints: &[String], rest: &[Vec3], g: Garment) -> Option<Mesh> {
+    let baggy = matches!(g, Garment::HazTop | Garment::HazLegs);
+    let g = match g {
+        Garment::HazTop => Garment::EvaTop,
+        Garment::HazLegs => Garment::EvaLegs,
+        x => x,
+    };
     let joint = |name: &str| joints.iter().position(|j| j == name).and_then(|i| rest.get(i).copied());
     let fit = Fit {
         waist: joint("spine_01")?.y,
@@ -823,7 +1193,10 @@ fn build(src: &Mesh, joints: &[String], rest: &[Vec3], g: Garment) -> Option<Mes
         let arm = (b.starts_with("upperarm") || b.starts_with("lowerarm")) && q.x.abs() < sleeve_end;
         // A vest stops at the shoulder.
         let vest_ok = g != Garment::Vest || q.x.abs() < fit.shoulder_x - 0.01;
-        (body || arm) && vest_ok && q.y < fit.neck + 0.015
+        // Everything on the shoulders and trunk, whatever its height (the
+        // trapezius rises above the neck joint); only the neck itself has a
+        // collar line.
+        (body || arm) && vest_ok && (b != "neck_01" || q.y < fit.neck + 0.015)
     };
     let feet = |v: usize| {
         let b = bone(v);
@@ -885,13 +1258,13 @@ fn build(src: &Mesh, joints: &[String], rest: &[Vec3], g: Garment) -> Option<Mes
             Patch::Backpack => b.starts_with("spine") && n.z < -0.3 && ax < 0.6 * sx + 0.02 && q.y > fit.waist + 0.07 && q.y < fit.neck - 0.07,
             Patch::PackStraps => body_bone(b) && (ax - 0.4 * sx).abs() < 0.02 && n.z > -0.3 && q.y > fit.neck - 0.32 && q.y < fit.neck + 0.02,
             // (Built procedurally in `detail`.)
-            Patch::WristPad | Patch::WristScreen | Patch::StatusLights => false,
+            _ => false,
         }
     };
     let covers = |v: usize| match g {
         Garment::Patch(pk) => patch(v, pk),
         Garment::Armor(pl, _) => plate(v, pl),
-        Garment::Trousers | Garment::Breeches => legs(v) && (g == Garment::Trousers || p(v).y > fit.knee - 0.12),
+        Garment::Trousers | Garment::Breeches | Garment::EvaLegs => legs(v) && (g != Garment::Breeches || p(v).y > fit.knee - 0.12),
         Garment::Boots => feet(v),
         Garment::HighBoots => high(v),
         Garment::Gloves => hands(v),
@@ -914,8 +1287,13 @@ fn build(src: &Mesh, joints: &[String], rest: &[Vec3], g: Garment) -> Option<Mes
                 let belly = smoothstep(fit.waist + 0.3, fit.waist + 0.05, q.y) * 0.012;
                 0.012 + belly + along_arm * 0.012
             }
-            Garment::Jacket | Garment::Tunic => 0.026 + along_arm * 0.012 + smoothstep(fit.neck - 0.12, fit.neck - 0.02, q.y) * 0.008,
-            Garment::Vest => 0.034,
+            // Bulky pressure suit: thick everywhere, more so at the joints.
+            Garment::EvaTop if baggy => 0.045 + along_arm * 0.02 + smoothstep(fit.waist + 0.3, fit.waist, q.y) * 0.02,
+            Garment::EvaLegs if baggy => 0.045 + smoothstep(fit.knee + 0.1, fit.ankle + 0.1, q.y) * 0.025,
+            Garment::EvaTop => 0.032 + along_arm * 0.016 + smoothstep(fit.waist + 0.25, fit.waist + 0.05, q.y) * 0.01,
+            Garment::EvaLegs => 0.03 + smoothstep(fit.knee + 0.1, fit.ankle + 0.1, q.y) * 0.02 + smoothstep(fit.hip - 0.25, fit.hip, q.y) * 0.008,
+            Garment::Jacket | Garment::Tunic => 0.034 + along_arm * 0.012 + smoothstep(fit.neck - 0.12, fit.neck - 0.02, q.y) * 0.008,
+            Garment::Vest => 0.044,
             // Leather: snug, a thicker sole.
             Garment::Gloves => 0.004,
             Garment::Patch(pk) => {
@@ -936,7 +1314,7 @@ fn build(src: &Mesh, joints: &[String], rest: &[Vec3], g: Garment) -> Option<Mes
                     Patch::Belt => 0.042,
                     Patch::Backpack => 0.1,
                     Patch::PackStraps => 0.048,
-                    Patch::WristPad | Patch::WristScreen | Patch::StatusLights => 0.05,
+                    _ => 0.05,
                 }
             }
             Garment::Armor(pl, st) => {
@@ -1063,6 +1441,136 @@ fn build(src: &Mesh, joints: &[String], rest: &[Vec3], g: Garment) -> Option<Mes
         let wave2 = (ax * 80.0 + at.z * 21.0).sin();
         q[i] += gnrm[i] * (0.004 * knee * wave + 0.004 * elbow * wave2 + 0.006 * ankle * wave);
     }
+    // Space-suit shells: segmented like the muscles beneath (pectorals, a grid
+    // of abdominal plates, obliques, back, deltoids, biceps, triceps, forearms,
+    // quads, hamstrings, kneecaps, shins, calves), with recessed seams where
+    // segments meet and each segment a touch proud.
+    let mut shade = vec![1.0f32; ng];
+    if matches!(g, Garment::SuitTop | Garment::Breeches | Garment::EvaTop | Garment::EvaLegs) {
+        let mut rep_v = vec![usize::MAX; ng];
+        for v in 0..n {
+            rep_v[group[v]] = v;
+        }
+        let sx = fit.shoulder_x;
+        let seg = |v: usize| -> i32 {
+            let b = bone(v);
+            let q = p(v);
+            let nn = Vec3::from(nrm[v]);
+            let ax = q.x.abs();
+            let s = (q.x >= 0.0) as i32;
+            let outer = nn.x * q.x.signum() > 0.6;
+            if b.starts_with("upperarm") {
+                return if ax < sx + 0.07 { 100 + s } else if nn.z >= 0.0 { 110 + s } else { 112 + s };
+            }
+            if b.starts_with("lowerarm") {
+                return if ax > fit.wrist_x - 0.07 { 124 + s } else if nn.z >= 0.0 || nn.y > 0.4 { 120 + s } else { 122 + s };
+            }
+            if b.starts_with("thigh") || b.starts_with("calf") {
+                if (q.y - fit.knee).abs() < 0.05 && nn.z > 0.2 {
+                    return 220 + s;
+                }
+                if b.starts_with("calf") {
+                    return if nn.z > 0.2 { 230 + s } else { 232 + s };
+                }
+                return if q.y > fit.hip - 0.08 { 200 + s } else if outer { 212 + s } else if nn.z > 0.3 { 210 + s } else { 214 + s };
+            }
+            if b == "pelvis" && q.y < fit.waist - 0.02 {
+                return if nn.z > 0.3 { 50 } else if nn.z < -0.3 { 52 + s } else { 54 + s };
+            }
+            if b.starts_with("clavicle") || (ax > sx - 0.05 && q.y > fit.neck - 0.12) {
+                return 100 + s;
+            }
+            if nn.z > 0.3 {
+                let pec_line = fit.neck - 0.25 + 0.15 * (ax / sx).powi(2);
+                if q.y > pec_line {
+                    return 10 + s;
+                }
+                if ax > 0.105 {
+                    return 20 + s;
+                }
+                let row = ((fit.neck - 0.25 - q.y) / 0.075).floor().clamp(0.0, 3.0) as i32;
+                return 30 + row * 2 + s;
+            }
+            if nn.z < -0.3 {
+                return if q.y > fit.neck - 0.2 { 40 + s } else if q.y > fit.waist + 0.1 { 42 + s } else { 44 };
+            }
+            20 + s
+        };
+        let segs: Vec<i32> = (0..ng).map(|i| if rep_v[i] == usize::MAX { -1 } else { seg(rep_v[i]) }).collect();
+        let seam: Vec<bool> = (0..ng).map(|i| nbr[i].iter().any(|j| segs[*j] != segs[i])).collect();
+        // Each segment flattens into its own rigid plate: smoothed only
+        // against neighbours in the same segment.
+        for _ in 0..6 {
+            let prev = q.clone();
+            for i in 0..ng {
+                let same: Vec<usize> = nbr[i].iter().copied().filter(|j| segs[*j] == segs[i]).collect();
+                if same.len() < 2 {
+                    continue;
+                }
+                let avg = same.iter().map(|j| prev[*j]).sum::<Vec3>() / same.len() as f32;
+                q[i] = prev[i].lerp(avg, 0.5);
+                let d = (q[i] - gpos[i]).dot(gnrm[i]);
+                if d < want[i] * 0.8 {
+                    q[i] += gnrm[i] * (want[i] * 0.8 - d);
+                }
+            }
+        }
+        let near: Vec<bool> = (0..ng).map(|i| !seam[i] && nbr[i].iter().any(|j| seam[*j])).collect();
+        for i in 0..ng {
+            if nbr[i].is_empty() {
+                continue;
+            }
+            // Deep seams between plates, plates standing proud.
+            let (dent, sh) = if seam[i] { (0.0045, 0.72) } else if near[i] { (0.0015, 0.9) } else { (-0.003, 1.0) };
+            q[i] -= gnrm[i] * dent;
+            shade[i] = sh;
+        }
+    }
+    // Fabric detail: compression wrinkles at elbows, knees, waist and armpits,
+    // quilted padding lines on flight-suit chests and thighs, and a fine
+    // all-over crumple. Grooves shade a little darker.
+    let fabric = matches!(g, Garment::SuitTop | Garment::Breeches | Garment::Trousers | Garment::Shirt | Garment::ShortShirt | Garment::WorkTop | Garment::EvaTop | Garment::EvaLegs | Garment::Jacket);
+    if fabric {
+        let shoulder_y = joint("upperarm_l").map(|j| j.y).unwrap_or(fit.neck - 0.07);
+        let quilted = matches!(g, Garment::SuitTop | Garment::Breeches | Garment::EvaTop | Garment::EvaLegs);
+        for i in 0..ng {
+            if nbr[i].is_empty() {
+                continue;
+            }
+            let at = gpos[i];
+            let nn = gnrm[i];
+            let ax = at.x.abs();
+            let tri = |m: f32| m.max(0.0);
+            let elbow = tri(1.0 - ((ax - fit.elbow_x) / 0.09).abs());
+            let round_arm = at.z.atan2(at.y - shoulder_y);
+            let e = elbow * (ax * 150.0 + 2.0 * (round_arm * 2.0).sin()).sin();
+            let knee = tri(1.0 - ((at.y - fit.knee) / 0.1).abs()) * if ax < 0.25 { 1.0 } else { 0.0 };
+            let round_leg = at.z.atan2(at.x - at.x.signum() * 0.11);
+            let k = knee * (at.y * 160.0 + 2.0 * (round_leg * 2.0).sin()).sin();
+            let waist = tri(1.0 - ((at.y - fit.waist) / 0.07).abs()) * if ax < fit.shoulder_x - 0.03 { 1.0 } else { 0.0 };
+            let w = waist * (at.y * 170.0 + 1.5 * (at.x * 30.0).sin()).sin();
+            let pit = tri(1.0 - Vec2::new(ax - (fit.shoulder_x - 0.05), at.y - (shoulder_y - 0.08)).length() / 0.08);
+            let pw = pit * ((at.y - ax) * 140.0).sin();
+            let ankle = if matches!(g, Garment::Trousers | Garment::EvaLegs) { tri(1.0 - (at.y - (fit.ankle + 0.18)) / 0.12) * if at.y < fit.ankle + 0.3 { 1.0 } else { 0.0 } } else { 0.0 };
+            let a = ankle * (at.y * 120.0 + 2.0 * (round_leg * 3.0).sin()).sin();
+            let crumple = crate::textures::fbm3(at * 38.0, 2, 77) - 0.5;
+            // Quilting: horizontal padded channels across chest sides and thighs.
+            let mut quilt = 0.0;
+            if quilted {
+                let chest = at.y > fit.waist + 0.05 && at.y < fit.neck - 0.08 && ax > 0.045 && ax < fit.shoulder_x - 0.02 && nn.z > 0.2;
+                let thigh = at.y > fit.knee + 0.1 && at.y < fit.hip - 0.1 && nn.z > 0.1 && ax < 0.25;
+                if chest || thigh {
+                    let f = (at.y / 0.03).fract();
+                    quilt = if (f - 0.5).abs() > 0.38 { -1.0 } else { 0.25 };
+                }
+            }
+            let _ = pw;
+            let disp = 0.0032 * (e + k) + 0.0024 * w + 0.003 * a + 0.0014 * crumple + 0.0022 * quilt;
+            q[i] += nn * disp;
+            // Only a hint of shading: on a coarse mesh more reads as black triangles.
+            shade[i] = (shade[i] * (1.0 + disp * 15.0)).clamp(0.85, 1.04);
+        }
+    }
     // Segmented plates: bands with gaps, each lame standing a little proud of
     // the next so they overlap like real lamellar armour.
     let band = |at: Vec3| -> f32 {
@@ -1092,6 +1600,7 @@ fn build(src: &Mesh, joints: &[String], rest: &[Vec3], g: Garment) -> Option<Mes
     // Blocky plates are flat-shaded: every triangle its own facet.
     let faceted = matches!(g, Garment::Armor(_, Style::Blocky));
     let (mut op, mut on, mut ou, mut oj, mut ow, mut oi): (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<[u16; 4]>, Vec<[f32; 4]>, Vec<u32>) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut oc: Vec<[f32; 4]> = Vec::new();
     let mut remap = vec![u32::MAX; n];
     for t in &tris {
         let face = (q[group[t[1]]] - q[group[t[0]]]).cross(q[group[t[2]]] - q[group[t[0]]]).normalize_or(Vec3::Y);
@@ -1099,6 +1608,7 @@ fn build(src: &Mesh, joints: &[String], rest: &[Vec3], g: Garment) -> Option<Mes
             if faceted || remap[v] == u32::MAX {
                 let gi = group[v];
                 op.push(q[gi].to_array());
+                oc.push([shade[gi], shade[gi], shade[gi], 1.0]);
                 on.push(if faceted { face.to_array() } else { fn_[gi].normalize_or(gnrm[gi]).to_array() });
                 ou.push(uv[v]);
                 oj.push(ji[v]);
@@ -1149,8 +1659,10 @@ fn build(src: &Mesh, joints: &[String], rest: &[Vec3], g: Garment) -> Option<Mes
             }
         }
     }
+    oc.resize(op.len(), [1.0; 4]);
     Some(
         Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, oc)
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, op)
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, on)
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, ou)
@@ -1244,16 +1756,36 @@ fn rigid_part(pos: &[[f32; 3]], ji: &[[u16; 4]], jw: &[[f32; 4]], joints: &[Stri
             for x in [-0.09f32, 0.09] {
                 cube(&mut buf, Vec3::new(x, yb, surface(x, yb, false) - 0.125), Vec3::new(0.035, 0.05, 0.028));
             }
-            let yt = fit.neck - 0.09;
+            let yt = fit.neck - 0.15;
             cube(&mut buf, Vec3::new(0.0, yt, surface(0.0, yt, false) - 0.075), Vec3::new(0.11, 0.022, 0.055));
         }
-        Part::Lamp => {
-            let (x, y) = (0.17, fit.neck - 0.13);
-            cube(&mut buf, Vec3::new(x, y, surface(x, y, true) + 0.04), Vec3::new(0.028, 0.024, 0.03));
+        Part::Lamp(m) => {
+            let (x, dy, off) = m.spot();
+            let y = fit.neck - dy;
+            cube(&mut buf, Vec3::new(x, y, surface(x, y, true) + off), Vec3::new(0.028, 0.024, 0.03));
         }
-        Part::LampLens => {
-            let (x, y) = (0.17, fit.neck - 0.13);
-            cube(&mut buf, Vec3::new(x, y, surface(x, y, true) + 0.071), Vec3::new(0.018, 0.016, 0.002));
+        Part::LampLens(m) => {
+            let (x, dy, off) = m.spot();
+            let y = fit.neck - dy;
+            cube(&mut buf, Vec3::new(x, y, surface(x, y, true) + off + 0.031), Vec3::new(0.018, 0.016, 0.002));
+        }
+        Part::NeckSeal => {
+            // The neck itself only (not the shoulders), up into the helmet ring.
+            let neck: Vec<Vec3> = (0..pos.len()).filter(|v| dominant(*v).starts_with("neck")).map(|v| Vec3::from(pos[v])).collect();
+            let ring = |y: f32, grow: f32| -> Option<Vec<Vec3>> {
+                let band: Vec<&Vec3> = neck.iter().filter(|p| (p.y - y).abs() < 0.02 && p.x.abs() < 0.09).collect();
+                if band.is_empty() {
+                    return None;
+                }
+                let (xl, xh) = (band.iter().map(|p| p.x).fold(f32::MAX, f32::min), band.iter().map(|p| p.x).fold(f32::MIN, f32::max));
+                let (zl, zh) = (band.iter().map(|p| p.z).fold(f32::MAX, f32::min), band.iter().map(|p| p.z).fold(f32::MIN, f32::max));
+                let (cx, cz, rx, rz) = ((xl + xh) * 0.5, (zl + zh) * 0.5, (xh - xl) * 0.5 + grow, (zh - zl) * 0.5 + grow);
+                Some((0..20).map(|k| { let a = k as f32 / 20.0 * std::f32::consts::TAU; Vec3::new(cx + a.cos() * rx, y, cz + a.sin() * rz) }).collect())
+            };
+            let rings: Vec<Vec<Vec3>> = [(fit.neck + 0.005, 0.012), (fit.neck + 0.03, 0.01), (fit.neck + 0.06, 0.008)].iter().filter_map(|(y, gr)| ring(*y, *gr)).collect();
+            if rings.len() > 1 {
+                buf.loft(&rings, (false, false), &|p| skin_at(p));
+            }
         }
     }
     buf.finish()
@@ -1729,7 +2261,14 @@ fn detail(pos: &[[f32; 3]], ji: &[[u16; 4]], jw: &[[f32; 4]], joints: &[String],
                 r[k] = r[k + 1];
             }
         }
-        for _ in 0..3 {
+        // Clamp spikes (stray points from a neighbouring limb), then smooth.
+        let mut sorted = r.clone();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let med = sorted[n / 2];
+        for x in &mut r {
+            *x = x.min(med * 1.25);
+        }
+        for _ in 0..8 {
             let prev = r.clone();
             for k in 1..n - 1 {
                 r[k] = (prev[k - 1] + prev[k] * 2.0 + prev[k + 1]) * 0.25;
@@ -1885,76 +2424,70 @@ fn detail(pos: &[[f32; 3]], ji: &[[u16; 4]], jw: &[[f32; 4]], joints: &[String],
                 Style::Blocky => (1.25, 0.018, false),
                 Style::Segmented => (0.9, 0.01, true),
             };
+            // Slim, close-fitting plates, each with a raised inner panel (an
+            // engraved edge line), over the undersuit.
+            let th = th * 0.7;
+            let plate = |buf: &mut Buf, cloud: &[Vec3], c: Vec3, axis: Vec3, e1: Vec3, a0: f32, a1: f32, w: f32, off: f32| {
+                lame(buf, cloud, c, axis, e1, a0, a1, w, off, th);
+                let (m, h) = ((a0 + a1) * 0.5, (a1 - a0) * 0.5 * 0.78);
+                lame(buf, cloud, c, axis, e1, m - h, m + h, w * 0.72, off + th, 0.0018);
+            };
+            let _ = wk;
             match pl {
                 Plate::Chest => {
                     for s in [-1.0f32, 1.0] {
-                        // Split pectoral plates (a seam down the middle).
-                        let (a0, a1) = if s > 0.0 { (0.1, 1.3) } else { (-1.3, -0.1) };
-                        lame(&mut buf, &torso, Vec3::new(0.0, fit.neck - 0.17, 0.0), Vec3::Y, Vec3::Z, a0, a1, 0.055 * wk, 0.036, th);
+                        let (a0, a1) = if s > 0.0 { (0.08, 0.92) } else { (-0.92, -0.08) };
+                        plate(&mut buf, &torso, Vec3::new(0.0, fit.neck - 0.17, 0.0), Vec3::Y, Vec3::Z, a0, a1, 0.045, 0.03);
                     }
-                    let n = if many { 4 } else { 2 };
-                    for k in 0..n {
-                        let y = fit.waist + 0.22 - k as f32 * 0.2 / n as f32;
-                        lame(&mut buf, &torso, Vec3::new(0.0, y, 0.0), Vec3::Y, Vec3::Z, -1.0, 1.0, (0.1 / n as f32) * 0.8 * wk, 0.036 - k as f32 * 0.002, th);
+                    if many {
+                        for k in 0..3 {
+                            plate(&mut buf, &torso, Vec3::new(0.0, fit.waist + 0.17 - k as f32 * 0.055, 0.0), Vec3::Y, Vec3::Z, -0.7, 0.7, 0.022, 0.03 - k as f32 * 0.002);
+                        }
+                    } else {
+                        plate(&mut buf, &torso, Vec3::new(0.0, fit.waist + 0.12, 0.0), Vec3::Y, Vec3::Z, -0.7, 0.7, 0.05, 0.029);
                     }
-                    for y in [fit.neck - 0.16, fit.waist + 0.18] {
-                        lame(&mut buf, &torso, Vec3::new(0.0, y, 0.0), Vec3::Y, Vec3::Z, std::f32::consts::PI - 1.1, std::f32::consts::PI + 1.1, 0.05 * wk, 0.034, th);
-                    }
+                    plate(&mut buf, &torso, Vec3::new(0.0, fit.neck - 0.17, 0.0), Vec3::Y, Vec3::Z, std::f32::consts::PI - 1.0, std::f32::consts::PI + 1.0, 0.06, 0.03);
                 }
                 Plate::Pauldrons => {
                     for s in ["l", "r"] {
                         let sign = if s == "l" { 1.0 } else { -1.0 };
                         let arm = pts(&|_, b| (b.starts_with("upperarm") || b.starts_with("clavicle")) && b.ends_with(s));
-                        let n = if many { 4 } else { 3 };
-                        for k in 0..n {
-                            let x = sign * (sx - 0.02 + k as f32 * 0.11 / n as f32 * wk);
-                            lame(&mut buf, &arm, Vec3::new(x, 0.0, 0.0), Vec3::X, Vec3::Y, -1.75, 1.75, 0.055 / n as f32 * 1.6 * wk, 0.045 - k as f32 * 0.004, th);
-                        }
+                        // Two lames, the lower one riding over the upper (never through it).
+                        plate(&mut buf, &arm, Vec3::new(sign * (sx - 0.005), 0.0, 0.0), Vec3::X, Vec3::Y, -1.25, 1.25, 0.034, 0.032);
+                        plate(&mut buf, &arm, Vec3::new(sign * (sx + 0.058), 0.0, 0.0), Vec3::X, Vec3::Y, -1.05, 1.05, 0.024, 0.046);
                     }
                 }
                 Plate::Bracers => {
                     for s in ["l", "r"] {
                         let sign = if s == "l" { 1.0 } else { -1.0 };
                         let arm = pts(&|_, b| b.starts_with("lowerarm") && b.ends_with(s));
-                        let n = if many { 4 } else { 2 };
-                        for k in 0..n {
-                            let x = sign * (fit.elbow_x + 0.06 + k as f32 * (fit.wrist_x - fit.elbow_x - 0.14) / (n - 1).max(1) as f32);
-                            lame(&mut buf, &arm, Vec3::new(x, 0.0, 0.0), Vec3::X, Vec3::Y, -2.1, 2.1, 0.09 / n as f32 * wk, 0.03, th);
-                        }
+                        let x = (fit.elbow_x + fit.wrist_x) * 0.5;
+                        plate(&mut buf, &arm, Vec3::new(sign * x, 0.0, 0.0), Vec3::X, Vec3::Y, -1.25, 1.25, (fit.wrist_x - fit.elbow_x) * 0.34, 0.028);
                     }
                 }
                 Plate::Thighs => {
                     for s in ["l", "r"] {
                         let sign = if s == "l" { 1.0 } else { -1.0 };
                         let leg = pts(&|_, b| b.starts_with("thigh") && b.ends_with(s));
-                        let n = if many { 4 } else { 2 };
-                        let (a0, a1) = if sign > 0.0 { (-0.8, 1.7) } else { (-1.7, 0.8) };
-                        for k in 0..n {
-                            let y = fit.hip - 0.12 - k as f32 * (fit.hip - fit.knee - 0.26) / (n - 1).max(1) as f32;
-                            lame(&mut buf, &leg, Vec3::new(0.0, y, 0.0), Vec3::Y, Vec3::Z, a0, a1, 0.13 / n as f32 * wk, 0.03 + k as f32 * 0.002, th);
-                        }
+                        plate(&mut buf, &leg, Vec3::new(0.0, fit.knee + (fit.hip - fit.knee) * 0.55, 0.0), Vec3::Y, Vec3::X * sign, -1.0, 1.0, 0.09, 0.03);
                     }
                 }
                 Plate::Knees => {
                     for s in ["l", "r"] {
                         let leg = pts(&|_, b| (b.starts_with("calf") || b.starts_with("thigh")) && b.ends_with(s));
-                        lame(&mut buf, &leg, Vec3::new(0.0, fit.knee + 0.01, 0.0), Vec3::Y, Vec3::Z, -0.9, 0.9, 0.04, 0.034, th * 1.4);
+                        plate(&mut buf, &leg, Vec3::new(0.0, fit.knee + 0.01, 0.0), Vec3::Y, Vec3::Z, -0.8, 0.8, 0.035, 0.03);
                     }
                 }
                 Plate::Shins => {
                     for s in ["l", "r"] {
                         let leg = pts(&|_, b| b.starts_with("calf") && b.ends_with(s));
-                        let n = if many { 4 } else { 3 };
-                        for k in 0..n {
-                            let y = fit.knee - 0.09 - k as f32 * (fit.knee - fit.ankle - 0.3) / (n - 1).max(1) as f32;
-                            lame(&mut buf, &leg, Vec3::new(0.0, y, 0.0), Vec3::Y, Vec3::Z, -1.2, 1.2, 0.08 / n as f32 * wk, 0.05, th);
-                        }
+                        plate(&mut buf, &leg, Vec3::new(0.0, (fit.knee + fit.ankle) * 0.5 + 0.03, 0.0), Vec3::Y, Vec3::Z, -1.0, 1.0, (fit.knee - fit.ankle) * 0.3, 0.05);
                     }
                 }
                 Plate::Belt => {
                     let y = fit.waist - 0.01;
                     let cloud = pts(&|p, b| (b == "pelvis" || b.starts_with("spine_01")) && (p.y - y).abs() < 0.02);
-                    band(&mut buf, &cloud, Vec3::new(0.0, y, 0.0), Vec3::Y, 0.026, 0.04, th);
+                    band(&mut buf, &cloud, Vec3::new(0.0, y, 0.0), Vec3::Y, 0.022, 0.034, 0.008);
                 }
             }
             return buf.finish();
@@ -1962,14 +2495,14 @@ fn detail(pos: &[[f32; 3]], ji: &[[u16; 4]], jw: &[[f32; 4]], joints: &[String],
         Garment::ArmorLights(st) => {
             // Thin light strips along the top edge of the pectoral plates and
             // down each forearm.
-            let (wk, th) = match st {
+            let (_wk, th) = match st {
                 Style::Rounded => (1.35, 0.011),
                 Style::Blocky => (1.25, 0.018),
                 Style::Segmented => (0.9, 0.01),
             };
             for s in [-1.0f32, 1.0] {
-                let (a0, a1) = if s > 0.0 { (0.25, 1.15) } else { (-1.15, -0.25) };
-                lame(&mut buf, &torso, Vec3::new(0.0, fit.neck - 0.17 + 0.055 * wk - 0.006, 0.0), Vec3::Y, Vec3::Z, a0, a1, 0.003, 0.036 + th, 0.002);
+                let (a0, a1) = if s > 0.0 { (0.2, 0.85) } else { (-0.85, -0.2) };
+                lame(&mut buf, &torso, Vec3::new(0.0, fit.neck - 0.17 + 0.039, 0.0), Vec3::Y, Vec3::Z, a0, a1, 0.003, 0.03 + th * 0.7 + 0.001, 0.002);
             }
             return buf.finish();
         }
@@ -2020,10 +2553,10 @@ fn detail(pos: &[[f32; 3]], ji: &[[u16; 4]], jw: &[[f32; 4]], joints: &[String],
         Patch::Belt => {
             let y = fit.waist - 0.01;
             let cloud = pts(&|p, b| (b == "pelvis" || b.starts_with("spine_01")) && (p.y - y).abs() < 0.02);
-            band(&mut buf, &cloud, Vec3::new(0.0, y, 0.0), Vec3::Y, 0.024, 0.03, 0.01);
+            band(&mut buf, &cloud, Vec3::new(0.0, y, 0.0), Vec3::Y, 0.024, 0.04, 0.01);
             // The buckle.
             if let Some(front) = cloud.iter().copied().max_by(|a, b| a.z.total_cmp(&b.z)) {
-                let c = Vec3::new(0.0, y, front.z + 0.045);
+                let c = Vec3::new(0.0, y, front.z + 0.055);
                 let sk = skin(front);
                 buf.cube(c, Vec3::new(0.026, 0.02, 0.005), &move |_| sk);
             }
@@ -2052,8 +2585,8 @@ fn detail(pos: &[[f32; 3]], ji: &[[u16; 4]], jw: &[[f32; 4]], joints: &[String],
         }
         Patch::ChestPockets => {
             for s in [-1.0f32, 1.0] {
-                let c = Vec3::new(s * 0.5 * sx, fit.neck - 0.19, 0.0);
-                pad(&mut buf, &torso, c, Vec3::Z, Vec3::X, Vec2::new(0.045, 0.055), 0.03, 0.012);
+                let c = Vec3::new(s * 0.52 * sx, fit.neck - 0.25, 0.0);
+                pad(&mut buf, &torso, c, Vec3::Z, Vec3::X, Vec2::new(0.034, 0.05), 0.046, 0.012);
             }
         }
         Patch::ThighPockets => {
@@ -2080,26 +2613,167 @@ fn detail(pos: &[[f32; 3]], ji: &[[u16; 4]], jw: &[[f32; 4]], joints: &[String],
                 pad(&mut buf, &cloud, Vec3::new(sign * (sx - 0.03), 0.0, zc), Vec3::Y, Vec3::X, Vec2::new(0.06, 0.03), 0.036, 0.008);
             }
         }
-        Patch::WristPad | Patch::WristScreen => {
-            // On top of the left forearm, over sleeve and bracer.
-            let arm = pts(&|_, b| b.starts_with("lowerarm") && b.ends_with("l"));
-            let x = fit.elbow_x + (fit.wrist_x - fit.elbow_x) * 0.55;
-            let zc = arm.iter().filter(|p| (p.x - x).abs() < 0.02).map(|p| p.z).sum::<f32>() / arm.iter().filter(|p| (p.x - x).abs() < 0.02).count().max(1) as f32;
-            if pk == Patch::WristPad {
-                pad(&mut buf, &arm, Vec3::new(x, 0.0, zc), Vec3::Y, Vec3::X, Vec2::new(0.055, 0.032), 0.045, 0.014);
-            } else {
-                pad(&mut buf, &arm, Vec3::new(x, 0.0, zc), Vec3::Y, Vec3::X, Vec2::new(0.042, 0.022), 0.0595, 0.0015);
+        Patch::Yoke => {
+            let y = fit.neck - 0.09;
+            lame(&mut buf, &torso, Vec3::new(0.0, y, 0.0), Vec3::Y, Vec3::Z, -1.35, 1.35, 0.05, 0.038, 0.004);
+            lame(&mut buf, &torso, Vec3::new(0.0, y, 0.0), Vec3::Y, Vec3::Z, std::f32::consts::PI - 1.35, std::f32::consts::PI + 1.35, 0.05, 0.038, 0.004);
+            for s in ["l", "r"] {
+                let sign = if s == "l" { 1.0 } else { -1.0 };
+                let arm = pts(&|_, b| (b.starts_with("upperarm") || b.starts_with("clavicle")) && b.ends_with(s));
+                lame(&mut buf, &arm, Vec3::new(sign * (sx - 0.005), 0.0, 0.0), Vec3::X, Vec3::Y, -1.7, 1.7, 0.06, 0.042, 0.004);
             }
         }
-        Patch::StatusLights => {
-            for k in 0..3 {
-                let c = Vec3::new(0.06 + k as f32 * 0.022, fit.neck - 0.1, 0.0);
+        Patch::SidePanels => {
+            for sign in [-1.0f32, 1.0] {
+                // Down the torso side...
+                let mut path = Vec::new();
+                for k in 0..14 {
+                    let y = fit.waist + 0.02 + (fit.neck - 0.22 - fit.waist - 0.02) * k as f32 / 13.0;
+                    let slice: Vec<&Vec3> = torso.iter().filter(|p| (p.y - y).abs() < 0.015).collect();
+                    if let Some(q) = slice.iter().copied().max_by(|a, b| (a.x * sign).total_cmp(&(b.x * sign))) {
+                        path.push((*q, Vec3::X * sign));
+                    }
+                }
+                sweep(&mut buf, &path, Vec3::Z, 0.028, 0.026, 0.004, false);
+                // ...and down the outside of the leg.
+                let s = if sign > 0.0 { "l" } else { "r" };
+                let leg = pts(&|_, b| (b.starts_with("thigh") || b.starts_with("calf")) && b.ends_with(s));
+                let mut path = Vec::new();
+                for k in 0..20 {
+                    let y = fit.hip - 0.06 - (fit.hip - 0.06 - fit.ankle - 0.2) * k as f32 / 19.0;
+                    let slice: Vec<&Vec3> = leg.iter().filter(|p| (p.y - y).abs() < 0.015).collect();
+                    if let Some(q) = slice.iter().copied().max_by(|a, b| (a.x * sign).total_cmp(&(b.x * sign))) {
+                        let flare = smoothstep(fit.knee + 0.1, fit.ankle + 0.1, y) * 0.03;
+                        path.push((*q + Vec3::X * sign * flare, Vec3::X * sign));
+                    }
+                }
+                sweep(&mut buf, &path, Vec3::Z, 0.022, 0.024, 0.004, false);
+            }
+        }
+        Patch::Bellows => {
+            for s in ["l", "r"] {
+                let sign = if s == "l" { 1.0 } else { -1.0 };
+                let arm = pts(&|_, b| (b.starts_with("upperarm") || b.starts_with("lowerarm")) && b.ends_with(s));
+                for d in [-0.035f32, -0.012, 0.012, 0.035] {
+                    band(&mut buf, &arm.iter().copied().filter(|p| (p.x - sign * (fit.elbow_x + d)).abs() < 0.015).collect::<Vec<_>>(), Vec3::new(sign * (fit.elbow_x + d), 0.0, 0.0), Vec3::X, 0.007, 0.045, 0.01);
+                }
+                let leg = pts(&|_, b| (b.starts_with("thigh") || b.starts_with("calf")) && b.ends_with(s));
+                for d in [-0.04f32, -0.014, 0.014, 0.04] {
+                    let y = fit.knee + d;
+                    band(&mut buf, &leg.iter().copied().filter(|p| (p.y - y).abs() < 0.015).collect::<Vec<_>>(), Vec3::new(0.0, y, 0.0), Vec3::Y, 0.008, 0.045, 0.01);
+                }
+            }
+            for d in [0.0f32, 0.03, 0.06] {
+                let y = fit.waist + 0.03 + d;
+                band(&mut buf, &torso.iter().copied().filter(|p| (p.y - y).abs() < 0.015).collect::<Vec<_>>(), Vec3::new(0.0, y, 0.0), Vec3::Y, 0.009, 0.045, 0.01);
+            }
+        }
+        Patch::ShoulderRings => {
+            for s in ["l", "r"] {
+                let sign = if s == "l" { 1.0 } else { -1.0 };
+                let x = sign * (sx + 0.03);
+                let arm = pts(&|p, b| b.starts_with("upperarm") && b.ends_with(s) && (p.x - x).abs() < 0.015);
+                band(&mut buf, &arm, Vec3::new(x, 0.0, 0.0), Vec3::X, 0.012, 0.05, 0.016);
+            }
+        }
+        Patch::Cuffs => {
+            for s in ["l", "r"] {
+                let sign = if s == "l" { 1.0 } else { -1.0 };
+                let x = sign * (fit.wrist_x - 0.06);
+                let arm = pts(&|p, b| b.starts_with("lowerarm") && b.ends_with(s) && (p.x - x).abs() < 0.015);
+                band(&mut buf, &arm, Vec3::new(x, 0.0, 0.0), Vec3::X, 0.022, 0.04, 0.012);
+            }
+        }
+        Patch::ChestPlate => {
+            pad(&mut buf, &torso, Vec3::new(0.0, fit.neck - 0.17, 0.0), Vec3::Z, Vec3::X, Vec2::new(0.11, 0.08), 0.048, 0.022);
+        }
+        Patch::Hoses => {
+            // Corrugated hoses from the chest unit, under the arms, round to the pack.
+            for sign in [-1.0f32, 1.0] {
+                let y = fit.neck - 0.2;
+                let slice: Vec<&Vec3> = torso.iter().filter(|p| (p.y - y).abs() < 0.02).collect();
+                if slice.is_empty() {
+                    continue;
+                }
+                let front = slice.iter().map(|p| p.z).fold(-1.0, f32::max);
+                let back = slice.iter().map(|p| p.z).fold(1.0, f32::min);
+                let side = slice.iter().map(|p| p.x * sign).fold(0.0, f32::max);
+                let a = Vec3::new(sign * 0.055, y, front + 0.07);
+                let b = Vec3::new(sign * (side + 0.06), y - 0.04, (front + back) * 0.5);
+                let c = Vec3::new(sign * 0.1, y + 0.03, back - 0.1);
+                let n = 24;
+                let path: Vec<Vec3> = (0..=n).map(|k| {
+                    let t = k as f32 / n as f32;
+                    // A quadratic curve through the side point.
+                    let ctrl = b * 2.0 - (a + c) * 0.5;
+                    a * (1.0 - t) * (1.0 - t) + ctrl * 2.0 * t * (1.0 - t) + c * t * t
+                }).collect();
+                let rings: Vec<Vec<Vec3>> = path.iter().enumerate().map(|(k, p)| {
+                    let tan = (path[(k + 1).min(n)] - path[k.saturating_sub(1)]).normalize_or(Vec3::Z);
+                    let e1 = tan.cross(Vec3::Y).normalize_or(Vec3::X);
+                    let e2 = tan.cross(e1);
+                    let r = 0.011 * (1.0 + 0.18 * ((k as f32) * 2.1).sin().abs());
+                    (0..10).map(|j| { let a = j as f32 / 10.0 * std::f32::consts::TAU; *p + (e1 * a.cos() + e2 * a.sin()) * r }).collect()
+                }).collect();
+                let mut closed = rings.clone();
+                for r in &mut closed {
+                    r.push(r[0]);
+                }
+                let _ = closed;
+                buf.loft(&rings, (true, true), &|q| skin(q));
+            }
+        }
+        Patch::WristPad(m) | Patch::WristScreen(m) => {
+            let screen = matches!(pk, Patch::WristScreen(_));
+            let (base, thick, half) = if screen { (0.0595, 0.0015, 0.76) } else { (0.045, 0.014, 1.0) };
+            match m {
+                // Left forearm, on top.
+                0 | 1 => {
+                    let side = if m == 0 { "l" } else { "r" };
+                    let sign = if m == 0 { 1.0 } else { -1.0 };
+                    let arm = pts(&|_, b| b.starts_with("lowerarm") && b.ends_with(side));
+                    let x = sign * (fit.elbow_x + (fit.wrist_x - fit.elbow_x) * 0.55);
+                    let band: Vec<&Vec3> = arm.iter().filter(|p| (p.x - x).abs() < 0.02).collect();
+                    let zc = band.iter().map(|p| p.z).sum::<f32>() / band.len().max(1) as f32;
+                    // Maker 1 wears it on the inside of the right wrist, facing you.
+                    let out = if m == 0 { Vec3::Y } else { Vec3::Z };
+                    let yc = band.iter().map(|p| p.y).sum::<f32>() / band.len().max(1) as f32;
+                    let c = if m == 0 { Vec3::new(x, 0.0, zc) } else { Vec3::new(x, yc, 0.0) };
+                    pad(&mut buf, &arm, c, out, Vec3::X, Vec2::new(0.05, 0.028) * half, base, thick);
+                }
+                // On the outside of the left upper arm.
+                2 => {
+                    let arm = pts(&|_, b| b.starts_with("upperarm") && b.ends_with("l"));
+                    let x = (sx + fit.elbow_x) * 0.5;
+                    let band: Vec<&Vec3> = arm.iter().filter(|p| (p.x - x).abs() < 0.02).collect();
+                    let zc = band.iter().map(|p| p.z).sum::<f32>() / band.len().max(1) as f32;
+                    pad(&mut buf, &arm, Vec3::new(x, 0.0, zc), Vec3::Y, Vec3::X, Vec2::new(0.045, 0.03) * half, base, thick);
+                }
+                // A chest control panel, low on the left.
+                _ => {
+                    pad(&mut buf, &torso, Vec3::new(0.07, fit.waist + 0.17, 0.0), Vec3::Z, Vec3::X, Vec2::new(0.045, 0.035) * half, base + 0.01, thick);
+                }
+            }
+        }
+        Patch::StatusLights(m) => {
+            let spots: Vec<Vec3> = match m {
+                // A row on the left chest.
+                0 => (0..3).map(|k| Vec3::new(0.06 + k as f32 * 0.022, fit.neck - 0.1, 0.0)).collect(),
+                // A column on the right chest.
+                1 => (0..4).map(|k| Vec3::new(-0.12, fit.neck - 0.1 - k as f32 * 0.02, 0.0)).collect(),
+                // High on the collar, both sides.
+                2 => [-0.07f32, -0.05, 0.05, 0.07].iter().map(|x| Vec3::new(*x, fit.neck - 0.045, 0.0)).collect(),
+                // Across the belly, over the belt.
+                _ => (0..5).map(|k| Vec3::new(-0.04 + k as f32 * 0.02, fit.waist + 0.035, 0.0)).collect(),
+            };
+            for c in spots {
                 pad(&mut buf, &torso, c, Vec3::Z, Vec3::X, Vec2::new(0.006, 0.004), 0.05, 0.003);
             }
         }
         Patch::Backpack => {
-            let c = Vec3::new(0.0, (fit.waist + fit.neck) * 0.5 + 0.03, 0.0);
-            pad(&mut buf, &torso, c, Vec3::NEG_Z, Vec3::X, Vec2::new(0.15, 0.19), 0.03, 0.1);
+            // Below the shoulder line, so its top never shows over them.
+            let c = Vec3::new(0.0, (fit.waist + fit.neck) * 0.5 - 0.01, 0.0);
+            pad(&mut buf, &torso, c, Vec3::NEG_Z, Vec3::X, Vec2::new(0.14, 0.17), 0.03, 0.1);
         }
     }
     buf.finish()
@@ -2108,6 +2782,10 @@ fn detail(pos: &[[f32; 3]], ji: &[[u16; 4]], jw: &[[f32; 4]], joints: &[String],
 /// What each helmet piece is made of.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum HelmetMat {
+    /// Clear (bubble helmets).
+    Glass,
+    /// Dark tinted visor.
+    Smoke,
     Shell,
     Visor,
     Trim,
@@ -2134,35 +2812,58 @@ fn static_mesh(p: Vec<Vec3>, idx: Vec<u32>) -> Mesh {
         .with_inserted_indices(Indices::U32(idx))
 }
 
-/// A hard-shell pressure helmet, in T-pose model space round a head centred
-/// at height `cy`: composite shell, wraparound mirrored visor in a raised
-/// frame, a crest, HUD projector line, ear comm pods with status lights,
-/// temple lamps, chin hose ports, and a neck ring.
-pub fn helmet_parts(cy: f32) -> Vec<(Mesh, HelmetMat)> {
+/// Helmet styles (1-4; 0 means "the outfit's own").
+pub const HELMET_NAMES: [&str; 5] = ["OUTFIT DEFAULT", "WRAP VISOR", "BUBBLE", "CHEVRON", "BAND"];
+
+/// Each outfit's own helmet.
+pub fn default_helmet(outfit: u8) -> u8 {
+    [1, 3, 1, 3, 4, 4, 3, 4, 1, 2, 1][outfit as usize % PLAYER_OUTFITS]
+}
+
+/// A pressure helmet in T-pose model space round a head centred at height
+/// `cy`, in one of several makes: shell, window, frame, and lights placed
+/// differently for each.
+pub fn helmet_parts(cy: f32, style: u8) -> Vec<(Mesh, HelmetMat)> {
     let c = Vec3::new(0.0, cy, 0.012);
-    let (rx, ry_up, ry_down, rz) = (0.158, 0.17, 0.2, 0.176);
+    // (rx, ry up, ry down, rz, squareness)
+    let (rx, ry_up, ry_down, rz, ex) = match style {
+        2 => (0.168, 0.178, 0.19, 0.178, 1.0),
+
+        _ => (0.143, 0.154, 0.182, 0.16, 0.85),
+    };
     let pt = |th: f32, ph: f32, k: f32| -> Vec3 {
-        // Slightly squared (superellipse) dome; theta 0 = straight ahead.
-        let sp = |v: f32| v.signum() * v.abs().powf(0.85);
+        let sp = |v: f32| v.signum() * v.abs().powf(ex);
         let (cp, sp_) = (ph.cos(), ph.sin());
         let ry = if sp_ >= 0.0 { ry_up } else { ry_down };
         c + Vec3::new(rx * sp(cp * th.sin()), ry * sp(sp_), rz * sp(cp * th.cos())) * k
     };
-    const NT: usize = 48;
-    const NP: usize = 26;
+    // The bubble gets far more faces: it's a clear sphere, every facet shows.
+    let (nt, np) = if style == 2 { (112usize, 60usize) } else { (64, 32) };
     let (p0, p1) = (-0.95f32, std::f32::consts::FRAC_PI_2);
-    let theta = |i: usize| -std::f32::consts::PI + std::f32::consts::TAU * i as f32 / NT as f32;
-    let phi = |j: usize| p0 + (p1 - p0) * j as f32 / NP as f32;
-    // Cells by region.
-    let window = |th: f32, ph: f32| th.abs() < 0.95 && ph > -0.45 && ph < 0.42;
-    let frame = |th: f32, ph: f32| !window(th, ph) && th.abs() < 1.08 && ph > -0.55 && ph < 0.52;
-    let crest = |th: f32, ph: f32| ph > 0.25 && (th.abs() < 0.14 || (std::f32::consts::PI - th.abs()) < 0.14);
-    let hud = |th: f32, ph: f32| th.abs() < 0.6 && ph > 0.37 && ph < 0.42;
+    let theta = move |i: usize| -std::f32::consts::PI + std::f32::consts::TAU * i as f32 / nt as f32;
+    let phi = move |j: usize| p0 + (p1 - p0) * j as f32 / np as f32;
+    let window = move |th: f32, ph: f32| match style {
+        2 => th.abs() < 2.0 && ph > -0.55,
+        // Chevron: the visor's lower edge rises toward the sides.
+        3 => th.abs() < 0.95 && ph > -0.5 + 0.32 * th.abs() && ph < 0.4,
+        // Band: a wide, shallow letterbox visor.
+        4 => th.abs() < 1.2 && ph > -0.1 && ph < 0.3,
+        _ => th.abs() < 0.95 && ph > -0.45 && ph < 0.42,
+    };
+    let frame = move |th: f32, ph: f32| {
+        style != 2 && !window(th, ph) && match style {
+            3 => th.abs() < 1.08 && ph > -0.6 + 0.32 * th.abs() && ph < 0.5,
+            4 => th.abs() < 1.32 && ph > -0.2 && ph < 0.4,
+            _ => th.abs() < 1.08 && ph > -0.55 && ph < 0.52,
+        }
+    };
+    let crest = move |th: f32, ph: f32| matches!(style, 1 | 3 | 4) && ph > 0.25 && (th.abs() < 0.14 || (std::f32::consts::PI - th.abs()) < 0.14);
+    let hud = move |th: f32, ph: f32| style == 1 && th.abs() < 0.6 && ph > 0.37 && ph < 0.42;
     let grid = |keep: &dyn Fn(f32, f32) -> bool, k: f32| -> Mesh {
         let mut p = Vec::new();
         let mut idx = Vec::new();
-        for i in 0..NT {
-            for j in 0..NP {
+        for i in 0..nt {
+            for j in 0..np {
                 let (ta, tb, pa, pb) = (theta(i), theta(i + 1), phi(j), phi(j + 1));
                 if !keep((ta + tb) * 0.5, (pa + pb) * 0.5) {
                     continue;
@@ -2174,27 +2875,169 @@ pub fn helmet_parts(cy: f32) -> Vec<(Mesh, HelmetMat)> {
         }
         static_mesh(p, idx)
     };
+    let cube = |at: Vec3, h: Vec3| Cuboid::new(h.x * 2.0, h.y * 2.0, h.z * 2.0).mesh().build().translated_by(at);
+    let strip = |th: f32, ph0: f32, ph1: f32, w: f32, k: f32| -> Mesh {
+        let mut p = Vec::new();
+        let mut idx = Vec::new();
+        for n in 0..8 {
+            let (a, b) = (ph0 + (ph1 - ph0) * n as f32 / 8.0, ph0 + (ph1 - ph0) * (n + 1) as f32 / 8.0);
+            let base = p.len() as u32;
+            p.extend([pt(th - w, a, k), pt(th + w, a, k), pt(th + w, b, k), pt(th - w, b, k)]);
+            idx.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+        static_mesh(p, idx)
+    };
     let mut out = vec![
         (grid(&|t, p| !window(t, p) && !frame(t, p) && !crest(t, p), 1.0), HelmetMat::Shell),
-        (grid(&|t, p| window(t, p) && !hud(t, p), 1.012), HelmetMat::Visor),
-        (grid(&|t, p| frame(t, p), 1.03), HelmetMat::Trim),
-        (grid(&|t, p| crest(t, p) && !frame(t, p), 1.035), HelmetMat::Dark),
-        (grid(&|t, p| hud(t, p), 1.014), HelmetMat::Glow),
+        (grid(&|t, p| window(t, p) && !hud(t, p), 1.012), match style { 2 => HelmetMat::Glass, 3 => HelmetMat::Smoke, _ => HelmetMat::Visor }),
     ];
-    // Neck ring.
-    out.push((Torus::new(0.016, 0.135).mesh().build().scaled_by(Vec3::new(1.0, 1.0, 1.12)).translated_by(Vec3::new(0.0, cy - 0.205, 0.0)), HelmetMat::Trim));
-    // Ear comm pods with a status light each.
-    for s in [-1.0f32, 1.0] {
-        let x = s * (rx + 0.012);
-        out.push((Cylinder::new(0.048, 0.03).mesh().build().rotated_by(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)).translated_by(Vec3::new(x, cy - 0.01, 0.0)), HelmetMat::Trim));
-        out.push((Cuboid::new(0.004, 0.008, 0.026).mesh().build().translated_by(Vec3::new(x + s * 0.016, cy - 0.01, 0.0)), HelmetMat::Glow));
-        // Temple lamps.
-        let lamp = pt(s * 1.18, 0.28, 1.04);
-        out.push((Cuboid::new(0.03, 0.024, 0.03).mesh().build().translated_by(lamp), HelmetMat::Dark));
-        out.push((Cuboid::new(0.02, 0.014, 0.004).mesh().build().translated_by(lamp + Vec3::new(0.0, 0.0, 0.016)), HelmetMat::Glow));
-        // Chin hose ports.
-        let chin = pt(s * 0.55, -0.62, 1.02);
-        out.push((Cylinder::new(0.018, 0.035).mesh().build().rotated_by(Quat::from_rotation_x(1.2)).translated_by(chin), HelmetMat::Dark));
+    if style != 2 {
+        out.push((grid(&|t, p| frame(t, p), 1.03), HelmetMat::Trim));
+    }
+    if matches!(style, 1 | 3 | 4) {
+        out.push((grid(&|t, p| crest(t, p) && !frame(t, p), 1.035), HelmetMat::Dark));
+    }
+    if style == 1 {
+        out.push((grid(&|t, p| hud(t, p), 1.014), HelmetMat::Glow));
+    }
+    // Neck ring (heavier on the bubble and industrial makes).
+    // Neck ring: snug round the neck, above the shoulders.
+    let (ring_r, ring_t) = if style == 2 { (0.112, 0.014) } else { (0.098, 0.012) };
+    out.push((Torus::new(ring_t, ring_r).mesh().build().scaled_by(Vec3::new(1.0, 1.0, 1.1)).translated_by(Vec3::new(0.0, cy - 0.165, 0.0)), HelmetMat::Trim));
+    match style {
+        // Wrap visor: ear pods with status lights, temple lamps, chin ports,
+        // a crown beacon, a row under the visor, side strips.
+        1 => {
+            for s in [-1.0f32, 1.0] {
+                let x = s * (rx + 0.012);
+                out.push((Cylinder::new(0.048, 0.03).mesh().build().rotated_by(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)).translated_by(Vec3::new(x, cy - 0.01, 0.0)), HelmetMat::Trim));
+                out.push((cube(Vec3::new(x + s * 0.016, cy - 0.01, 0.0), Vec3::new(0.002, 0.004, 0.013)), HelmetMat::Glow));
+                let lamp = pt(s * 1.18, 0.28, 1.04);
+                out.push((cube(lamp, Vec3::new(0.015, 0.012, 0.015)), HelmetMat::Dark));
+                out.push((cube(lamp + Vec3::new(0.0, 0.0, 0.016), Vec3::new(0.01, 0.007, 0.002)), HelmetMat::Glow));
+                out.push((Cylinder::new(0.018, 0.035).mesh().build().rotated_by(Quat::from_rotation_x(1.2)).translated_by(pt(s * 0.55, -0.62, 1.02)), HelmetMat::Dark));
+                out.push((strip(s * 1.58, -0.15, 0.57, 0.035, 1.04), HelmetMat::Glow));
+            }
+            out.push((cube(pt(std::f32::consts::PI, 1.05, 1.05), Vec3::new(0.009, 0.004, 0.015)), HelmetMat::Glow));
+            for k in [-0.25f32, 0.0, 0.25] {
+                out.push((cube(pt(k, -0.5, 1.035), Vec3::new(0.005, 0.002, 0.002)), HelmetMat::Glow));
+            }
+        }
+        // Bubble: clear dome over a soft cap; two lights on the collar.
+        2 => {
+            out.push((Sphere::new(0.105).mesh().uv(20, 12).scaled_by(Vec3::new(1.0, 0.6, 1.05)).translated_by(Vec3::new(0.0, cy + 0.06, -0.02)), HelmetMat::Dark));
+            for s in [-1.0f32, 1.0] {
+                out.push((cube(Vec3::new(s * 0.09, cy - 0.17, 0.1), Vec3::new(0.012, 0.008, 0.008)), HelmetMat::Glow));
+            }
+            out.push((cube(Vec3::new(0.0, cy - 0.175, -0.14), Vec3::new(0.04, 0.02, 0.015)), HelmetMat::Trim));
+        }
+        // Chevron: the wrap shell with ear pods, a light bar along the brow
+        // above the visor and two lights under the chin.
+        3 => {
+            for s in [-1.0f32, 1.0] {
+                let x = s * (rx + 0.012);
+                out.push((Cylinder::new(0.044, 0.026).mesh().build().rotated_by(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)).translated_by(Vec3::new(x, cy - 0.01, 0.0)), HelmetMat::Trim));
+                out.push((cube(pt(s * 0.3, -0.72, 1.03), Vec3::new(0.005, 0.003, 0.003)), HelmetMat::Glow));
+            }
+            out.push((strip(0.0, 0.56, 0.6, 0.75, 1.036), HelmetMat::Glow));
+        }
+        // Band: the wrap shell with ear pods, vertical light strips on the
+        // cheeks below the visor, and a pair of crown lights.
+        _ => {
+            for s in [-1.0f32, 1.0] {
+                let x = s * (rx + 0.012);
+                out.push((Cylinder::new(0.044, 0.026).mesh().build().rotated_by(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)).translated_by(Vec3::new(x, cy - 0.01, 0.0)), HelmetMat::Trim));
+                out.push((strip(s * 0.85, -0.55, -0.25, 0.03, 1.035), HelmetMat::Glow));
+                out.push((cube(pt(s * 0.25, 1.0, 1.04), Vec3::new(0.006, 0.003, 0.008)), HelmetMat::Glow));
+            }
+        }
     }
     out
+}
+
+/// Colours the customizer offers (index 0 = keep the outfit's own).
+pub const PALETTE: [(&str, [f32; 3]); 13] = [
+    ("OUTFIT DEFAULT", [0.0, 0.0, 0.0]),
+    ("BLACK", [0.05, 0.05, 0.06]),
+    ("CHARCOAL", [0.15, 0.15, 0.16]),
+    ("GREY", [0.4, 0.41, 0.42]),
+    ("WHITE", [0.84, 0.85, 0.83]),
+    ("NAVY", [0.08, 0.11, 0.22]),
+    ("SLATE", [0.22, 0.28, 0.34]),
+    ("OLIVE", [0.27, 0.3, 0.18]),
+    ("SAND", [0.62, 0.55, 0.42]),
+    ("RUST", [0.5, 0.24, 0.1]),
+    ("HAZARD", [0.84, 0.63, 0.06]),
+    ("TEAL", [0.1, 0.38, 0.4]),
+    ("COPPER", [0.55, 0.33, 0.2]),
+];
+pub const LIGHTS: [(&str, [f32; 3]); 7] = [
+    ("OUTFIT DEFAULT", [0.0, 0.0, 0.0]),
+    ("CYAN", [0.3, 0.85, 1.0]),
+    ("GREEN", [0.3, 1.0, 0.4]),
+    ("AMBER", [1.0, 0.65, 0.15]),
+    ("WHITE", [0.9, 0.95, 1.0]),
+    ("VIOLET", [0.65, 0.4, 1.0]),
+    ("RED", [1.0, 0.25, 0.2]),
+];
+pub const ARMOUR_NAMES: [&str; 5] = ["OUTFIT DEFAULT", "NONE", "LIGHT (ROUNDED)", "HEAVY (BLOCKY)", "SEGMENTED"];
+pub const BOOT_NAMES: [&str; 5] = ["OUTFIT DEFAULT", "WORK BOOTS", "TALL BOOTS", "MAG BOOTS", "FLIGHT BOOTS"];
+
+fn pal(i: u8) -> Option<Color> {
+    (i > 0).then(|| { let c = PALETTE[i as usize % PALETTE.len()].1; Color::srgb(c[0], c[1], c[2]) })
+}
+
+/// Apply the customizer's choices to an outfit.
+fn customize(mut w: Vec<(Garment, Color)>, look: &crate::player::PlayerLook) -> Vec<(Garment, Color)> {
+    use Garment::*;
+    if look.boots > 0 {
+        let b = [Boots, Boots, HighBoots, MagBoots, FlightBoots][look.boots as usize % 5];
+        let tall = b != Boots;
+        for (g, _) in &mut w {
+            if matches!(g, Boots | HighBoots | MagBoots | FlightBoots) {
+                *g = b;
+            }
+            // Tall boots want trousers tucked in; ankle boots want them over.
+            if tall && *g == Trousers {
+                *g = Breeches;
+            } else if !tall && *g == Breeches {
+                *g = Trousers;
+            }
+        }
+    }
+    if look.armour > 0 {
+        w.retain(|(g, _)| !matches!(g, Armor(..) | ArmorLights(_)));
+        let style = match look.armour {
+            2 => Some(Style::Rounded),
+            3 => Some(Style::Blocky),
+            4 => Some(Style::Segmented),
+            _ => None,
+        };
+        if let Some(st) = style {
+            w.extend(armor(st, &[Plate::Chest, Plate::Pauldrons, Plate::Bracers, Plate::Thighs, Plate::Knees], Color::srgb(0.55, 0.56, 0.57)));
+        }
+    }
+    let light = (look.lights > 0).then(|| { let c = LIGHTS[look.lights as usize % LIGHTS.len()].1; Color::srgb(c[0], c[1], c[2]) });
+    for (g, c) in &mut w {
+        let main = TOPS.contains(g) || LEGS.contains(g);
+        let trim = matches!(g, Vest | Patch(self::Patch::Yoke | self::Patch::SidePanels | self::Patch::Harness | self::Patch::ChestPockets | self::Patch::ThighPockets | self::Patch::KneePads | self::Patch::Belt));
+        let hard = matches!(g, Armor(..) | Patch(self::Patch::ChestPlate));
+        let glow = matches!(g, ArmorLights(_) | Patch(self::Patch::StatusLights(_)) | Part(self::Part::ChestLights));
+        let pick = if main { pal(look.primary) } else if trim { pal(look.secondary) } else if hard { pal(look.plate) } else if glow { light } else { None };
+        if let Some(n) = pick {
+            *c = n;
+        }
+    }
+    // The pack matches the suit's trim.
+    let trim = w.iter().find(|(g, _)| matches!(g, Vest | Patch(self::Patch::Yoke | self::Patch::SidePanels | self::Patch::Harness | self::Patch::Belt | self::Patch::ChestPockets | self::Patch::ThighPockets))).map(|x| x.1);
+    if let Some(t) = trim {
+        for (g, c) in &mut w {
+            if matches!(g, Patch(self::Patch::Backpack)) {
+                *c = t;
+            } else if matches!(g, Part(self::Part::PackPockets)) {
+                *c = Color::from(Hsla::from(t).with_lightness((Hsla::from(t).lightness * 0.8).max(0.04)));
+            }
+        }
+    }
+    w
 }

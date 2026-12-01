@@ -11,6 +11,7 @@ mod boarding;
 mod colony;
 mod clothes;
 mod combat;
+mod customize;
 mod debug;
 mod detail;
 mod derelict;
@@ -94,6 +95,7 @@ fn main() {
         .add_plugins(atmo::AtmoPlugin)
         .add_plugins(origin::OriginPlugin)
         .add_plugins(clothes::ClothesPlugin)
+        .add_plugins(customize::CustomizePlugin)
         .add_plugins(detail::DetailPlugin)
         .add_plugins((
             world::WorldPlugin,

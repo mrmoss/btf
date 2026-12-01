@@ -386,6 +386,22 @@ fn fit_globe(
     let mut b = Builder { c: &mut commands, meshes: &mut meshes, parent: g, deck: Default::default(), height: 7.0, style };
     // Central hall.
     b.room(-14.0, 14.0, -14.0, 14.0, &m);
+    // The helm: a high seat facing forward, a curved console of green light.
+    // Dead, the sphere answers to whoever sits here.
+    {
+        let helm = Vec3::new(0.0, 0.0, -8.0);
+        b.deck.chairs.push(helm);
+        b.deck.circles.push((helm.xz(), 0.5));
+        b.mesh(Cylinder::new(0.18, 0.5), &m.trim, Transform::from_translation(helm + Vec3::Y * 0.25));
+        b.mesh(Cuboid::new(0.7, 0.14, 0.7), &m.hull_dark, Transform::from_translation(helm + Vec3::Y * 0.55));
+        b.mesh(Cuboid::new(0.7, 1.3, 0.12), &m.hull_dark, Transform::from_translation(helm + Vec3::new(0.0, 1.2, 0.33)));
+        for k in -2..=2 {
+            let a = k as f32 * 0.32;
+            let p = helm + Vec3::new(a.sin() * 1.6, 0.0, -a.cos() * 1.6);
+            b.solid(p + Vec3::new(-0.3, 0.0, -0.15), p + Vec3::new(0.3, 0.9, 0.15), &m.hull_dark, 1.0);
+            b.screen(p + Vec3::new(0.0, 1.0, 0.05), Vec2::new(0.5, 0.3), &m.green_screen, Quat::from_rotation_y(-a) * Quat::from_rotation_x(-0.5));
+        }
+    }
     b.wall_x(-14.0, -14.0, 14.0, &[door(-1.0, 1.0)], &m);
     b.wall_x(14.0, -14.0, 14.0, &[door(-1.0, 1.0)], &m);
     b.wall_z(-14.0, -14.0, 14.0, &[door(-1.0, 1.0)], &m);

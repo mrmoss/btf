@@ -18,8 +18,8 @@ The original 2D C++ prototype lives in `legacy/`.
 |---|---|
 | ![The green sphere's beam cutting across a freighter](docs/screenshots/green_sphere.jpg) | ![Approaching Cinder, the volcanic world, its atmosphere glowing at the limb](docs/screenshots/volcanic_world.jpg) |
 | *The green sphere opens fire* | *Cinder from orbit* |
-| ![The ring station, with the gas giant and asteroid field behind](docs/screenshots/station.jpg) | ![Flight suit, officer, engineer, pilot, heavy and segmented armour](docs/screenshots/outfits.jpg) |
-| *The orbital station* | *Outfits (O): flight suit, officer, engineer, pilot, heavy and segmented armour* |
+| ![The ring station, with the gas giant and asteroid field behind](docs/screenshots/station.jpg) | ![Flight suit, strike pilot, light armour, marine](docs/screenshots/outfits.jpg) |
+| *The orbital station* | *Outfits (O): flight suit, strike pilot, light armour, marine* |
 
 ## Run
 
@@ -46,7 +46,9 @@ On foot
 | L | helmet lamp |
 | B | body type (male / female / androgynous) |
 | K | roll a whole new look: build, skin, hair, and species (human, Tessari, Vorr or this game's unknown species) |
-| O | next outfit: spacer, flight suit, officer, engineer, pilot, light / heavy / segmented armour, combat |
+| J | helmet on / off (it's always on in vacuum) |
+| I | the outfitter: mix and match outfit, helmet, armour, boots and colours (arrow keys) |
+| O | next outfit: spacer, flight suit, strike pilot, void pilot, EVA engineer, salvager, light / heavy armour, marine, hazmat, SWAT |
 | H | toggle help |
 
 At the helm (freighter, fighter, or the station's ops room)
@@ -114,6 +116,9 @@ under it.
   fighting the sphere are forgiven). Both cool off if you stop.
 - **Dying**: the camera pulls away from your body, with what killed you.
   The green sphere's beam cuts ships clean in two, yours included.
+- **The green sphere**: kill it, board it, and sit at the helm in its central
+  chamber: it's yours to fly, and its beam fires where it faces (hold LMB; a
+  long burst cuts a ship in two). `BTF_BOARD=sphere BTF_COMMANDEER=1` tests it.
 - **Caverns**: some cave mouths on the planets lead down (F) into caverns:
   chambers, tunnels, glowing growths, an underground lake. Bring a light.
 - **Other worlds**: Rime (ice), Cinder (volcanic), Ochre (ringed desert), plus
@@ -161,7 +166,7 @@ upgrade (vest, trauma implant, bright lamp, boot jets), to try everything.
 - `BTF_SHOTS=<dir> [BTF_ONLY=<name>] cargo run`: scripted screenshot tour.
 - `BTF_LIVE=<dir> [BTF_LIVE_FP=1] cargo run`: screenshots of plain play from launch.
 - `BTF_LAND=<1|2|3>`: start on foot on Rime, Cinder or Ochre. `BTF_BOARD=<n>`: start aboard traffic ship n (`BTF_BOARD=sphere`: aboard the green sphere).
-- `BTF_OUTFIT=<0-8>`: start in a given outfit.
+- `BTF_OUTFIT=<0-10>`: start in a given outfit.
 - `BTF_LOOK=<0-3>`: start as human / Tessari / Vorr / unknown species. `BTF_BIOME=<0-3>` forces a biome; `BTF_CAVE=1` drops you into the first cavern. `BTF_RAM=1` flings your freighter at a traffic ship (collision test).
 - `BTF_WANTED=1`: security and patrols stay hostile. `BTF_SLICE=<s>`: cut your ship in two at that time.
 
