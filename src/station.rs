@@ -25,7 +25,29 @@ pub struct StationPlugin;
 
 impl Plugin for StationPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_station.after(crate::ship::spawn_ship));
+        app.add_systems(Startup, spawn_station.after(crate::ship::spawn_ship)).add_systems(Update, far_deck);
+    }
+}
+
+/// From more than a kilometre out, nothing inside the station shows (its
+/// hull hides the concourse, the bazaar, the rooms and their thousands of
+/// meshes), so its walkable deck isn't drawn. Never while you're aboard.
+fn far_deck(
+    time: Res<Time>,
+    mut next: Local<f32>,
+    cam: Query<&GlobalTransform, With<crate::player::PlayerCamera>>,
+    mut deck: Query<(Entity, &GlobalTransform, &mut Visibility), With<StationDeck>>,
+    player: Query<&ChildOf, With<crate::player::Player>>,
+) {
+    if time.elapsed_secs() < *next {
+        return;
+    }
+    *next = time.elapsed_secs() + 0.3;
+    let Some(c) = cam.iter().next().map(|g| g.translation()) else { return };
+    let on = player.iter().next().map(|p| p.parent());
+    for (e, gt, mut vis) in &mut deck {
+        let far = on != Some(e) && gt.translation().distance(c) > 1000.0;
+        vis.set_if_neq(if far { Visibility::Hidden } else { Visibility::Inherited });
     }
 }
 
@@ -375,12 +397,13 @@ fn build_deck(b: &mut Builder, m: &Mats, x: &Extra) {
     // --- Gangway across the hangar ------------------------------------------
     b.height = 2.8;
     b.room(-14.0, 1.6, 244.8, 246.8, m);
-    b.deck.floors.push(Rect::new(1.6, 245.1, 2.5, 246.5));
-    b.deck.ceilings.push(2.8);
     let windows = [window(-12.5, -7.5, 0.8, 2.4), window(-6.5, -1.0, 0.8, 2.4)];
     b.wall_x(244.8, -14.0, 1.6, &windows, m);
     b.wall_x(246.8, -14.0, 1.6, &windows, m);
     b.wall_z(1.6, 244.8, 246.8, &[airlock(245.2, 246.4, 1.0)], m);
+    // The docking collar a ship in the hangar mates with.
+    let lock = b.deck.airlocks.len() - 1;
+    b.collar(lock, 0.4, m);
     b.light_strip(-6.0, 245.4, 246.2, m);
     b.point_light(Vec3::new(-6.0, 2.4, 245.8), warm, 37500.0, 8.0, false);
 

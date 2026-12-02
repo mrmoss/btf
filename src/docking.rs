@@ -107,6 +107,7 @@ fn dock_control(
     surfaces: Query<(Entity, &crate::moon::Surface, &GlobalTransform)>,
     mut sfx: ResMut<crate::audio::SfxQueue>,
     traffic: Query<&crate::universe::Traffic>,
+    mut index: ResMut<crate::moon::PatchIndex>,
 ) {
     *info = DockInfo::default();
     let (player, pparent) = *player;
@@ -171,7 +172,10 @@ fn dock_control(
                 let f = from.rotation * Vec3::NEG_Z;
                 let yaw = (-f.x).atan2(-f.z);
                 let ground = owner_deck.map(|d| d.ground_y(from.translation.xz())).unwrap_or(0.0);
-                let lift = if owner_deck.is_some_and(|d| d.ground.is_some()) { 0.6 } else { 0.0 };
+                // On open ground, stand on the landing gear (the freighter's
+                // legs reach 2.4 m below its deck).
+                let legs = if class == HullClass::Freighter { 2.4 } else { 0.6 };
+                let lift = if owner_deck.is_some_and(|d| d.ground.is_some()) { legs } else { 0.0 };
                 Transform::from_xyz(from.translation.x, ground + lift, from.translation.z).with_rotation(Quat::from_rotation_y(yaw))
             } else {
                 port.occupant = Some(vessel);
@@ -202,16 +206,16 @@ fn dock_control(
         info.rel_speed = my_vel.length();
         info.max_speed = 15.0;
         if pressed && info.rel_speed <= 15.0 {
-            let fwd = mgt.affine().inverse().transform_vector3(gt.forward().as_vec3());
-            let n = local.normalize();
-            let flat = (fwd - n * fwd.dot(n)).normalize_or(Vec3::Z);
-            let base = Quat::from_rotation_arc(Vec3::Y, n);
-            let f0 = base.inverse() * flat;
-            let yaw = (-f0.x).atan2(-f0.z);
-            let (patch, ptf) = crate::moon::spawn_patch(&mut commands, moon, surface.world, local, yaw);
+            // Onto the ground of the cell below, right where you are, upright,
+            // keeping your heading.
+            let (patch, ptf, _) = crate::moon::patch_at(&mut commands, &mut index, moon, surface.world, local);
             let patch_gt = GlobalTransform::from(mgt.affine() * ptf.compute_affine());
             let from = gt.reparented_to(&patch_gt);
-            let to = Transform::from_xyz(0.0, 0.6, 0.0);
+            let f = from.rotation * Vec3::NEG_Z;
+            let yaw = (-f.x).atan2(-f.z);
+            let ground = crate::ship::Ground::new(ptf, surface.world).height(from.translation.xz());
+            let legs = if class == HullClass::Freighter { 2.4 } else { 0.6 };
+            let to = Transform::from_xyz(from.translation.x, ground + legs, from.translation.z).with_rotation(Quat::from_rotation_y(yaw));
             commands.entity(vessel).insert((ChildOf(patch), from, DockingMotion { from, to, t: 0.0 }));
             if let Ok((mut ship, _)) = ships.get_mut(vessel) {
                 ship.docked = true;
@@ -238,9 +242,9 @@ fn dock_motion(mut commands: Commands, time: Res<Time>, mut q: Query<(Entity, &m
 
 /// An airlock opens when there is another deck's floor just outside it.
 fn airlock_links(mut decks: Query<(Entity, &mut Deck, &GlobalTransform)>, moving: Query<(), With<DockingMotion>>, parents: Query<&ChildOf>) {
-    let snapshot: Vec<(Entity, Mat4, Vec<Rect>)> = decks
+    let snapshot: Vec<(Entity, Mat4, Vec<Rect>, Option<crate::ship::Ground>)> = decks
         .iter()
-        .map(|(e, d, gt)| (e, gt.affine().inverse().into(), d.floors.clone()))
+        .map(|(e, d, gt)| (e, gt.affine().inverse().into(), d.floors.clone(), d.ground.clone()))
         .collect();
     for (e, mut deck, gt) in &mut decks {
         // Nothing opens while the clamps are still moving the ship in.
@@ -249,12 +253,19 @@ fn airlock_links(mut decks: Query<(Entity, &mut Deck, &GlobalTransform)>, moving
             let a = &deck.airlocks[i];
             let world = gt.transform_point(a.center + a.outward * 0.6);
             let open = !settling
-                && snapshot.iter().any(|(other, inv, floors)| {
+                && snapshot.iter().any(|(other, inv, floors, ground)| {
                     if *other == e {
                         return false;
                     }
                     let local = inv.transform_point3(world);
-                    local.y.abs() < 1.2 && floors.iter().any(|r| r.contains(local.xz()))
+                    // On open ground, the ground under the door is the floor
+                    // (a landed ship's door can be a couple of metres up: you
+                    // step down).
+                    let (floor, reach) = match ground {
+                        Some(g) => (g.height(local.xz()), 3.0),
+                        None => (0.0, 1.2),
+                    };
+                    (local.y - floor).abs() < reach && floors.iter().any(|r| r.contains(local.xz()))
                 });
             if deck.airlocks[i].open != open {
                 deck.airlocks[i].open = open;

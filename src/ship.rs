@@ -27,6 +27,7 @@ impl Plugin for ShipPlugin {
             (
                 fold_for_docking,
                 integrate_ship.in_set(ShipSim),
+                far_interiors,
                 shell_visibility.after(ShipSim),
                 (engine_glow, doors).after(ShipSim),
                 blinkers,
@@ -293,6 +294,9 @@ pub struct Door {
     pub t: f32,
     /// Index into the deck's airlocks: such doors only cycle when open.
     pub airlock: Option<usize>,
+    /// A docking collar's outer door: open whenever its airlock is mated
+    /// to another ship (nobody needs to be standing at it).
+    pub outer: bool,
 }
 
 #[derive(Component)]
@@ -340,12 +344,38 @@ pub struct Mats {
     pub green_light: Handle<StandardMaterial>,
     pub window_glow: Handle<StandardMaterial>,
     pub hazard: Handle<StandardMaterial>,
+    /// Door leaves: brushed metal panels.
+    pub door_metal: Handle<StandardMaterial>,
+    pub airlock_metal: Handle<StandardMaterial>,
     /// Sci-fi cargo crates (Crates of the Future, GPL 2+), several designs.
     pub crates: Vec<Handle<StandardMaterial>>,
+    /// Hull plating from the SciFi Corridor kit: (base colour, normal) per
+    /// set: panel, steel.
+    pub kit: Vec<(Handle<Image>, Handle<Image>)>,
 }
 
 fn init_mats(mut commands: Commands, assets: Res<AssetServer>, mut materials: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>) {
     let mut mats = make_mats(&mut materials, &mut images);
+    {
+        let rep = |s: &mut bevy::image::ImageLoaderSettings| {
+            s.sampler = bevy::image::ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor { address_mode_u: bevy::image::ImageAddressMode::Repeat, address_mode_v: bevy::image::ImageAddressMode::Repeat, ..bevy::image::ImageSamplerDescriptor::linear() });
+        };
+        let lin = |s: &mut bevy::image::ImageLoaderSettings| {
+            s.is_srgb = false;
+            s.sampler = bevy::image::ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor { address_mode_u: bevy::image::ImageAddressMode::Repeat, address_mode_v: bevy::image::ImageAddressMode::Repeat, ..bevy::image::ImageSamplerDescriptor::linear() });
+        };
+        for set in ["tile_panel_grey", "tile_steel", "tile_panel_white"] {
+            mats.kit.push((assets.load_with_settings(format!("models/corridor/textures/{set}_BaseColor.jpg"), rep), assets.load_with_settings(format!("models/corridor/textures/{set}_Normal.jpg"), lin)));
+        }
+        // Every hull built from the shared materials (station, gate, your
+        // ships) is plated with the kit's panels too.
+        for (h, set) in [(mats.hull.clone(), 2usize), (mats.hull_dark.clone(), 1)] {
+            if let Some(m) = materials.get_mut(&h) {
+                m.base_color_texture = Some(mats.kit[set].0.clone());
+                m.normal_map_texture = Some(mats.kit[set].1.clone());
+            }
+        }
+    }
     mats.crates = "abcdefghij"
         .chars()
         .map(|c| {
@@ -436,7 +466,10 @@ fn make_mats(materials: &mut Assets<StandardMaterial>, images: &mut Assets<Image
             perceptual_roughness: 0.6,
             ..default()
         }),
+        door_metal: materials.add(textured(Color::srgb(0.46, 0.48, 0.5), 0.85, 0.32, &panel_a, &panel_n)),
+        airlock_metal: materials.add(textured(Color::srgb(0.36, 0.38, 0.41), 0.9, 0.38, &panel_a, &panel_n)),
         crates: Vec::new(),
+        kit: Vec::new(),
     }
 }
 
@@ -498,6 +531,11 @@ impl Style {
     }
 }
 
+/// A piece of a ship's outer hull (seen from outside, never culled with the
+/// interior).
+#[derive(Component)]
+pub struct HullPart;
+
 /// Spawns deck geometry as children of `parent`, collecting walk collision
 /// into `deck`. Coordinates are deck-local.
 pub(crate) struct Builder<'a, 'w, 's> {
@@ -522,7 +560,11 @@ impl Builder<'_, '_, '_> {
         let size = (max - min).abs();
         let center = (min + max) * 0.5;
         let mesh = self.meshes.add(tiled_box(size, center, tile));
-        self.spawn((Mesh3d(mesh), MeshMaterial3d(mat.clone()), Transform::from_translation(center)))
+        let e = self.spawn((Mesh3d(mesh), MeshMaterial3d(mat.clone()), Transform::from_translation(center)));
+        if self.deck.record_hull {
+            self.c.entity(e).insert(HullPart);
+        }
+        e
     }
 
     /// Fills a box with stacked cargo crates (about a metre each), each with
@@ -598,7 +640,11 @@ impl Builder<'_, '_, '_> {
             }
         }
         let mesh = self.meshes.add(mesh);
-        self.spawn((Mesh3d(mesh), MeshMaterial3d(mat.clone()), t))
+        let e = self.spawn((Mesh3d(mesh), MeshMaterial3d(mat.clone()), t));
+        if self.deck.record_hull {
+            self.c.entity(e).insert(HullPart);
+        }
+        e
     }
 
     /// Builds a wall along a line, cutting doors and windows out of it.
@@ -683,13 +729,13 @@ impl Builder<'_, '_, '_> {
                     let half = (o.b - o.a) * 0.5;
                     for (start, dir) in [(o.a, -1.0), (o.a + half, 1.0)] {
                         let (mn, mx) = bx(start, start + half, 0.0, o.y1, 0.05);
-                        let mat = if is_airlock { &mats.hazard } else { &mats.wall_dark };
+                        let mat = if is_airlock { &mats.airlock_metal } else { &mats.door_metal };
                         let e = self.boxed(mn, mx, mat, 1.5);
                         let closed = (mn + mx) * 0.5;
                         let open_offset = map(dir * half, 0.0, 0.0) - map(0.0, 0.0, 0.0);
                         self.c
                             .entity(e)
-                            .insert(Door { closed, open_offset, t: 0.0, airlock: airlock_idx });
+                            .insert(Door { closed, open_offset, t: 0.0, airlock: airlock_idx, outer: false });
                     }
                     // Hazard stripe on the threshold.
                     let (mn, mx) = bx(o.a, o.b, 0.0, 0.01, h + 0.1);
@@ -712,6 +758,61 @@ impl Builder<'_, '_, '_> {
     /// Wall running along Z at a fixed X.
     pub(crate) fn wall_z(&mut self, x: f32, z0: f32, z1: f32, openings: &[Opening], mats: &Mats) {
         self.wall(z0, z1, openings, mats, |u, y, w| Vec3::new(x + w, y, u));
+    }
+
+    /// A docking collar on the airlock `idx` (the last one built, usually):
+    /// a short pressure tube from the inner door out through the hull,
+    /// `length` long, with a walkable gangway inside, ending in a docking
+    /// ring and an outer door. Ships dock collar face to collar face (the
+    /// airlock's centre moves out to the face), and both its doors open
+    /// only while it's mated to another ship.
+    pub(crate) fn collar(&mut self, idx: usize, length: f32, mats: &Mats) -> Vec3 {
+        let Some(a) = self.deck.airlocks.get(idx).cloned() else { return Vec3::ZERO };
+        let o = Vec3::new(a.outward.x, 0.0, a.outward.z).normalize_or(Vec3::X);
+        let side = Vec3::Y.cross(o);
+        let c = Vec3::new(a.center.x, 0.0, a.center.z);
+        let face = c + o * length;
+        let half_w = 0.7;
+        let top = 2.4;
+        // Axis-aligned box from points along / across the tube.
+        let span = |b: &mut Self, u0: f32, u1: f32, s0: f32, s1: f32, y0: f32, y1: f32, mat: &Handle<StandardMaterial>| {
+            let p = [c + o * u0 + side * s0, c + o * u1 + side * s1];
+            let lo = Vec3::new(p[0].x.min(p[1].x), y0, p[0].z.min(p[1].z));
+            let hi = Vec3::new(p[0].x.max(p[1].x), y1, p[0].z.max(p[1].z));
+            b.boxed(lo, hi, mat, 1.0)
+        };
+        // Its gangway floor (walkable), and the tube round it.
+        let p0 = c + side * -half_w;
+        let p1 = face + side * half_w;
+        self.deck.floors.push(Rect::from_corners(Vec2::new(p0.x, p0.z), Vec2::new(p1.x, p1.z)));
+        self.deck.ceilings.push(top);
+        span(self, 0.0, length, -half_w, half_w, -0.12, 0.0, &mats.floor);
+        span(self, 0.0, length, -half_w - 0.15, half_w + 0.15, top, top + 0.15, &mats.wall_dark);
+        for sgn in [-1.0f32, 1.0] {
+            span(self, 0.0, length, sgn * half_w, sgn * (half_w + 0.15), -0.12, top, &mats.wall_dark);
+        }
+        // The docking ring round the face: a heavy frame, amber marker lights.
+        span(self, length - 0.25, length, -half_w - 0.45, half_w + 0.45, top, top + 0.4, &mats.trim);
+        span(self, length - 0.25, length, -half_w - 0.45, half_w + 0.45, -0.5, -0.12, &mats.trim);
+        for sgn in [-1.0f32, 1.0] {
+            span(self, length - 0.25, length, sgn * half_w, sgn * (half_w + 0.45), -0.5, top + 0.4, &mats.trim);
+            let e = span(self, length - 0.05, length, sgn * (half_w + 0.1), sgn * (half_w + 0.18), 0.2, 2.0, &mats.indicator);
+            self.c.entity(e).insert(NotShadowCaster);
+        }
+        // The outer door: two leaves sliding apart into the ring.
+        for sgn in [-1.0f32, 1.0] {
+            let e = span(self, length - 0.18, length - 0.08, 0.0, sgn * half_w, 0.0, top - 0.02, &mats.airlock_metal);
+            let closed = face - o * 0.13 + side * sgn * half_w * 0.5 + Vec3::Y * (top - 0.02) * 0.5;
+            self.c.entity(e).insert(Door { closed, open_offset: side * sgn * (half_w - 0.05), t: 0.0, airlock: Some(idx), outer: true });
+        }
+        // The lock now meets other ships at the face.
+        let rect_a = face - o * 0.3 + side * -half_w;
+        let rect_b = face + side * half_w;
+        if let Some(spec) = self.deck.airlocks.get_mut(idx) {
+            spec.center = face;
+            spec.rect = Rect::from_corners(Vec2::new(rect_a.x, rect_a.z), Vec2::new(rect_b.x, rect_b.z));
+        }
+        face
     }
 
     /// Floor and ceiling slab for a room.
@@ -794,12 +895,12 @@ pub fn spawn_ship(
             Vessel {
                 name: "LIGHT FREIGHTER",
                 chase: Vec3::new(0.0, 7.5, 36.0),
-                bounds: (Vec3::new(-11.0, -1.5, -15.0), Vec3::new(11.0, 7.5, 15.5)),
+                bounds: (Vec3::new(-8.5, -2.4, -17.0), Vec3::new(8.5, 6.0, 17.0)),
             },
             Ship { vel: Vec3::new(0.0, 0.0, -6.0), ..Ship::at_rest() },
             FREIGHTER,
             HullClass::Freighter,
-            Airlock { center: Vec3::new(4.0, 0.0, 4.2), outward: Vec3::X },
+            Airlock { center: Vec3::new(5.3, 0.0, 4.2), outward: Vec3::X },
             crate::physics::HullRadius(10.0),
             crate::docking::DockingPort {
                 // The fighter rides on the dorsal spine.
@@ -826,10 +927,11 @@ pub fn spawn_ship(
     };
 
     build_interior(&mut b, &mats, &mut materials);
-    build_exterior(&mut b, &mats, &mut materials);
-    // This game's refit: a whole extra set of parts, in a style of its own.
+    // Plated and painted like the traffic, this game's colours.
     let paint = crate::shipgen::Paint::new(&mut materials, &mats, seed.0);
-    crate::shipgen::add_style(&mut b, &paint, seed.0, crate::shipgen::HullStyle::from_seed(seed.0), 4.6, 3.75, -14.5, 13.5, (2.4, 6.0));
+    build_exterior(&mut b, &mats, &paint, &mut materials);
+    // This game's refit: tanks, pods and antennas of its own.
+    crate::shipgen::freighter_refit(&mut b, &paint, seed.0);
     b.deck.record_hull = false;
 
     let deck = std::mem::take(&mut b.deck);
@@ -964,6 +1066,9 @@ fn build_interior(b: &mut Builder, m: &Mats, materials: &mut Assets<StandardMate
     b.wall_x(1.0, -4.0, 4.0, &[door(-0.7, 0.7)], m);
     b.wall_z(-4.0, 1.0, 9.0, &[window(3.0, 7.0, 1.0, 2.1)], m);
     b.wall_z(4.0, 1.0, 9.0, &[airlock(3.6, 4.8, 1.0)], m);
+    // Out through the hull (its skin is at x 4.9) to a docking ring.
+    let lock = b.deck.airlocks.len() - 1;
+    b.collar(lock, 1.3, m);
     b.wall_x(9.0, -4.0, 4.0, &[door(-0.7, 0.7)], m);
     b.light_strip(-1.8, 2.0, 8.0, m);
     b.light_strip(1.8, 2.0, 8.0, m);
@@ -979,7 +1084,9 @@ fn build_interior(b: &mut Builder, m: &Mats, materials: &mut Assets<StandardMate
     }
     b.crates(Vec3::new(2.85, 1.05, 1.3), Vec3::new(3.8, 2.0, 2.25), &m, false);
     // Strap across the stack.
-    b.boxed(Vec3::new(2.75, 0.0, 2.25), Vec3::new(3.9, 2.05, 2.32), &m.hazard, 1.0);
+    for x in [3.05f32, 3.55] {
+        b.boxed(Vec3::new(x - 0.03, 0.0, 2.25), Vec3::new(x + 0.03, 2.05, 2.29), &m.fabric, 1.0);
+    }
 
     // Bunks against the starboard wall.
     b.collide(Vec3::new(3.0, 0.0, 5.0), Vec3::new(3.9, 2.0, 8.6));
@@ -1112,110 +1219,165 @@ fn fold_for_docking(
     }
 }
 
-fn build_exterior(b: &mut Builder, m: &Mats, materials: &mut Assets<StandardMaterial>) {
+/// Your freighter, from outside: a working human ship in the same family as
+/// the traffic on the lanes (see `shipgen`): one smooth plated pressure hull
+/// wrapped close round the rooms, a wide cargo section, armoured sponsons
+/// over the side cabins, a cradle on its back for the fighter, tanks along
+/// the spine, radiators aft, and a big drive bell with two smaller ones.
+fn build_exterior(b: &mut Builder, m: &Mats, p: &crate::shipgen::Paint, materials: &mut Assets<StandardMaterial>) {
+    use crate::shipgen::loft;
     b.deck.record_hull = true;
-    // Hull shells around each compartment (chase-camera only).
-    b.shell(Vec3::new(-2.85, -0.45, -12.95), Vec3::new(2.85, 3.15, -7.8), &m.hull);
-    b.shell(Vec3::new(-1.85, -0.45, -7.9), Vec3::new(1.85, 3.15, 1.1), &m.hull);
-    b.shell(Vec3::new(-4.35, -0.55, 0.85), Vec3::new(4.35, 3.3, 9.15), &m.hull);
-    b.shell(Vec3::new(-3.35, -0.45, 8.9), Vec3::new(3.35, 3.15, 13.4), &m.hull_dark);
-    // Dorsal spine and keel.
-    b.boxed(Vec3::new(-0.9, 3.1, -11.0), Vec3::new(0.9, 3.75, 12.5), &m.hull_dark, 4.0);
-    b.boxed(Vec3::new(-1.2, -1.0, -10.0), Vec3::new(1.2, -0.4, 12.0), &m.hull_dark, 4.0);
-    // Heat radiator fins.
-    for z in [3.0, 5.0, 7.0] {
-        b.boxed(Vec3::new(-0.05, 3.7, z), Vec3::new(0.05, 5.2, z + 1.2), &m.hull_dark, 4.0);
-    }
-    // Window glow plates seen from outside.
-    let glow = |b: &mut Builder, min: Vec3, max: Vec3| {
-        let e = b.boxed(min, max, &m.window_glow, 1.0);
-        b.c.entity(e).insert((Shell(b.parent), NotShadowCaster));
+    let along = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let pi = std::f32::consts::PI;
+    // Hull pieces that wrap the rooms are hidden while you're inside.
+    let shellm = |b: &mut Builder, mesh: Mesh, mat: &Handle<StandardMaterial>, t: Transform| {
+        let e = b.mesh(mesh, mat, t);
+        let parent = b.parent;
+        b.c.entity(e).insert(Shell(parent));
+        e
     };
-    for s in [-1.0f32, 1.0] {
-        glow(b, Vec3::new(s * 2.86, 1.0, -12.6), Vec3::new(s * 2.88, 2.2, -10.2));
-        glow(b, Vec3::new(s * 1.86, 1.1, -3.0), Vec3::new(s * 1.88, 1.9, -1.5));
-        glow(b, Vec3::new(s * 4.86, 1.0, -7.0), Vec3::new(s * 4.88, 2.0, -4.4));
-        // Side-room hull blisters.
-        let (x0, x1) = (s * 1.6, s * 4.85);
-        b.shell(Vec3::new(x0.min(x1), -0.45, -7.95), Vec3::new(x0.max(x1), 3.15, -3.25), &m.hull);
+    const CY: f32 = 1.4;
+    // The pressure hull, nose to tail (z, half-width, half-height): snug
+    // round the bridge, narrow along the spine corridor, wide over the hold,
+    // then engineering. Lofted a stretch at a time (each records its own
+    // collision box).
+    let hull: [&[(f32, f32, f32)]; 4] = [
+        &[(-16.7, 0.7, 0.6), (-16.2, 1.6, 1.25), (-15.5, 2.4, 1.8), (-14.6, 3.05, 2.2), (-13.6, 3.3, 2.35), (-8.6, 3.3, 2.35), (-7.8, 2.7, 2.3)],
+        &[(-7.8, 2.7, 2.3), (0.0, 2.7, 2.3), (0.8, 4.9, 2.45)],
+        &[(0.8, 4.9, 2.45), (9.2, 4.9, 2.45), (9.8, 3.8, 2.4)],
+        &[(9.8, 3.8, 2.4), (13.5, 3.8, 2.4), (14.2, 3.2, 2.1), (14.5, 2.6, 1.8)],
+    ];
+    for keys in hull {
+        shellm(b, loft(keys, 0.0, CY, 3.0, 40, None, 1.0, 2.5), &p.hull, Transform::default());
     }
-    glow(b, Vec3::new(-4.37, 1.0, 3.0), Vec3::new(-4.36, 2.1, 7.0));
-
-    // Visible-from-inside exterior parts (default layer).
-    // Sloped nose below the canopy.
-    b.mesh(
-        Cuboid::new(5.2, 0.5, 1.8),
-        &m.hull,
-        Transform::from_xyz(0.0, 0.1, -13.9).with_rotation(Quat::from_rotation_x(0.35)),
-    );
-    b.mesh(Cuboid::new(5.6, 0.25, 0.4), &m.hull_dark, Transform::from_xyz(0.0, 2.9, -13.25));
-    // Wings.
-    let hull_root = b.parent;
-    for s in [-1.0f32, 1.0] {
-        // The starboard wing and nacelle sit outside the airlock: they fold
-        // away while you're docked to another ship (see `fold_for_docking`).
-        if s > 0.0 {
-            b.parent = b.c.spawn((DockFold, Transform::default(), Visibility::default(), ChildOf(hull_root))).id();
-        }
-        let x0 = s * 4.4;
-        let x1 = s * 10.5;
-        b.boxed(
-            Vec3::new(x0.min(x1), -0.45, 2.0),
-            Vec3::new(x0.max(x1), -0.1, 8.6),
-            &m.hull,
-            4.0,
-        );
-        // Leading edge, slightly darker.
-        b.boxed(
-            Vec3::new(x0.min(x1), -0.4, 1.6),
-            Vec3::new(x0.max(x1), -0.15, 2.0),
-            &m.hull_dark,
-            4.0,
-        );
-        // Engine nacelles.
-        let nac = Vec3::new(s * 7.6, -0.3, 9.0);
-        b.mesh(
-            Cylinder::new(1.0, 8.5),
-            &m.hull_dark,
-            Transform::from_translation(nac).with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
-        );
-        b.mesh(
-            Cylinder::new(1.1, 0.6),
-            &m.trim,
-            Transform::from_translation(nac + Vec3::Z * 4.0).with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
-        );
-        b.mesh(
-            Cylinder::new(0.85, 0.5),
-            &m.hull,
-            Transform::from_translation(nac - Vec3::Z * 4.4).with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
-        );
-        engine_nozzle(b, materials, nac + Vec3::Z * 4.31, 0.9, 1.0);
-        // Navigation lights: red to port, green to starboard.
-        let nav = if s < 0.0 { &m.red_light } else { &m.green_light };
-        let e = b.mesh(Sphere::new(0.12), nav, Transform::from_xyz(s * 10.55, -0.27, 5.0));
+    // Tail plate.
+    shellm(b, Circle::new(2.6).mesh().resolution(32).build().scaled_by(Vec3::new(1.0, 1.8 / 2.6, 1.0)), &p.dark, Transform::from_xyz(0.0, CY, 14.5));
+    // Sponsons over the side cabins: armoured, chamfered fore and aft.
+    for sx in [-1.0f32, 1.0] {
+        let keys = [(-8.9, 1.0, 1.2), (-8.1, 2.15, 2.3), (-3.1, 2.15, 2.3), (-2.4, 1.3, 1.5)];
+        shellm(b, loft(&keys, sx * 3.0, CY, 3.5, 32, None, 1.0, 2.5), &p.dark, Transform::default());
+        // Their nav lights, out at the tips: red to port, green to starboard.
+        let nav = if sx < 0.0 { &m.red_light } else { &m.green_light };
+        let e = b.mesh(Sphere::new(0.14), nav, Transform::from_xyz(sx * 5.2, CY, -5.6));
         b.c.entity(e).insert((NotShadowCaster, Blinker { period: 1.8, phase: 0.0, duty: 0.15 }));
-        b.parent = hull_root;
+        // Armour strakes along them.
+        for y in [0.4f32, 2.4] {
+            b.mesh(Cuboid::new(0.12, 0.22, 4.6), &p.accent, Transform::from_xyz(sx * 5.12, y, -5.6));
+        }
     }
-    // Main drive.
-    b.mesh(
-        Cylinder::new(1.4, 1.4),
-        &m.trim,
-        Transform::from_xyz(0.0, 1.3, 14.1).with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
-    );
-    engine_nozzle(b, materials, Vec3::new(0.0, 1.3, 14.81), 1.25, 1.6);
-    // Retro thrusters on the nose react to reverse thrust.
-    for s in [-1.0f32, 1.0] {
-        let p = Vec3::new(s * 2.0, -0.1, -14.75);
-        let mat = materials.add(StandardMaterial { base_color: Color::BLACK, ..default() });
-        let e = b.mesh(Circle::new(0.25), &mat, Transform::from_translation(p).with_rotation(Quat::from_rotation_y(std::f32::consts::PI)));
-        b.c.entity(e).insert((
-            NotShadowCaster,
-            EngineGlow { material: mat, color: LinearRgba::rgb(4.0, 6.0, 12.0), axis: Vec3::Z, idle: 0.0 },
-        ));
+    // Rows of small lit windows: cabins in the sponsons, the hold's
+    // observation slots (port side, and starboard aft of the airlock).
+    for sx in [-1.0f32, 1.0] {
+        for k in 0..5 {
+            let e = b.mesh(Cuboid::new(0.05, 0.32, 0.5), &m.window_glow, Transform::from_xyz(sx * 5.16, CY + 0.35, -7.4 + k as f32 * 0.95));
+            b.c.entity(e).insert(NotShadowCaster);
+        }
+        for k in 0..8 {
+            let z = 1.5 + k as f32 * 1.0;
+            if sx > 0.0 && z < 6.4 {
+                continue;
+            }
+            let e = b.mesh(Cuboid::new(0.05, 0.22, 0.4), &m.window_glow, Transform::from_xyz(sx * 4.93, CY + 1.45, z));
+            b.c.entity(e).insert(NotShadowCaster);
+        }
     }
-    // Beacon on the spine.
-    let e = b.mesh(Sphere::new(0.15), &m.red_light, Transform::from_xyz(0.0, 3.9, 11.5));
+    // Panel seams: flush dark bands round the hull.
+    let band = |b: &mut Builder, z: f32, rx: f32, ry: f32| {
+        b.mesh(loft(&[(z, rx, ry), (z + 0.16, rx, ry)], 0.0, CY, 3.0, 40, None, 1.015, 2.5), &p.dark, Transform::default());
+    };
+    for z in [-15.0f32, -12.2, -10.0] {
+        band(b, z, if z < -14.0 { 2.75 } else { 3.3 }, if z < -14.0 { 2.05 } else { 2.35 });
+    }
+    for z in [-1.6f32, -0.6] {
+        band(b, z, 2.7, 2.3);
+    }
+    for z in [1.6f32, 6.6, 8.4] {
+        band(b, z, 4.9, 2.45);
+    }
+    for z in [10.8f32, 12.6] {
+        band(b, z, 3.8, 2.4);
+    }
+    // Bridge canopy: a lit band of windows round the upper nose.
+    let w = b.mesh(loft(&[(-15.0, 2.55, 1.92), (-14.0, 3.15, 2.27)], 0.0, CY, 3.0, 24, Some((0.25, pi - 0.25)), 1.012, 2.5), &m.window_glow, Transform::default());
+    b.c.entity(w).insert(NotShadowCaster);
+    // Chin sensor blister and the gun mounts under the nose.
+    b.mesh(Sphere::new(0.55).mesh().uv(16, 10), &p.dark, Transform::from_xyz(0.0, CY - 2.1, -14.6));
+    for sx in [-2.4f32, 2.4] {
+        b.mesh(Cuboid::new(0.6, 0.8, 1.2), &p.dark, Transform::from_xyz(sx, -1.1, -12.5));
+    }
+    // Long armour strakes down the hold's flanks (clear of the airlock).
+    for sx in [-1.0f32, 1.0] {
+        for (z0, z1) in [(1.2f32, 2.2f32), (6.4, 9.0)] {
+            b.mesh(Cuboid::new(0.14, 0.3, z1 - z0), &p.accent, Transform::from_xyz(sx * 4.96, CY + 0.9, (z0 + z1) * 0.5));
+        }
+        if sx < 0.0 {
+            b.mesh(Cuboid::new(0.14, 0.3, 4.2), &p.accent, Transform::from_xyz(sx * 4.96, CY + 0.9, 4.3));
+        }
+    }
+    // Dorsal cradle for the fighter: a deck plate, rails and clamp posts.
+    let top = CY + 2.3;
+    b.mesh(Cuboid::new(4.0, 0.14, 8.6), &p.dark, Transform::from_xyz(0.0, top + 0.02, -5.2));
+    for sx in [-1.0f32, 1.0] {
+        b.mesh(Cuboid::new(0.2, 0.3, 8.0), &p.accent, Transform::from_xyz(sx * 1.0, top + 0.22, -5.2));
+        for z in [-8.0f32, -2.6] {
+            b.mesh(Cuboid::new(0.3, 0.6, 0.3), &p.dark, Transform::from_xyz(sx * 1.6, top + 0.35, z));
+        }
+    }
+    let e = b.mesh(Cuboid::new(3.2, 0.04, 0.12), &m.indicator, Transform::from_xyz(0.0, top + 0.1, -9.6));
+    b.c.entity(e).insert(NotShadowCaster);
+    // The spine aft: a box truss over the hold.
+    let htop = CY + 2.45;
+    for sx in [-1.0f32, 1.0] {
+        b.mesh(Cuboid::new(0.18, 0.18, 8.0), &p.dark, Transform::from_xyz(sx * 0.6, htop + 0.5, 5.0));
+    }
+    let mut z = 1.2;
+    while z < 9.0 {
+        b.mesh(Cuboid::new(1.4, 0.5, 0.14), &p.dark, Transform::from_xyz(0.0, htop + 0.25, z));
+        z += 1.3;
+    }
+    // Comms mast and dish over engineering; a beacon.
+    b.mesh(Cylinder::new(0.08, 1.8), &p.dark, Transform::from_xyz(0.6, CY + 2.4 + 0.9, 11.6));
+    b.mesh(Sphere::new(0.55).mesh().uv(16, 8).scaled_by(Vec3::new(1.0, 0.3, 1.0)), &m.trim, Transform::from_xyz(0.6, CY + 2.4 + 1.9, 11.6).with_rotation(Quat::from_rotation_x(0.5)));
+    let e = b.mesh(Sphere::new(0.15), &m.red_light, Transform::from_xyz(-0.6, CY + 2.5, 12.2));
     b.c.entity(e).insert((NotShadowCaster, Blinker { period: 2.5, phase: 0.5, duty: 0.1 }));
+    // Radiators aft, on struts, angled up a little.
+    for sx in [-1.0f32, 1.0] {
+        b.mesh(Cuboid::new(1.2, 0.2, 0.2), &p.dark, Transform::from_xyz(sx * 4.1, CY + 0.8, 11.6));
+        let panel = Transform::from_xyz(sx * 6.4, CY + 1.0, 11.6).with_rotation(Quat::from_rotation_z(sx * 0.18));
+        b.mesh(Cuboid::new(3.6, 0.05, 3.2), &p.dark, panel);
+        for k in 0..5 {
+            let o = panel.rotation * Vec3::new(0.0, 0.05, -1.3 + k as f32 * 0.65);
+            b.mesh(Cuboid::new(3.5, 0.05, 0.08), &p.accent, Transform::from_translation(panel.translation + o).with_rotation(panel.rotation));
+        }
+    }
+    // Manoeuvring thruster quads at the four corners of the hull.
+    for (x, z) in [(-2.6f32, -13.0f32), (2.6, -13.0), (-3.3, 12.8), (3.3, 12.8)] {
+        b.mesh(Cuboid::new(0.5, 0.5, 0.5), &p.dark, Transform::from_xyz(x, CY + 1.9, z));
+        for d in [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z] {
+            b.mesh(Cylinder::new(0.08, 0.2), &m.trim, Transform::from_translation(Vec3::new(x, CY + 1.9, z) + d * 0.3).with_rotation(Quat::from_rotation_arc(Vec3::Y, d)));
+        }
+    }
+    // Landing legs: the pads are the lowest point, it stands on them.
+    for (x, z) in [(-2.8f32, -10.5f32), (2.8, -10.5), (-3.2, 7.5), (3.2, 7.5)] {
+        b.mesh(Cylinder::new(0.18, 1.7), &p.dark, Transform::from_xyz(x, -1.5, z));
+        b.mesh(Cylinder::new(0.55, 0.15), &p.dark, Transform::from_xyz(x, -2.33, z));
+    }
+    // The drive: a deep main bell and two smaller ones beside it.
+    b.mesh(ConicalFrustum { radius_top: 1.2, radius_bottom: 2.0, height: 2.2 }, &p.dark, Transform::from_xyz(0.0, CY, 15.6).with_rotation(along));
+    b.mesh(Torus::new(1.95, 2.15), &m.trim, Transform::from_xyz(0.0, CY, 16.6).with_rotation(along));
+    engine_nozzle(b, materials, Vec3::new(0.0, CY, 16.65), 1.85, 1.6);
+    for sx in [-1.0f32, 1.0] {
+        let at = Vec3::new(sx * 2.7, CY - 1.0, 15.0);
+        b.mesh(ConicalFrustum { radius_top: 0.45, radius_bottom: 0.75, height: 1.2 }, &p.dark, Transform::from_translation(at).with_rotation(along));
+        engine_nozzle(b, materials, at + Vec3::Z * 0.62, 0.7, 1.0);
+    }
+    // Retro thrusters in the nose react to reverse thrust.
+    for sx in [-1.0f32, 1.0] {
+        let at = Vec3::new(sx * 1.1, CY - 0.5, -16.0);
+        let mat = materials.add(StandardMaterial { base_color: Color::BLACK, ..default() });
+        let e = b.mesh(Circle::new(0.22), &mat, Transform::from_translation(at).with_rotation(Quat::from_rotation_y(pi)));
+        b.c.entity(e).insert((NotShadowCaster, EngineGlow { material: mat, color: LinearRgba::rgb(4.0, 6.0, 12.0), axis: Vec3::Z, idle: 0.0 }));
+    }
 }
 
 fn engine_nozzle(b: &mut Builder, materials: &mut Assets<StandardMaterial>, pos: Vec3, radius: f32, power: f32) {
@@ -1243,7 +1405,7 @@ fn engine_nozzle(b: &mut Builder, materials: &mut Assets<StandardMaterial>, pos:
 /// Newtonian integration. Velocity only ever changes when a thruster fires:
 /// no drag, no speed limit. Rotation is gyro-stabilised: the ship accelerates
 /// its spin toward the commanded rate, and back to zero when the helm is idle.
-fn integrate_ship(time: Res<Time>, mut ships: Query<(&mut Ship, &Thrusters, &mut Transform)>) {
+fn integrate_ship(time: Res<Time>, mut ships: Query<(&mut Ship, &Thrusters, Mut<Transform>)>) {
     let dt = time.delta_secs().min(0.05);
     for (mut ship, spec, mut tf) in &mut ships {
         if ship.docked {
@@ -1255,8 +1417,12 @@ fn integrate_ship(time: Res<Time>, mut ships: Query<(&mut Ship, &Thrusters, &mut
         let target = ship.rot_cmd.clamp(Vec3::NEG_ONE, Vec3::ONE) * spec.max_rate;
         let diff = target - ship.ang_vel;
         ship.ang_vel += diff.clamp_length_max(spec.ang_accel * dt);
-        let rot = Quat::from_scaled_axis(ship.ang_vel * dt);
-        tf.rotation = (tf.rotation * rot).normalize();
+        // (Only write the transform when it actually moves: a write marks the
+        // whole ship, with every entity aboard, for transform propagation.)
+        if ship.ang_vel != Vec3::ZERO {
+            let rot = Quat::from_scaled_axis(ship.ang_vel * dt);
+            tf.rotation = (tf.rotation * rot).normalize();
+        }
 
         // Translation: each commanded axis gets whatever that direction's
         // thrusters can deliver (possibly nothing).
@@ -1282,7 +1448,9 @@ fn integrate_ship(time: Res<Time>, mut ships: Query<(&mut Ship, &Thrusters, &mut
             vel = tf.rotation * local;
         }
         ship.vel = vel;
-        tf.translation += vel * dt;
+        if vel != Vec3::ZERO {
+            tf.translation += vel * dt;
+        }
     }
 }
 
@@ -1321,7 +1489,7 @@ fn doors(
     for (mut door, mut tf, parent) in &mut doors {
         let Ok((pg, deck)) = decks.get(parent.parent()) else { continue };
         let world = pg.transform_point(door.closed);
-        let near = walkers.iter().any(|w| (*w - world).length() < 2.4);
+        let near = door.outer || walkers.iter().any(|w| (*w - world).length() < 2.4);
         let mut target = if near { 1.0 } else { 0.0 };
         if let Some(i) = door.airlock {
             if !deck.and_then(|d| d.airlocks.get(i)).is_some_and(|a| a.open) {
@@ -1345,7 +1513,7 @@ fn shell_visibility(
     vessels: Query<(Entity, &Vessel, &GlobalTransform)>,
     mut shells: Query<(&Shell, &mut Visibility)>,
 ) {
-    let chase = controls.external && player.mode == crate::player::Mode::Piloting;
+    let chase = (controls.external && player.mode == crate::player::Mode::Piloting) || std::env::var_os("BTF_DOCKCAM").is_some();
     let cam = camera.translation();
     let hidden: Vec<Entity> = if chase {
         Vec::new()
@@ -1391,5 +1559,82 @@ fn spinners(time: Res<Time>, mut q: Query<(&Spin, &mut Transform)>) {
     let dt = time.delta_secs();
     for (s, mut tf) in &mut q {
         tf.rotate_local(Quat::from_scaled_axis(s.0 * dt));
+    }
+}
+
+/// Inside a traffic ship far from you there's nothing to see (the hull hides
+/// it): rooms, furniture, crew and lights are switched off past 250 m. The
+/// furniture's and rooms' meshes are also put aside (a hidden mesh still
+/// costs the engine a little every frame, and there are tens of thousands);
+/// they come back as you approach. People are left to `far_rigs`.
+#[derive(Component)]
+pub struct StowedMesh(pub Handle<Mesh>);
+
+/// When a far ship's interior was last swept for meshes to put aside.
+#[derive(Component)]
+pub struct InteriorStowed(f32);
+
+#[allow(clippy::too_many_arguments)]
+pub fn far_interiors(
+    time: Res<Time>,
+    mut next: Local<f32>,
+    mut commands: Commands,
+    cam: Query<&GlobalTransform, With<crate::player::PlayerCamera>>,
+    ships: Query<(Entity, &GlobalTransform, &Children, Option<&InteriorStowed>), With<crate::boarding::Fitted>>,
+    mut kids: Query<&mut Visibility, Without<HullPart>>,
+    hull: Query<(), With<HullPart>>,
+    players: Query<(), With<crate::player::Player>>,
+    rigs: Query<&crate::rig::RigModel>,
+    tree: Query<&Children>,
+    meshes: Query<&Mesh3d, Without<bevy::mesh::skinning::SkinnedMesh>>,
+    stowed: Query<&StowedMesh>,
+) {
+    let t = time.elapsed_secs();
+    if t < *next {
+        return;
+    }
+    *next = t + 0.3;
+    let Some(c) = cam.iter().next().map(|g| g.translation()) else { return };
+    let people: std::collections::HashSet<Entity> = rigs.iter().map(|r| r.person).collect();
+    for (ship, gt, children, st) in &ships {
+        let dist = gt.translation().distance(c);
+        let far = dist > 250.0;
+        let mut inner = Vec::new();
+        for k in children.iter() {
+            if hull.contains(k) || players.contains(k) {
+                continue;
+            }
+            if let Ok(mut v) = kids.get_mut(k) {
+                v.set_if_neq(if far { Visibility::Hidden } else { Visibility::Inherited });
+            }
+            inner.push(k);
+        }
+        // Meshes: put aside when far (swept again every few seconds, for
+        // props whose scenes spawned late), back once within 220 m.
+        let sweep = if far { st.is_none_or(|s| t - s.0 > 3.0) } else { st.is_some() && dist < 220.0 };
+        if !sweep {
+            continue;
+        }
+        let mut stack = inner;
+        while let Some(e) = stack.pop() {
+            if people.contains(&e) || players.contains(e) {
+                continue;
+            }
+            if far {
+                if let Ok(m) = meshes.get(e) {
+                    commands.entity(e).insert(StowedMesh(m.0.clone())).remove::<Mesh3d>();
+                }
+            } else if let Ok(m) = stowed.get(e) {
+                commands.entity(e).insert(Mesh3d(m.0.clone())).remove::<StowedMesh>();
+            }
+            if let Ok(ch) = tree.get(e) {
+                stack.extend(ch.iter());
+            }
+        }
+        if far {
+            commands.entity(ship).insert(InteriorStowed(t));
+        } else {
+            commands.entity(ship).remove::<InteriorStowed>();
+        }
     }
 }

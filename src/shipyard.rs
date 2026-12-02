@@ -35,7 +35,7 @@ fn refit(
     // Hull paint: a muted colour, and a brighter accent.
     let hue = r(0) * 360.0;
     let paint = Color::hsl(hue, 0.15 + r(1) * 0.25, 0.32 + r(2) * 0.2);
-    let accent = Color::hsl((hue + 150.0 + r(3) * 60.0) % 360.0, 0.6, 0.42);
+    let accent = Color::hsl((hue + 150.0 + r(3) * 60.0) % 360.0, 0.18, 0.4);
     let recolor = |materials: &mut Assets<StandardMaterial>, h: &Handle<StandardMaterial>, c: Color| -> Handle<StandardMaterial> {
         let mut m = materials.get(h).cloned().unwrap_or_default();
         m.base_color = c;

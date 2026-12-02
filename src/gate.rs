@@ -55,9 +55,10 @@ fn spawn_gates(
 ) {
     let vortex_tex = images.add(textures::vortex_texture(3));
     let frame = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.35, 0.34, 0.33),
-        base_color_texture: Some(mats.panel_albedo.clone()),
-        normal_map_texture: Some(mats.panel_normal.clone()),
+        // Plated with the corridor kit's steel panels.
+        base_color: Color::srgb(0.62, 0.62, 0.64),
+        base_color_texture: Some(mats.kit.get(1).map(|k| k.0.clone()).unwrap_or(mats.panel_albedo.clone())),
+        normal_map_texture: Some(mats.kit.get(1).map(|k| k.1.clone()).unwrap_or(mats.panel_normal.clone())),
         metallic: 0.5,
         perceptual_roughness: 0.5,
         ..default()

@@ -127,7 +127,8 @@ fn populate_patches(
     fa: Option<Res<FaunaAssets>>,
     dinos: Option<Res<crate::trex::DinoAssets>>,
     snakes: Option<Res<crate::snake::SnakeAssets>>,
-    patches: Query<(Entity, &GlobalTransform), (With<crate::moon::SurfacePatch>, Without<Populated>)>,
+    // (Not under the worlds' set pieces: they have their own creatures.)
+    patches: Query<(Entity, &GlobalTransform), (With<crate::moon::SurfacePatch>, Without<Populated>, Without<crate::sites::SiteCell>)>,
 ) {
     let Some(fa) = fa else { return };
     for (deck, gt) in &patches {
@@ -276,12 +277,14 @@ fn spawn_glider(commands: &mut Commands, meshes: &mut Assets<Mesh>, fa: &FaunaAs
             wings[i] = w;
         }
         commands.entity(root).insert(crate::moon::Grounded::default());
+        // Walking pace round a long loop (angular speed from 1.2-2 m/s).
+        let radius = 40.0 + r(2) * 80.0;
         commands.entity(root).insert(Glider {
             center,
-            radius: 40.0 + r(2) * 80.0,
+            radius,
             height: 30.0 + r(3) * 40.0,
             angle: r(4) * 6.28,
-            speed: (0.12 + r(5) * 0.1) * if r(6) < 0.5 { 1.0 } else { -1.0 },
+            speed: (1.2 + r(5) * 0.8) / radius * if r(6) < 0.5 { 1.0 } else { -1.0 },
             wings,
             falling: 0.0,
         });
@@ -412,8 +415,11 @@ fn gliders(time: Res<Time>, mut q: Query<(&mut Glider, &mut Transform, &Health, 
         g.angle += g.speed * dt;
         let c = g.center + Vec2::new(g.angle.cos(), g.angle.sin()) * g.radius;
         let tangent = Vec2::new(-g.angle.sin(), g.angle.cos()) * g.speed.signum();
-        tf.translation = Vec3::new(c.x, g.height + (t * 0.4 + g.radius).sin() * 4.0, c.y);
-        tf.rotation = Quat::from_rotation_y((-tangent.x).atan2(-tangent.y)) * Quat::from_rotation_z(-g.speed.signum() * 0.35);
+        // On the ground (they're stilt-walkers now: nothing here flies),
+        // pacing their long loops.
+        let _ = g.height;
+        tf.translation = Vec3::new(c.x, 0.0, c.y);
+        tf.rotation = Quat::from_rotation_y((-tangent.x).atan2(-tangent.y));
         let flap = (t * 1.6 + g.radius).sin() * 0.45;
         for (i, w) in g.wings.iter().enumerate() {
             if let Ok(mut wt) = wings.get_mut(*w) {

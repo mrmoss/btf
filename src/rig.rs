@@ -26,6 +26,7 @@ pub struct RigPlugin;
 
 impl Plugin for RigPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(Update, far_rigs);
         app.init_resource::<OutfitMaterials>()
             .init_resource::<crate::alien::UniverseSeed>()
             .add_systems(Startup, load_anims)
@@ -47,6 +48,8 @@ pub enum Kit {
     Guard,
     Worker,
     Spacer,
+    /// A wild beast's body: nothing worn.
+    Beast,
 }
 
 impl Kit {
@@ -55,7 +58,7 @@ impl Kit {
             Kit::Player => "player",
             Kit::Guard => "guard",
             Kit::Worker => "worker",
-            Kit::Spacer => "spacer",
+            Kit::Spacer | Kit::Beast => "spacer",
         }
     }
 }
@@ -192,11 +195,33 @@ const FLIP: Quat = Quat::from_xyzw(0.0, 1.0, 0.0, 0.0);
 /// Model is 1.81 m tall; the humanoid is 1.78 m before physique scale.
 const MODEL_SCALE: f32 = 1.78 / 1.81;
 
-fn body_path(sex: Sex) -> &'static str {
-    match sex {
-        Sex::Male => "quaternius/body/Superhero_Male_FullBody.gltf",
-        Sex::Female => "quaternius/body/Superhero_Female_FullBody.gltf",
+fn body_path(sex: Sex, morph: Option<&crate::alien::Morph>) -> &'static str {
+    // Tessari wear the slender race body, Vorr the heavy one (Quaternius
+    // Fantasy Races kit: same skeleton, so every animation fits).
+    match (morph.map(|m| m.key), sex) {
+        (Some(100..200), Sex::Male) => "quaternius/races/Elf_Male.glb",
+        (Some(100..200), Sex::Female) => "quaternius/races/Elf_Female.glb",
+        (Some(200..300), Sex::Male) => "quaternius/races/Orc_Male.glb",
+        (Some(200..300), Sex::Female) => "quaternius/races/Orc_Female.glb",
+        // Ixil: the lean, long-limbed Imp body (horned, clawed).
+        (Some(300..400), _) => "quaternius/races/Imp.glb",
+        // Uncatalogued species: one of the race bodies, by their key.
+        (Some(k), sx) if k >= 1000 => match (k % 4, sx) {
+            (0, _) => "quaternius/races/Imp.glb",
+            (1, _) => "quaternius/races/Puglin.glb",
+            (2, Sex::Male) => "quaternius/races/Elf_Male.glb",
+            (2, Sex::Female) => "quaternius/races/Elf_Female.glb",
+            (_, Sex::Male) => "quaternius/races/Orc_Male.glb",
+            (_, Sex::Female) => "quaternius/races/Orc_Female.glb",
+        },
+        (_, Sex::Male) => "quaternius/body/Superhero_Male_FullBody.gltf",
+        (_, Sex::Female) => "quaternius/body/Superhero_Female_FullBody.gltf",
     }
+}
+
+/// A race-kit body mesh (Elf_Male_Body, Orc_Female_Body...).
+pub(crate) fn is_race_body(name: &str) -> bool {
+    name.ends_with("_Body") && (name.starts_with("Elf") || name.starts_with("Orc") || name.starts_with("Imp") || name.starts_with("Puglin"))
 }
 
 // ---------------------------------------------------------------------------
@@ -355,7 +380,7 @@ fn dress(
                 morph: outfit.morph.clone(),
                 armature: None,
             },
-            SceneRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(body_path(outfit.sex)))),
+            SceneRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(body_path(outfit.sex, outfit.morph.as_ref())))),
             Transform::from_xyz(0.0, lift, 0.0).with_rotation(FLIP).with_scale(Vec3::splat(MODEL_SCALE)),
             Visibility::Hidden,
             Reveal(3),
@@ -376,7 +401,7 @@ fn dress(
                     morph: outfit.morph.clone(),
                     armature: None,
                 },
-                SceneRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(body_path(outfit.sex)))),
+                SceneRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(body_path(outfit.sex, outfit.morph.as_ref())))),
                 Transform::from_xyz(0.0, -0.24 + lift, 0.02).with_rotation(FLIP).with_scale(Vec3::splat(MODEL_SCALE * 0.95)),
                 Visibility::Hidden,
                 Reveal(3),
@@ -587,7 +612,7 @@ fn bind_rig(
                     // shoulder radio on top of it.
                     // A sidearm: holstered on the right hip, drawn on alert.
                     if let Ok(owner) = parents.get(rig.person) {
-                        let gun = crate::guns::PISTOL;
+                        let gun = crate::guns::ES_PISTOL;
                         let pistol = assets.load(GltfAssetLabel::Scene(0).from_asset(gun.path));
                         let held = commands
                             .spawn((
@@ -613,6 +638,7 @@ fn bind_rig(
                 Kit::Spacer => {
                     // (Satchel: built onto the body mesh, clothes.rs.)
                 }
+                Kit::Beast => {}
             }
             // (Armour is built from the body mesh itself: see clothes.rs.)
         }
@@ -694,25 +720,7 @@ fn hold_items(
 ) {
     for (mut item, parent, mut tf) in &mut items {
         let (Ok(holder), Ok(owner)) = (globals.get(parent.parent()), globals.get(item.owner)) else { continue };
-        item.relaxed = item.player && !item.view && gear.ready <= 0.0;
-        if item.relaxed {
-            // Carried: in the holder's own frame (the way the body faces).
-            match item.butt {
-                Some(butt) => {
-                    // Low ready: stock at the chest, muzzle angled down and across.
-                    let rot = Quat::from_rotation_y(0.35) * Quat::from_rotation_x(-0.75);
-                    tf.rotation = rot;
-                    tf.translation = Vec3::new(0.12, 1.2, -0.24) - rot * (butt * tf.scale.x);
-                }
-                None => {
-                    // Pistol: down at the right side, muzzle to the floor ahead.
-                    let rot = Quat::from_rotation_x(-1.25);
-                    tf.rotation = rot;
-                    tf.translation = Vec3::new(0.27, 0.9, -0.1) - rot * (item.grip * tf.scale.x);
-                }
-            }
-            continue;
-        }
+
         // The gun goes where the chest goes (walk bob, sway, crouch): where
         // the animated chest was last frame, in the holder's frame.
         let chest = if item.view {
@@ -733,6 +741,25 @@ fn hold_items(
         };
         // Offsets below are from a 1.31 m chest bone (the base body).
         let follow = chest.map(|c| c - Vec3::new(0.0, 1.31, 0.0)).unwrap_or(Vec3::ZERO);
+        item.relaxed = item.player && !item.view && gear.ready <= 0.0;
+        if item.relaxed {
+            // Carried: in the holder's own frame (the way the body faces).
+            match item.butt {
+                Some(butt) => {
+                    // Low ready: stock at the chest, muzzle angled down and across.
+                    let rot = Quat::from_rotation_y(0.35) * Quat::from_rotation_x(-0.75);
+                    tf.rotation = rot;
+                    tf.translation = Vec3::new(0.12, 1.2, -0.24) + follow - rot * (butt * tf.scale.x);
+                }
+                None => {
+                    // Pistol: down at the right side, muzzle to the floor ahead.
+                    let rot = Quat::from_rotation_x(-1.25);
+                    tf.rotation = rot;
+                    tf.translation = Vec3::new(0.27, 0.9, -0.1) + follow * 0.5 - rot * (item.grip * tf.scale.x);
+                }
+            }
+            continue;
+        }
         let pitch = if item.player { players.get(item.owner).map(|p| p.pitch).unwrap_or(0.0) } else { 0.0 };
         let want = owner.rotation() * Quat::from_rotation_x(pitch);
         // In the holder's (person's) frame: y up, -Z forward, +X to the right.
@@ -745,8 +772,12 @@ fn hold_items(
             Some(butt) => {
                 // Rifle: the butt sits in the right shoulder pocket (just inside
                 // the shoulder joint, a little forward), barrel along the aim.
-                let pocket = if item.view { Vec3::new(0.16, 1.36, -0.3) } else { Vec3::new(0.07, 1.43, -0.02) + follow };
-                tf.translation = swing(pocket) - rot * (butt * tf.scale.x);
+                // First person: low on the right, angled in toward the crosshair.
+                if item.view {
+                    tf.rotation = rot * Quat::from_rotation_y(0.07) * Quat::from_rotation_z(-0.05);
+                }
+                let pocket = if item.view { Vec3::new(0.23, 1.27, -0.2) } else { Vec3::new(0.07, 1.43, -0.02) + follow };
+                tf.translation = swing(pocket) - tf.rotation * (butt * tf.scale.x);
             }
             None => {
                 // Pistol: arms out, two-handed, under the eye line.
@@ -987,6 +1018,10 @@ fn choose_anims(
                 let (legs, sp) = locomotion(speed, p.crouch > 0.5, Part::Full, "Idle_Loop");
                 add(legs, 1.0, sp, true);
             }
+        } else if rig.kit == Kit::Beast && alive {
+            // Beasts: prowl, lope, charge.
+            let (clip, sp) = locomotion(speed, false, Part::Full, "Idle_Loop");
+            add(clip, 1.0, sp, true);
         } else if let Ok(f) = frozen.get(owner) {
             // Speed 0 = held at one moment of the fall (see blend_anims).
             add(n("Death01", Part::Full), 1.0, if f.floating { 0.0 } else { 1.0 }, false);
@@ -1086,6 +1121,28 @@ fn skin_outfits(
     for (e, parent, current) in &meshes {
         // The body mesh's node is called SuperHero_<Sex>; eyes and brows keep theirs.
         let is_body = names.get(parent.parent()).is_ok_and(|n| n.as_str().to_ascii_lowercase().starts_with("superhero"));
+        let node = names.get(parent.parent()).map(|n| n.as_str().to_string()).unwrap_or_default();
+        // Race-kit extras we don't want: hair and horns.
+        if ((node.starts_with("Elf") || node.starts_with("Orc")) && (node.ends_with("_Hair") || node.ends_with("_Horns")))
+            || matches!(node.as_str(), "Imp_Chains" | "Imp_Mace" | "Imp_SpikedCollar" | "Imp_Shorts" | "Puglin_Stick")
+        {
+            commands.entity(e).insert(Visibility::Hidden);
+            continue;
+        }
+        // Race-kit bodies keep their own sculpted skin, tinted to the species.
+        if is_race_body(&node) {
+            if let Some(m) = parents.iter_ancestors(e).find_map(|a| models.get(a).ok()).and_then(|r| r.morph.as_ref()) {
+                let base = materials.get(&current.0).cloned().unwrap_or_default();
+                let tint = match m.key {
+                    100..200 => Color::srgb(0.42, 0.66, 1.0),
+                    200..300 => Color::srgb(1.0, 0.85, 0.62),
+                    300..400 => Color::srgb(0.55, 0.85, 0.6),
+                    _ => Color::from(m.skin.to_linear() * 1.8),
+                };
+                commands.entity(e).insert(MeshMaterial3d(materials.add(StandardMaterial { base_color: tint, ..base })));
+            }
+            continue;
+        }
         if names.get(parent.parent()).is_ok_and(|n| n.as_str() == "Eyebrows") {
             // The brows share the pale hair texture: tint them to match (aliens get skin-tone ridges).
             if let Some(rig) = parents.iter_ancestors(e).find_map(|a| models.get(a).ok()) {
@@ -1097,7 +1154,7 @@ fn skin_outfits(
             continue;
         }
         // Eyes: some species' glow (or are dark and glossy): the eye mesh's own material.
-        if names.get(parent.parent()).is_ok_and(|n| n.as_str() == "Eyes") {
+        if names.get(parent.parent()).is_ok_and(|n| n.as_str() == "Eyes" || n.as_str().ends_with("_Eyes")) {
             if let Some(c) = parents.iter_ancestors(e).find_map(|a| models.get(a).ok()).and_then(|r| r.morph.as_ref()).and_then(|m| m.extras.iter().find_map(|x| if let crate::alien::Extra::GlowEyes(c) = x { Some(*c) } else { None })) {
                 let base = materials.get(&current.0).cloned().unwrap_or_default();
                 let l = c.to_linear();
@@ -1184,3 +1241,41 @@ type SkinnedMeshMarker = bevy::mesh::skinning::SkinnedMesh;
 pub fn right_hand(person: Entity, children: &Query<&Children>, names: &Query<&Name>) -> Option<Entity> {
     children.iter_descendants(person).find(|e| names.get(*e).is_ok_and(|n| n.as_str() == "hand_r"))
 }
+
+/// Characters far from the camera (in other ships, across the station) are
+/// hidden and their animation paused; they wake when you come near.
+pub(crate) fn far_rigs(
+    time: Res<Time>,
+    mut next: Local<f32>,
+    cam: Query<&GlobalTransform, With<crate::player::PlayerCamera>>,
+    mut rigs: Query<(&RigModel, &GlobalTransform, &mut Visibility), Without<Reveal>>,
+    players: Query<&AnimationPlayer>,
+    stowed: Query<&StowedPlayer>,
+    mut commands: Commands,
+) {
+    if time.elapsed_secs() < *next {
+        return;
+    }
+    *next = time.elapsed_secs() + 0.25;
+    let Some(c) = cam.iter().next().map(|g| g.translation()) else { return };
+    for (rig, gt, mut vis) in &mut rigs {
+        // (BTF_STOW_TEST: everyone counts as far for the first 6 s.)
+        let test = time.elapsed_secs() < 6.0 && std::env::var_os("BTF_STOW_TEST").is_some();
+        let far = test || gt.translation().distance(c) > 120.0;
+        vis.set_if_neq(if far { Visibility::Hidden } else { Visibility::Inherited });
+        // Far away, the animation player is put aside: a paused player still
+        // poses every bone each frame, an absent one costs nothing.
+        let Some(a) = rig.armature else { continue };
+        if far {
+            if let Ok(p) = players.get(a) {
+                commands.entity(a).insert(StowedPlayer(p.clone())).remove::<AnimationPlayer>();
+            }
+        } else if let Ok(st) = stowed.get(a) {
+            commands.entity(a).insert(st.0.clone()).remove::<StowedPlayer>();
+        }
+    }
+}
+
+/// A far character's animation player, kept until they're near again.
+#[derive(Component)]
+pub(crate) struct StowedPlayer(AnimationPlayer);

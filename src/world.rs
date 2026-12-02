@@ -53,11 +53,11 @@ fn setup_sky(
         DirectionalLight {
             color: Color::srgb(1.0, 0.95, 0.88),
             illuminance: 12_000.0,
-            shadows_enabled: true,
+            shadows_enabled: std::env::var_os("BTF_NOSHADOW").is_none(),
             ..default()
         },
         CascadeShadowConfigBuilder {
-            num_cascades: 3,
+            num_cascades: std::env::var("BTF_CASCADES").ok().and_then(|v| v.parse().ok()).unwrap_or(3),
             minimum_distance: 0.05,
             first_cascade_far_bound: 10.0,
             maximum_distance: 400.0,

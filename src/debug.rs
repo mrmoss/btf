@@ -34,10 +34,17 @@ impl Plugin for DebugPlugin {
         if std::env::var("BTF_LIVE").is_ok() {
             app.add_systems(Update, live_snaps);
         }
+        if std::env::var_os("BTF_GLOBEVIEW").is_some() {
+            app.add_systems(PostUpdate, globe_view.before(bevy::transform::TransformSystems::Propagate));
+        }
+        if std::env::var_os("BTF_SHIPVIEW").is_some() {
+            app.add_systems(PostUpdate, ship_view.before(bevy::transform::TransformSystems::Propagate));
+        }
         if std::env::var_os("BTF_CLEAN").is_some() {
             app.add_systems(PostUpdate, clean_ui);
         }
-        app.add_systems(PostUpdate, (dump_skins, dump_models, dump_cam).after(bevy::camera::visibility::VisibilitySystems::CheckVisibility));
+        app.add_systems(PostUpdate, (dump_skins, dump_models, dump_cam, dump_traffic, dump_counts, dump_fps, dump_jitter, dump_frames, dump_mesh_owners, dump_dirty, dump_stand, dump_shiprest, dump_cross, dump_airlock, dump_deck, dock_test, dock_vis).after(bevy::camera::visibility::VisibilitySystems::CheckVisibility));
+        app.add_systems(PostUpdate, dock_cam.after(bevy::transform::TransformSystems::Propagate).before(bevy::camera::visibility::VisibilitySystems::CheckVisibility));
     }
 }
 
@@ -73,13 +80,23 @@ fn live_snaps(
     // BTF_LIVE_WALK: walk in a slow circle from 3 s.
     if std::env::var_os("BTF_LIVE_WALK").is_some() && time.elapsed_secs() > 3.0 {
         keys.press(KeyCode::KeyW);
-        player.yaw += time.delta_secs() * 0.5;
+        controls.grabbed = true;
+        // (BTF_WALK_STRAIGHT: run in a straight line instead.)
+        if std::env::var_os("BTF_WALK_STRAIGHT").is_some() {
+            keys.press(KeyCode::ShiftLeft);
+        } else {
+            player.yaw += time.delta_secs() * 0.5;
+        }
     }
     const AT: [f32; 4] = [2.0, 4.0, 8.0, 14.0];
     let t = time.elapsed_secs();
     // BTF_LIVE_BURST: six consecutive frames from 5 s (frame-to-frame jitter).
-    if std::env::var_os("BTF_LIVE_BURST").is_some() && t >= 5.0 {
-        player.yaw += 0.004;
+    let burst_at = std::env::var("BTF_BURST_AT").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(5.0);
+    if std::env::var_os("BTF_LIVE_BURST").is_some() && t >= burst_at {
+        // (BTF_BURST_STILL: don't turn while shooting the burst.)
+        if std::env::var_os("BTF_BURST_STILL").is_none() {
+            player.yaw += 0.004;
+        }
         if *burst < 6 {
             let path = std::path::Path::new(&dir).join(format!("burst_{}.png", *burst));
             commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
@@ -561,4 +578,470 @@ fn sphere_line() -> Transform {
     let globe = crate::universe::WRECK_POS + Vec3::new(-260.0, 140.0, 180.0);
     let to_wreck = (crate::universe::WRECK_POS - globe).normalize();
     Transform::from_translation(globe + to_wreck * 170.0).looking_at(globe, Vec3::Y)
+}
+
+/// BTF_SHIPVIEW=<n>: hold traffic ship n still and put the camera on it from
+/// three-quarters ahead (for looking at hull designs).
+pub fn ship_view(
+    mut traffic: Query<(&mut crate::universe::Traffic, &Transform, &crate::gear::Scannable), Without<crate::player::PlayerCamera>>,
+    mut cam: Single<(&mut Transform, &ChildOf), (With<crate::player::PlayerCamera>, Without<crate::universe::Traffic>)>,
+    globals: Query<&GlobalTransform, Without<crate::universe::Traffic>>,
+) {
+    let Some(n) = std::env::var("BTF_SHIPVIEW").ok().and_then(|v| v.parse::<usize>().ok()) else { return };
+    let mut list: Vec<_> = traffic.iter_mut().collect();
+    if std::env::var_os("BTF_SHIPVIEW_MOVE").is_none() {
+        for (t, ..) in list.iter_mut() {
+            t.hold();
+        }
+    }
+    let Some((_, t, s)) = list.get(n % list.len().max(1)) else { return };
+    // This frame's position (its GlobalTransform is still last frame's).
+    let gt = GlobalTransform::from(**t);
+    let (ref mut tf, parent) = *cam;
+    let Ok(pgt) = globals.get(parent.parent()) else { return };
+    let d = s.radius * 1.0 + 6.0;
+    let eye = gt.transform_point(Vec3::new(d * 0.7, d * 0.35, -d * 0.7));
+    let look = gt.translation();
+    let local = pgt.affine().inverse();
+    tf.translation = local.transform_point3(eye);
+    tf.rotation = pgt.rotation().inverse() * Transform::from_translation(eye).looking_at(look, gt.up()).rotation;
+}
+
+/// BTF_DUMP_TRAFFIC: per-frame position of the first traffic ship relative to the camera.
+pub fn dump_traffic(time: Res<Time>, t: Query<&GlobalTransform, With<crate::universe::Traffic>>, cam: Query<&GlobalTransform, With<crate::player::PlayerCamera>>) {
+    if std::env::var_os("BTF_DUMP_TRAFFIC").is_none() || time.elapsed_secs() < 6.0 || time.elapsed_secs() > 6.3 {
+        return;
+    }
+    if let (Some(a), Some(c)) = (t.iter().next(), cam.iter().next()) {
+        let d = a.translation() - c.translation();
+        println!("TR dt={:.4} rel={:.4} {:.4} {:.4} rot={:?}", time.delta_secs(), d.x, d.y, d.z, a.rotation());
+    }
+}
+
+/// BTF_GLOBEVIEW=1: camera on the green sphere, three-quarters from the front.
+pub fn globe_view(
+    globe: Query<&GlobalTransform, With<crate::universe::Globe>>,
+    mut cam: Single<(&mut Transform, &ChildOf), With<crate::player::PlayerCamera>>,
+    globals: Query<&GlobalTransform, Without<crate::universe::Globe>>,
+) {
+    let Ok(gt) = globe.single() else { return };
+    let (ref mut tf, parent) = *cam;
+    let Ok(pgt) = globals.get(parent.parent()) else { return };
+    let eye = gt.transform_point(Vec3::new(70.0, 35.0, -110.0));
+    tf.translation = pgt.affine().inverse().transform_point3(eye);
+    tf.rotation = pgt.rotation().inverse() * Transform::from_translation(eye).looking_at(gt.translation(), Vec3::Y).rotation;
+}
+
+/// BTF_DUMP_COUNTS: how much is in the world (for finding frame-rate costs).
+pub fn dump_counts(
+    time: Res<Time>,
+    all: Query<Entity>,
+    meshes: Query<&InheritedVisibility, With<Mesh3d>>,
+    skinned: Query<&InheritedVisibility, With<bevy::mesh::skinning::SkinnedMesh>>,
+    players: Query<(), With<AnimationPlayer>>,
+    points: Query<&PointLight>,
+    colliders: Query<(&crate::physics::Collider, Has<ChildOf>)>,
+    spots: Query<&SpotLight>,
+    rigs: Query<(), With<crate::rig::RigModel>>,
+) {
+    if std::env::var_os("BTF_DUMP_COUNTS").is_none() || (time.elapsed_secs() - 10.0).abs() > 0.02 {
+        return;
+    }
+    let vis = meshes.iter().filter(|v| v.get()).count();
+    let svis = skinned.iter().filter(|v| v.get()).count();
+    let shadow_pts = points.iter().filter(|p| p.shadows_enabled).count();
+    {
+        let owners: std::collections::HashSet<Entity> = colliders.iter().map(|c| c.0.owner).collect();
+        println!("COLLIDERS {} owners {} parented {}", colliders.iter().count(), owners.len(), colliders.iter().filter(|c| c.1).count());
+    }
+    println!(
+        "COUNTS entities {} meshes {} (visible {}) skinned {} (visible {}) anim players {} rigs {} point lights {} (shadowed {}) spots {}",
+        all.iter().count(), meshes.iter().count(), vis, skinned.iter().count(), svis, players.iter().count(), rigs.iter().count(), points.iter().count(), shadow_pts, spots.iter().count()
+    );
+}
+
+/// BTF_DUMP_FPS: average frames per second between 20 s and 30 s.
+pub fn dump_fps(time: Res<Time>, mut n: Local<u32>, mut done: Local<bool>) {
+    if std::env::var_os("BTF_DUMP_FPS").is_none() || *done {
+        return;
+    }
+    let t = time.elapsed_secs();
+    if t > 20.0 {
+        *n += 1;
+    }
+    if t > 30.0 {
+        *done = true;
+        println!("FPS {:.1}", *n as f32 / (t - 20.0));
+    }
+}
+
+/// BTF_DUMP_JITTER: how much the nearest traffic ships wobble on screen.
+/// Between 15 s and 25 s, each ship's direction from the camera (in camera
+/// space) is tracked; a ship that shakes shows second differences that keep
+/// flipping sign. Prints the mean and max wobble (degrees) and the share of
+/// frames where it reversed.
+pub fn dump_jitter(
+    time: Res<Time>,
+    cam: Query<&GlobalTransform, With<crate::player::PlayerCamera>>,
+    ships: Query<(Entity, &GlobalTransform), With<crate::universe::Traffic>>,
+    mut hist: Local<std::collections::HashMap<Entity, Vec<Vec3>>>,
+    mut times: Local<std::collections::HashMap<Entity, Vec<(f32, f32, Vec3)>>>,
+    names: Query<&crate::gear::Scannable>,
+    mut done: Local<bool>,
+) {
+    if std::env::var_os("BTF_DUMP_JITTER").is_none() || *done {
+        return;
+    }
+    let t = time.elapsed_secs();
+    let Some(c) = cam.iter().next() else { return };
+    if t > 15.0 && t < 25.0 {
+        let inv = c.affine().inverse();
+        let mut near: Vec<(f32, Entity, Vec3)> = ships.iter().map(|(e, g)| (g.translation().distance(c.translation()), e, inv.transform_point3(g.translation()))).collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (dist, e, v) in near.into_iter().take(4) {
+            hist.entry(e).or_default().push(v.normalize_or_zero());
+            // Also: where it is relative to the camera, against time.
+            times.entry(e).or_default().push((t, dist, v));
+        }
+    }
+    if t >= 25.0 {
+        *done = true;
+        for (e, h) in hist.iter() {
+            if h.len() < 10 {
+                continue;
+            }
+            let d: Vec<Vec3> = h.windows(3).map(|w| w[2] - 2.0 * w[1] + w[0]).collect();
+            let mags: Vec<f32> = d.iter().map(|v| v.length().to_degrees()).collect();
+            let flips = d.windows(2).filter(|w| w[0].dot(w[1]) < 0.0 && w[0].length() > 1e-5).count();
+            let mean = mags.iter().sum::<f32>() / mags.len() as f32;
+            let max = mags.iter().cloned().fold(0.0, f32::max);
+            let step = h.windows(2).map(|w| (w[1] - w[0]).length().to_degrees()).sum::<f32>() / (h.len() - 1) as f32;
+            // Against time: residual from a straight line through each
+            // 5-sample window (smooth motion fits; shaking doesn't).
+            let tv = &times[e];
+            let mut res = 0.0;
+            let mut nres = 0;
+            for w in tv.windows(5) {
+                let t0 = w[2].0;
+                let (mut st, mut stt, mut sp, mut stp) = (0.0, 0.0, Vec3::ZERO, Vec3::ZERO);
+                for (tt, _, p) in w {
+                    let x = tt - t0;
+                    st += x;
+                    stt += x * x;
+                    sp += *p;
+                    stp += *p * x;
+                }
+                let n = 5.0;
+                let slope = (stp * n - sp * st) / (stt * n - st * st).max(1e-9);
+                let icpt = (sp - slope * st) / n;
+                let fit = icpt; // at t0
+                res += (w[2].2 - fit).length() / w[2].1.max(1.0);
+                nres += 1;
+            }
+            let title = names.get(*e).map(|s| s.title.clone()).unwrap_or_default();
+            println!("  {title} dist {:.0} m, time-residual {:.5} deg", tv[0].1, (res / nres.max(1) as f32).to_degrees());
+            println!("JITTER {e:?} frames {} move/frame {step:.4} wobble mean {mean:.5} max {max:.5} reversals {:.0}%", h.len(), flips as f32 * 100.0 / d.len().max(1) as f32);
+        }
+    }
+}
+
+/// BTF_DUMP_FRAMES: frame-time spread between 15 s and 25 s, and when the
+/// slow frames happened (to find what makes them).
+pub fn dump_frames(time: Res<Time<Real>>, mut v: Local<Vec<(f32, f32)>>, mut done: Local<bool>) {
+    if std::env::var_os("BTF_DUMP_FRAMES").is_none() || *done {
+        return;
+    }
+    let t = time.elapsed_secs();
+    if t > 15.0 && t < 25.0 {
+        v.push((t, time.delta_secs() * 1000.0));
+    }
+    if t >= 25.0 {
+        *done = true;
+        let mut d: Vec<f32> = v.iter().map(|x| x.1).collect();
+        d.sort_by(f32::total_cmp);
+        let q = |p: f32| d[((d.len() - 1) as f32 * p) as usize];
+        println!("FRAMES n {} median {:.1} ms  p90 {:.1}  p99 {:.1}  max {:.1}", d.len(), q(0.5), q(0.9), q(0.99), q(1.0));
+        let med = q(0.5);
+        let slow: Vec<String> = v.iter().filter(|x| x.1 > med * 1.6).map(|x| format!("{:.2}:{:.0}", x.0, x.1)).collect();
+        println!("SLOW ({}) {}", slow.len(), slow.join(" "));
+    }
+}
+
+/// BTF_DUMP_MESHOWNERS: visible meshes, grouped by their top ancestor.
+pub fn dump_mesh_owners(
+    time: Res<Time>,
+    mut done: Local<bool>,
+    meshes: Query<(Entity, &ViewVisibility), With<Mesh3d>>,
+    parents: Query<&ChildOf>,
+    names: Query<(Option<&Name>, Option<&crate::gear::Scannable>, Has<crate::universe::Traffic>, Has<crate::ship::Ship>)>,
+) {
+    if std::env::var_os("BTF_DUMP_MESHOWNERS").is_none() || *done || time.elapsed_secs() < 20.0 {
+        return;
+    }
+    *done = true;
+    let mut by: std::collections::HashMap<Entity, usize> = std::collections::HashMap::new();
+    for (e, v) in &meshes {
+        if !v.get() {
+            continue;
+        }
+        let root = parents.iter_ancestors(e).last().unwrap_or(e);
+        *by.entry(root).or_default() += 1;
+    }
+    let mut v: Vec<_> = by.into_iter().collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1));
+    println!("MESHOWNERS roots {}", v.len());
+    for (root, n) in v.iter().take(15) {
+        let (name, scan, traffic, ship) = names.get(*root).unwrap_or((None, None, false, false));
+        println!("  {n:6} {root:?} {:?} {:?} traffic={traffic} ship={ship}", name.map(|n| n.as_str()), scan.map(|s| s.title.as_str()));
+    }
+}
+
+/// BTF_DUMP_DIRTY: which top-level objects had their transform written this
+/// frame (each one re-propagates everything under it), with subtree sizes.
+pub fn dump_dirty(
+    time: Res<Time>,
+    mut done: Local<bool>,
+    roots: Query<(Entity, Ref<Transform>, Option<&Name>), Without<ChildOf>>,
+    tree: Query<&Children>,
+) {
+    if std::env::var_os("BTF_DUMP_DIRTY").is_none() || *done || time.elapsed_secs() < 20.0 {
+        return;
+    }
+    *done = true;
+    let mut v: Vec<(usize, String)> = roots
+        .iter()
+        .filter(|r| r.1.is_changed())
+        .map(|(e, _, n)| (tree.iter_descendants(e).count(), format!("{e:?} {:?}", n.map(|n| n.as_str()))))
+        .collect();
+    v.sort_by(|a, b| b.0.cmp(&a.0));
+    println!("DIRTY roots {} total descendants {}", v.len(), v.iter().map(|x| x.0).sum::<usize>());
+    for (n, s) in v.iter().take(12) {
+        println!("  {n:6} {s}");
+    }
+}
+
+/// BTF_DUMP_STAND: while you stand still (10-16 s), how much the camera
+/// moves relative to the ground under you and in the world (per frame,
+/// second differences: shaking shows up as large ones).
+pub fn dump_stand(
+    time: Res<Time>,
+    mut done: Local<bool>,
+    mut hist: Local<Vec<(Vec3, Vec3, Vec3)>>,
+    cam: Query<&GlobalTransform, With<crate::player::PlayerCamera>>,
+    player: Query<(&ChildOf, &Transform), With<crate::player::Player>>,
+    globals: Query<&GlobalTransform>,
+) {
+    if std::env::var_os("BTF_DUMP_STAND").is_none() || *done {
+        return;
+    }
+    let t = time.elapsed_secs();
+    let (Some(c), Some((parent, ptf))) = (cam.iter().next(), player.iter().next()) else { return };
+    let Ok(ground) = globals.get(parent.parent()) else { return };
+    if t > 10.0 && t < 16.0 {
+        // The camera's position on the ground, and a point 10 m ahead on the
+        // ground as the camera sees it (its rotation shows in that).
+        let local = ground.affine().inverse().transform_point3(c.translation());
+        let ahead = c.affine().inverse().transform_point3(ground.transform_point(Vec3::new(0.0, 0.0, -10.0)));
+        hist.push((local, ahead, ptf.translation));
+    }
+    if t >= 16.0 {
+        *done = true;
+        let sd = |f: &dyn Fn(&(Vec3, Vec3, Vec3)) -> Vec3| {
+            let v: Vec<Vec3> = hist.iter().map(f).collect();
+            let d: Vec<f32> = v.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).length()).collect();
+            (d.iter().sum::<f32>() / d.len().max(1) as f32, d.iter().cloned().fold(0.0, f32::max))
+        };
+        let (lm, lx) = sd(&|h| h.0);
+        let (wm, wx) = sd(&|h| h.1);
+        let (pm, px) = sd(&|h| h.2);
+        // Height (y) alone, frame to frame, while walking: should be smooth.
+        let ys: Vec<f32> = hist.iter().map(|h| h.2.y).collect();
+        let dy: Vec<f32> = ys.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).abs()).collect();
+        let flips = dy.len();
+        println!("STAND-Y height 2nd-diff mean {:.5} max {:.5} (n {flips}) y range {:.3}..{:.3}", dy.iter().sum::<f32>() / dy.len().max(1) as f32, dy.iter().cloned().fold(0.0, f32::max), ys.iter().cloned().fold(f32::MAX, f32::min), ys.iter().cloned().fold(f32::MIN, f32::max));
+        println!("STAND frames {} cam-vs-ground mean {lm:.5} max {lx:.5} | ground-in-view mean {wm:.5} max {wx:.5} | player-local mean {pm:.5} max {px:.5} | at {:?}", hist.len(), hist.last().map(|h| h.1));
+    }
+}
+
+/// BTF_DUMP_SHIPREST: after a BTF_HOVER_DROP, how much your ship moves
+/// relative to the world under it (20-30 s): a resting ship should be still.
+pub fn dump_shiprest(
+    time: Res<Time>,
+    mut done: Local<bool>,
+    mut hist: Local<Vec<Vec3>>,
+    ship: Query<(&GlobalTransform, &crate::ship::Ship), With<crate::ship::PlayerShip>>,
+    surfaces: Query<(&GlobalTransform, &crate::moon::Surface)>,
+) {
+    let Some(w) = std::env::var("BTF_DUMP_SHIPREST").ok().and_then(|v| v.parse::<u8>().ok()) else { return };
+    if *done {
+        return;
+    }
+    let t = time.elapsed_secs();
+    let (Some((sg, sh)), Some((g, _))) = (ship.iter().next(), surfaces.iter().find(|s| s.1.world == w)) else { return };
+    if t > 20.0 && t < 30.0 {
+        hist.push(g.affine().inverse().transform_point3(sg.translation()));
+        if hist.len() % 20 == 0 {
+            println!("REST t {t:.1} local {:?} vel {:?} docked {}", hist.last().unwrap(), sh.vel, sh.docked);
+        }
+    }
+    if t >= 30.0 {
+        *done = true;
+        let d: Vec<f32> = hist.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).length()).collect();
+        println!("SHIPREST frames {} jitter mean {:.5} max {:.5}", hist.len(), d.iter().sum::<f32>() / d.len().max(1) as f32, d.iter().cloned().fold(0.0, f32::max));
+    }
+}
+
+/// BTF_DUMP_CROSS: each time you're handed to another ground patch, and how
+/// far your world position jumped in that frame.
+pub fn dump_cross(
+    mut last: Local<Option<(Entity, Vec3)>>,
+    player: Query<(&ChildOf, &GlobalTransform), With<crate::player::Player>>,
+) {
+    if std::env::var_os("BTF_DUMP_CROSS").is_none() {
+        return;
+    }
+    let Some((parent, gt)) = player.iter().next() else { return };
+    let now = (parent.parent(), gt.translation());
+    if let Some((e, p)) = *last {
+        if e != now.0 {
+            println!("CROSS {:?} -> {:?} jump {:.3} m", e, now.0, p.distance(now.1));
+        }
+    }
+    *last = Some(now);
+}
+
+/// BTF_DUMP_AIRLOCK: your ship's airlocks (open or shut) and how high its
+/// doors are over the ground, after 22 s.
+pub fn dump_airlock(
+    time: Res<Time>,
+    mut done: Local<bool>,
+    ship: Query<(&crate::ship::Deck, &GlobalTransform, Option<&ChildOf>), With<crate::ship::PlayerShip>>,
+    decks: Query<(&crate::ship::Deck, &GlobalTransform)>,
+) {
+    if std::env::var_os("BTF_DUMP_AIRLOCK").is_none() || *done || time.elapsed_secs() < 22.0 {
+        return;
+    }
+    *done = true;
+    let Some((deck, gt, parent)) = ship.iter().next() else { return };
+    let ground = parent.and_then(|p| decks.get(p.parent()).ok());
+    for a in &deck.airlocks {
+        let w = gt.transform_point(a.center + a.outward * 0.6);
+        let h = ground.map(|(d, g)| {
+            let l = g.affine().inverse().transform_point3(w);
+            l.y - d.ground_y(l.xz())
+        });
+        println!("AIRLOCK open {} height over ground {:?}", a.open, h);
+    }
+}
+
+/// BTF_DUMP_DECK: your ship's floor rectangles and ceilings.
+pub fn dump_deck(mut done: Local<bool>, ship: Query<&crate::ship::Deck, With<crate::ship::PlayerShip>>) {
+    if std::env::var_os("BTF_DUMP_DECK").is_none() || *done {
+        return;
+    }
+    let Some(d) = ship.iter().next() else { return };
+    *done = true;
+    for (r, c) in d.floors.iter().zip(&d.ceilings) {
+        println!("FLOOR x {:.2}..{:.2} z {:.2}..{:.2} ceil {c:.2}", r.min.x, r.max.x, r.min.y, r.max.y);
+    }
+    for (lo, hi) in &d.hull_boxes {
+        println!("HULLBOX {lo:?} {hi:?}");
+    }
+}
+
+/// BTF_DOCKTEST=<n>: at 4 s, clamp your freighter to traffic ship n's
+/// docking collar (as docking does), then at 9 s report both airlocks and
+/// every docking door.
+#[allow(clippy::type_complexity)]
+pub fn dock_test(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut stage: Local<u8>,
+    mut freighter: Query<(Entity, &mut crate::ship::Ship, &crate::ship::Airlock), With<crate::ship::PlayerShip>>,
+    mut traffic: Query<(Entity, &mut crate::docking::DockingPort), With<crate::universe::Traffic>>,
+    decks: Query<(Entity, &crate::ship::Deck)>,
+    doors: Query<(&crate::ship::Door, &ChildOf)>,
+) {
+    let Some(n) = std::env::var("BTF_DOCKTEST").ok().and_then(|v| v.parse::<usize>().ok()) else { return };
+    let t = time.elapsed_secs();
+    if *stage == 0 && t > 4.0 {
+        *stage = 1;
+        let Ok((fe, mut ship, airlock)) = freighter.single_mut() else { return };
+        let mut list: Vec<_> = traffic.iter_mut().collect();
+        list.sort_by_key(|(e, _)| *e);
+        let len = list.len().max(1);
+        let Some((te, port)) = list.get_mut(n % len) else { return };
+        let to = port.clamp_for(airlock);
+        port.occupant = Some(fe);
+        ship.docked = true;
+        ship.vel = Vec3::ZERO;
+        commands.entity(fe).insert((ChildOf(*te), to));
+        println!("DOCK freighter -> {te:?} at {:?}", to.translation);
+    }
+    if *stage == 1 && t > 9.0 {
+        *stage = 2;
+        let Ok((fe, ..)) = freighter.single() else { return };
+        for (e, d) in &decks {
+            for a in &d.airlocks {
+                if a.open {
+                    println!("DOCK airlock OPEN on {e:?} (freighter {}) at {:?}", e == fe, a.center);
+                }
+            }
+        }
+        if let Ok((fe, ..)) = freighter.single() {
+            let _ = fe;
+        }
+        let open: Vec<String> = doors.iter().filter(|(d, _)| d.t > 0.5).map(|(d, p)| format!("{:?}{}", p.parent(), if d.outer { " outer" } else { " inner" })).collect();
+        println!("DOCK doors open: {}", open.join(", "));
+    }
+}
+
+/// BTF_DOCKTEST (also): the camera looks at your freighter's docking
+/// collar from outside (BTF_DOCKCAM=x,y,z: from there, freighter-local).
+#[allow(clippy::type_complexity)]
+pub fn dock_cam(
+    freighter: Query<&GlobalTransform, With<crate::ship::PlayerShip>>,
+    mut cam: Query<(&mut Transform, &mut GlobalTransform, &ChildOf), (With<crate::player::PlayerCamera>, Without<crate::ship::PlayerShip>)>,
+    globals: Query<&GlobalTransform, (Without<crate::ship::PlayerShip>, Without<crate::player::PlayerCamera>)>,
+    time: Res<Time>,
+) {
+    if std::env::var_os("BTF_DOCKTEST").is_none() || time.elapsed_secs() < 5.0 {
+        return;
+    }
+    let Some(eye) = std::env::var("BTF_DOCKCAM").ok().map(|v| v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|n| n.len() == 3).map(|n| Vec3::new(n[0], n[1], n[2])) else { return };
+    let Ok(fg) = freighter.single() else { return };
+    let Ok((mut tf, mut cgt, parent)) = cam.single_mut() else { return };
+    let pgt = globals.get(parent.parent()).copied().unwrap_or(*fg);
+    let want = Transform::from_translation(fg.transform_point(eye)).looking_at(fg.transform_point(Vec3::new(5.4, 1.1, 4.2)), fg.up().as_vec3());
+    *tf = Transform::from_matrix(pgt.affine().inverse() * want.to_matrix());
+    *cgt = GlobalTransform::from(want);
+}
+
+/// BTF_DOCKTEST (also): at 10 s, the docked-to ship's visibility and parts.
+pub fn dock_vis(
+    time: Res<Time>,
+    mut done: Local<bool>,
+    freighter: Query<&ChildOf, With<crate::ship::PlayerShip>>,
+    q: Query<(Option<&Visibility>, Option<&InheritedVisibility>, &GlobalTransform, Option<&Children>)>,
+    hull: Query<(&Visibility, &InheritedVisibility, &ViewVisibility), With<crate::ship::HullPart>>,
+    stowed: Query<(), With<crate::ship::StowedMesh>>,
+    cam: Query<&GlobalTransform, With<crate::player::PlayerCamera>>,
+) {
+    if std::env::var_os("BTF_DOCKTEST").is_none() || *done || time.elapsed_secs() < 10.0 {
+        return;
+    }
+    *done = true;
+    let Ok(p) = freighter.single() else { return };
+    let Ok((v, iv, gt, kids)) = q.get(p.parent()) else { return };
+    let c = cam.iter().next().map(|g| g.translation()).unwrap_or_default();
+    let kids: Vec<Entity> = kids.map(|k| k.iter().collect()).unwrap_or_default();
+    let hulls = kids.iter().filter(|k| hull.contains(**k)).count();
+    let hull_vis = kids.iter().filter_map(|k| hull.get(*k).ok()).filter(|h| h.2.get()).count();
+    let st = kids.iter().filter(|k| stowed.contains(**k)).count();
+    for k in kids.iter().filter(|k| hull.contains(**k)).take(4) {
+        if let (Ok((hv, hiv, hvv)), Ok((_, _, hgt, _))) = (hull.get(*k), q.get(*k)) {
+            println!("DOCKVIS hull {k:?} vis {hv:?} inh {} view {} dist {:.0}", hiv.get(), hvv.get(), hgt.translation().distance(c));
+        }
+    }
+    println!("DOCKVIS ship vis {v:?} inherited {:?} dist {:.0} children {} hull parts {hulls} in view {hull_vis} stowed {st}", iv.map(|x| x.get()), gt.translation().distance(c), kids.len());
 }

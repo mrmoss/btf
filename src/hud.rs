@@ -270,7 +270,7 @@ fn update_hud(
     (body_type, look): (Res<crate::player::BodyType>, Option<Res<crate::player::PlayerLook>>),
     dock: Res<DockInfo>,
     flash: Res<JumpFlash>,
-    diagnostics: Res<DiagnosticsStore>,
+    diagnostics: (Res<DiagnosticsStore>, Option<Res<crate::pace::Pace>>),
     player: Single<(&Player, &ChildOf)>,
     names: Query<&Name>,
     is_ship: Query<(), With<Ship>>,
@@ -295,7 +295,10 @@ fn update_hud(
     let (player, parent) = *player;
     let piloting = player.mode == Mode::Piloting;
     let here = vessel_of(parent.parent(), &is_ship, &parents).and_then(|v| vessels.get(v).ok());
+    let (diagnostics, pace) = diagnostics;
     let fps = diagnostics.get(&FrameTimeDiagnosticsPlugin::FPS).and_then(|d| d.smoothed()).unwrap_or(0.0);
+    // Held to an even 30 (see pace.rs): say so.
+    let paced = if pace.is_some_and(|p| p.capped && !p.off) { "  (PACED, F10)" } else { "" };
     let crew = if piloting { "AT HELM" } else { "ON FOOT" };
 
     texts.p0().0 = match here {
@@ -319,7 +322,7 @@ fn update_hud(
                  VERT     {:+7.1}\n\
                  DAMPERS  {}\n\
                  THRUST   M{} R{} L{} V{}  m/s/s\n\
-                 FPS      {fps:5.0}",
+                 FPS      {fps:5.0}{paced}",
                 vessel.name,
                 ship.vel.length(),
                 -local_v.z,
@@ -334,7 +337,7 @@ fn update_hud(
         }
         None => {
             let name = names.get(parent.parent()).map(|n| n.as_str().to_uppercase()).unwrap_or_default();
-            format!("BTF // {name}\n----------------------------\nCREW     {crew}\nNO LIFE SUPPORT DETECTED\nFPS      {fps:5.0}")
+            format!("BTF // {name}\n----------------------------\nCREW     {crew}\nNO LIFE SUPPORT DETECTED\nFPS      {fps:5.0}{paced}")
         }
     };
 

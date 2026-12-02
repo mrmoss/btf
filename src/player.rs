@@ -566,7 +566,9 @@ fn walk(
         }
         let to_other = other_gt.affine().inverse();
         let q = to_other.transform_point3(deck_gt.transform_point(Vec3::new(pos.x, deck.ground_y(pos), pos.y)));
-        if (q.y - other.ground_y(q.xz())).abs() > 1.5 {
+        // (Up to 3 m from open ground: a landed ship's door is a step up.)
+        let reach = if deck.ground.is_some() || other.ground.is_some() { 3.0 } else { 1.5 };
+        if (q.y - other.ground_y(q.xz())).abs() > reach {
             continue;
         }
         let q2 = resolve_collisions(q.xz(), other, feet);
@@ -595,7 +597,9 @@ fn walk(
     order.sort_by_key(|(e, ..)| Some(*e) != aboard);
     for (other_e, other, other_gt) in order {
         let local = other_gt.affine().inverse().transform_point3(world);
-        if (local.y - other.ground_y(local.xz())).abs() < 1.0 && other.on_floor(local.xz()) {
+        // (Down onto open ground from a landed ship's door: up to 3 m.)
+        let reach = if other.ground.is_some() || deck.ground.is_some() { 3.0 } else { 1.0 };
+        if (local.y - other.ground_y(local.xz())).abs() < reach && other.on_floor(local.xz()) {
             // Keep facing the same way in the world.
             let rel = other_gt.rotation().inverse() * deck_gt.rotation();
             let f = rel * Vec3::NEG_Z;
@@ -633,7 +637,7 @@ fn support(p: Vec2, deck: &Deck, feet: f32) -> f32 {
 
 /// Pushes a circle of radius [`RADIUS`] out of every collider that's taller
 /// than where your feet are (low things you're above, you walk over).
-fn resolve_collisions(mut p: Vec2, deck: &Deck, feet: f32) -> Vec2 {
+pub(crate) fn resolve_collisions(mut p: Vec2, deck: &Deck, feet: f32) -> Vec2 {
     let closed: Vec<Rect> = deck.airlocks.iter().filter(|a| !a.open).map(|a| a.rect).collect();
     let tops: Vec<f32> = deck.tops.iter().copied().chain(closed.iter().map(|_| f32::MAX)).collect();
     for _ in 0..4 {
@@ -747,6 +751,7 @@ fn camera_rig(
     mut cam: Single<&mut Transform, With<PlayerCamera>>,
     status: Res<crate::moon::MoonStatus>,
     sliced: Query<(), With<crate::universe::Sliced>>,
+    (time, mut eased): (Res<Time>, Local<Option<(f32, f32)>>),
 ) {
     let (player, ptf, parent) = *player;
     let deck_e = parent.parent();
@@ -809,16 +814,35 @@ fn camera_rig(
             let len = want.length();
             let dir = want / len;
             let mut reach = len;
+            // On open ground the terrain doesn't pull the camera in: it rises
+            // over the slope instead (walls and ceilings still pull it in).
+            let mut lift = 0.0f32;
             let steps = 28;
             for i in 1..=steps {
                 let d = len * i as f32 / steps as f32;
                 let in_deck = ptf.translation + ptf.rotation * (pivot + dir * d);
-                if !camera_clear(deck, in_deck) {
+                if deck.ground.is_some() && deck.on_floor(in_deck.xz()) {
+                    let need = deck.ground_y(in_deck.xz()) + 0.6 - (in_deck.y + lift);
+                    if need > 0.0 {
+                        lift += need;
+                    }
+                    if camera_clear(deck, in_deck + Vec3::Y * lift) {
+                        continue;
+                    }
+                }
+                if !camera_clear(deck, in_deck + Vec3::Y * lift) {
                     reach = (d - 0.25).max(0.2);
                     break;
                 }
             }
-            tf.translation = pivot + dir * reach;
+            // Eased, so it never jumps: it moves in at once only when a wall
+            // is closing on it, otherwise glides.
+            let k = (time.delta_secs() * 6.0).min(1.0);
+            let (r0, l0) = eased.unwrap_or((reach, lift));
+            let r = if reach < r0 - 0.5 { reach } else { r0 + (reach - r0) * k };
+            let l = l0 + (lift - l0) * k;
+            *eased = Some((r, l));
+            tf.translation = pivot + dir * r + Vec3::Y * l;
             tf.rotation = if front { Transform::from_translation(tf.translation).looking_at(pivot - Vec3::Y * 0.4, Vec3::Y).rotation } else { rot };
         }
         (Mode::Piloting, false) => {
@@ -830,7 +854,9 @@ fn camera_rig(
             let chase = vessel
                 .and_then(|v| vessels.get(v).ok())
                 .map(|v| v.chase)
-                .unwrap_or(Vec3::new(0.0, 7.5, 36.0));
+                .unwrap_or(Vec3::new(0.0, 7.5, 36.0))
+                // (Debug: BTF_CHASE=<scale> pulls the chase camera in or out.)
+                * std::env::var("BTF_CHASE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
             // Look at the vessel's origin, expressed relative to the seat.
             let origin_in_deck = if deck_is_vessel { Vec3::ZERO } else { -deck_tf.translation };
             let target = origin_in_deck - ptf.translation + Vec3::Y * chase.y * 0.3;

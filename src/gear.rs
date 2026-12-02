@@ -152,13 +152,13 @@ fn build_item(commands: &mut Commands, meshes: &mut Assets<Mesh>, ga: &GearAsset
     match item {
         Item::Pistol => {
             // Imported sidearm model, laid over where the grip sits.
-            model = Some((ga.pistol.clone(), crate::guns::PISTOL.model_transform()));
-            barrel_end = crate::guns::PISTOL.muzzle_item();
+            model = Some((ga.pistol.clone(), crate::guns::ES_PISTOL.model_transform()));
+            barrel_end = crate::guns::ES_PISTOL.muzzle_item();
         }
         Item::Carbine => {
             // Imported PBR rifle.
-            model = Some((ga.carbine.clone(), crate::guns::CARBINE.model_transform()));
-            barrel_end = crate::guns::CARBINE.muzzle_item();
+            model = Some((ga.carbine.clone(), crate::guns::ES_RIFLE.model_transform()));
+            barrel_end = crate::guns::ES_RIFLE.muzzle_item();
         }
         Item::Relic => {
             // Organic, ribbed, a glowing core near the business end.
@@ -268,7 +268,7 @@ pub fn grip_point(item: Item) -> Vec3 {
 /// Where the supporting left hand goes on two-handed weapons: the foregrip.
 pub fn fore_point(item: Item) -> Option<Vec3> {
     match item {
-        Item::Carbine => crate::guns::CARBINE.fore_item(),
+        Item::Carbine => crate::guns::ES_RIFLE.fore_item(),
         Item::Relic => Some(Vec3::new(0.0, -0.03, -0.17)),
         _ => None,
     }
@@ -277,7 +277,7 @@ pub fn fore_point(item: Item) -> Option<Vec3> {
 /// Where a long gun's stock sits against the shoulder (item space).
 pub fn butt_point(item: Item) -> Option<Vec3> {
     match item {
-        Item::Carbine => crate::guns::CARBINE.butt_item(),
+        Item::Carbine => crate::guns::ES_RIFLE.butt_item(),
         Item::Relic => Some(Vec3::new(0.0, 0.03, 0.12)),
         _ => None,
     }
@@ -295,8 +295,8 @@ pub fn spawn_gear(
     let relic_bone = materials.add(StandardMaterial { base_color: Color::srgb(0.6, 0.58, 0.5), perceptual_roughness: 0.3, ..default() });
     let relic_core = materials.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::rgb(0.3, 2.5, 2.0), ..default() });
     let screen = materials.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::rgb(0.15, 0.9, 0.35), ..default() });
-    let pistol = assets.load(GltfAssetLabel::Scene(0).from_asset("models/weapons/pistol.glb"));
-    let carbine = assets.load(GltfAssetLabel::Scene(0).from_asset("models/weapons/carbine.glb"));
+    let pistol = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::guns::ES_PISTOL.path));
+    let carbine = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::guns::ES_RIFLE.path));
     let ga = GearAssets { dark, grey, relic_bone, relic_core, screen, pistol, carbine };
     let unlit = |materials: &mut Assets<StandardMaterial>, c: LinearRgba| {
         materials.add(StandardMaterial { base_color: Color::from(c), unlit: true, alpha_mode: AlphaMode::Add, ..default() })

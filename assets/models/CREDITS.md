@@ -17,3 +17,17 @@ People: `../quaternius/` (Universal Base Characters, Quaternius, CC0).
 
 GPL and CC BY-SA assets carry obligations if the game is ever distributed:
 keep these credits and the license terms with it.
+
+## Added (Dec 2026)
+
+| Folder | Pack | Author | Licence |
+|---|---|---|---|
+| `corridor/` | SciFi Corridor PRO LITE v1.0.0 | hopefulsham | Use in games OK; **do not redistribute the files** (see `corridor/LICENSE.txt`) |
+| `creatures/` | Sci-Fi Essentials Kit (Enemy_*) | Quaternius | CC0 |
+| `props/chair/` | Sci-Fi Essentials Kit (Prop_Chair) | Quaternius | CC0 |
+| `../quaternius/races/` | Characters - Fantasy Races Kit (Elf, Orc) | Quaternius | CC0 |
+| `aliens/` | Modular SciFi MegaKit (Alien_*) | Quaternius | CC0 |
+| `props/essentials/` | Sci-Fi Essentials Kit (props) | Quaternius | CC0 |
+| `weapons/essentials/` | Sci-Fi Essentials Kit (guns) | Quaternius | CC0 |
+| `../quaternius/races/Imp.glb`, `Puglin.glb` | Bestiary - Dungeon Monsters Kit | Quaternius | CC0 |
+| `../quaternius/fantasy/` | Modular Character Outfits - Fantasy | Quaternius | CC0 |

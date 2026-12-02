@@ -23,7 +23,7 @@ pub struct WorldsPlugin;
 
 impl Plugin for WorldsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (dress_patches, debug_land, debug_cave));
+        app.add_systems(Update, (dress_patches, debug_land, debug_cave, debug_hover));
     }
 }
 
@@ -31,7 +31,7 @@ impl Plugin for WorldsPlugin {
 pub const DEPTH: f32 = 60.0;
 
 /// Base radius per world id (matches `universe::spawn_worlds`).
-fn base(world: u8) -> f32 {
+pub fn base(world: u8) -> f32 {
     match world {
         1 => 7_000.0,
         2 => 4_800.0,
@@ -41,27 +41,35 @@ fn base(world: u8) -> f32 {
 
 /// Terrain height above base radius, in direction `n` (world-local).
 pub fn height(world: u8, n: Vec3) -> f32 {
+    // Everything here is walkable: long, smooth slopes (well under 20
+    // degrees), no cliffs, no short sharp bumps. Shapes come from broad
+    // noise eased with smoothstep, never clamped.
     let n = n.normalize_or(Vec3::Y);
+    let ease = |x: f32, a: f32, b: f32| {
+        let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
     match world {
         1 => {
-            // Ice: broad sheets, sharp pressure ridges.
-            let sheet = (fbm3(n * 6.0, 4, 101) - 0.5) * 50.0;
-            let ridge = (1.0 - (fbm3(n * 22.0, 3, 103) * 2.0 - 1.0).abs()).powi(6) * 35.0;
+            // Ice: broad sheets, low rounded pressure ridges.
+            let sheet = (fbm3(n * 4.0, 3, 101) - 0.5) * 45.0;
+            let ridge = ease(1.0 - (fbm3(n * 9.0, 2, 103) * 2.0 - 1.0).abs(), 0.75, 1.0) * 10.0;
             sheet + ridge
         }
         2 => {
-            // Volcanic: rolling basalt, scattered cinder cones with craters.
-            let roll = (fbm3(n * 9.0, 4, 201) - 0.5) * 40.0;
-            let cell = fbm3(n * 30.0, 2, 203);
-            let cone = ((cell - 0.62) * 6.0).clamp(0.0, 1.0);
-            let crater = ((cell - 0.72) * 10.0).clamp(0.0, 1.0);
-            roll + cone * 45.0 - crater * 25.0
+            // Volcanic: rolling basalt, a few wide cinder cones with shallow
+            // craters.
+            let roll = (fbm3(n * 5.0, 3, 201) - 0.5) * 35.0;
+            let cell = fbm3(n * 10.0, 2, 203);
+            let cone = ease(cell, 0.6, 0.78) * 28.0;
+            let crater = ease(cell, 0.74, 0.8) * 10.0;
+            roll + cone - crater
         }
         _ => {
-            // Desert: dune ripples, flat-topped mesas.
-            let dunes = ((n.x * 900.0 + fbm3(n * 20.0, 3, 301) * 60.0).sin() * 0.5 + 0.5) * 8.0;
-            let lump = (fbm3(n * 5.0, 4, 303) - 0.5) * 30.0;
-            let mesa = ((fbm3(n * 16.0, 3, 305) - 0.6) * 12.0).clamp(0.0, 1.0) * 40.0;
+            // Desert: long low dunes, broad swells, gentle rounded mesas.
+            let dunes = ((n.x * 260.0 + fbm3(n * 6.0, 2, 301) * 18.0).sin() * 0.5 + 0.5) * 4.0;
+            let lump = (fbm3(n * 4.0, 3, 303) - 0.5) * 28.0;
+            let mesa = ease(fbm3(n * 9.0, 2, 305), 0.6, 0.74) * 18.0;
             dunes + lump + mesa
         }
     }
@@ -93,50 +101,94 @@ fn dress_patches(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut mats: Local<Option<WorldMats>>,
     ship_mats: Res<crate::ship::Mats>,
-    mut patches: Query<(Entity, &Undressed, &mut Deck)>,
+    mut patches: Query<(Entity, &Undressed, &mut Deck, Option<&crate::moon::PatchCell>, Has<crate::sites::SiteCell>)>,
+    globe: Option<Res<crate::planet::GlobeAssets>>,
+    flora: Option<Res<crate::jungle::FloraAssets>>,
+    sites: Res<crate::sites::SiteObstacles>,
 ) {
-    for (e, w, mut deck) in &mut patches {
+    for (e, w, mut deck, cell, site) in &mut patches {
         commands.entity(e).remove::<Undressed>();
         let wm = mats.get_or_insert_with(|| WorldMats::new(&mut materials, &mut meshes));
         let Some(ground) = deck.ground.clone() else { continue };
         let world = w.0;
-        // Ground mesh: a grid over the patch, following the terrain (the
-        // jungle moon has its own detailed ground already).
-        if world != 0 {
-        const N: usize = 60;
-        const HALF: f32 = 96.0;
-        let mut pos = Vec::new();
-        let mut col = Vec::new();
-        let mut uv = Vec::new();
-        for j in 0..=N {
-            for i in 0..=N {
-                let x = -HALF + i as f32 / N as f32 * HALF * 2.0;
-                let z = -HALF + j as f32 / N as f32 * HALF * 2.0;
-                let y = ground.height(Vec2::new(x, z));
-                let n = ground.to_planet.transform_point3(Vec3::new(x, 0.0, z)).normalize();
-                let c = ground_color(world, n, height(world, n));
-                pos.push([x, y, z]);
-                col.push([c.x, c.y, c.z, 1.0]);
-                uv.push([x / 8.0, z / 8.0]);
+        // Ground: a grid over exactly this patch's cell, on the cell's own
+        // (u, v) grid, so neighbouring cells share their edge vertices and
+        // never overlap. Each point sits on the true terrain.
+        if let Some(cell) = cell {
+            const N: usize = 48;
+            let (lo, hi) = cell.uv;
+            let mut pos = Vec::new();
+            let mut col = Vec::new();
+            let mut uv = Vec::new();
+            for j in 0..=N {
+                for i in 0..=N {
+                    let f = Vec2::new(i as f32, j as f32) / N as f32;
+                    let d = crate::moon::face_dir(cell.face, lo + (hi - lo) * f);
+                    let q = ground.from_planet.transform_point3(d * crate::planet::surface_radius_on(world, d));
+                    let c = if world == 0 { (crate::planet::biome_color(d, crate::planet::height(d)) * 1.6).min(Vec3::ONE) } else { ground_color(world, d, height(world, d)) };
+                    pos.push(q.to_array());
+                    col.push([c.x, c.y, c.z, 1.0]);
+                    // Texture coordinates from the planet position (seamless).
+                    let p = d * crate::planet::surface_radius_on(world, d);
+                    uv.push([(p.x + p.z * 0.7) / 8.0, (p.y + p.z * 0.3) / 8.0]);
+                }
+            }
+            let mut idx = Vec::new();
+            let w1 = N as u32 + 1;
+            for j in 0..N as u32 {
+                for i in 0..N as u32 {
+                    let a = j * w1 + i;
+                    let (b, c, d) = (a + 1, a + w1, a + w1 + 1);
+                    // Wind upward (patch-local +y).
+                    let pa = Vec3::from(pos[a as usize]);
+                    let nrm = (Vec3::from(pos[b as usize]) - pa).cross(Vec3::from(pos[c as usize]) - pa);
+                    if nrm.y > 0.0 {
+                        idx.extend([a, b, c, b, d, c]);
+                    } else {
+                        idx.extend([a, c, b, b, c, d]);
+                    }
+                }
+            }
+            let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+            m.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+            m.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+            m.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
+            m.insert_indices(Indices::U32(idx));
+            m.compute_smooth_normals();
+            let mat = if world == 0 { globe.as_ref().map(|g| g.ground.clone()).unwrap_or(wm.ground.clone()) } else { wm.ground.clone() };
+            commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(mat), Transform::default(), ChildOf(e)));
+        }
+        // The worlds' set pieces are solid where they stand.
+        if let Some(rect) = deck.floors.first().copied() {
+            for &(sw, at, r) in &sites.0 {
+                if sw != world {
+                    continue;
+                }
+                let q = ground.from_planet.transform_point3(at);
+                if q.y.abs() < 200.0 && q.x > rect.min.x - r && q.x < rect.max.x + r && q.z > rect.min.y - r && q.z < rect.max.y + r {
+                    deck.circles.push((q.xz(), r));
+                }
             }
         }
-        let mut idx = Vec::new();
-        for j in 0..N as u32 {
-            for i in 0..N as u32 {
-                let a = j * (N as u32 + 1) + i;
-                let b = a + 1;
-                let c = a + N as u32 + 1;
-                let d = c + 1;
-                idx.extend([a, c, b, b, c, d]);
-            }
+        // Under a set piece: no random scenery (the site is the scenery).
+        if site {
+            continue;
         }
-        let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
-        m.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
-        m.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
-        m.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
-        m.insert_indices(Indices::U32(idx));
-        m.compute_smooth_normals();
-        commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(wm.ground.clone()), Transform::default(), ChildOf(e)));
+        // The jungle moon: its own plants and rocks (the colony site, its
+        // creatures and the rest come from moon.rs).
+        if world == 0 {
+            // The jungle (outside the landing zone, which plants its own),
+            // each cell planting only its own ground.
+            if let (Some(fa), Some(cell), Some(rect)) = (flora.as_ref(), cell, deck.floors.first().copied()) {
+                let key = cell.key;
+                let keep = |_: Vec2, n: Vec3| {
+                    let s = crate::moon::site_local(n);
+                    (s.x.abs() > 195.0 || s.y.abs() > 195.0 || n.y < 0.0) && crate::moon::cell_of(0, n).key == key
+                };
+                crate::jungle::plant(&mut commands, fa, e, &ground, &mut deck, rect, &keep, (key % 1_000_003) as i32);
+            }
+            let _ = &globe;
+            continue;
         }
 
         // Scenery, seeded by where the patch is; the biome comes from broad
@@ -467,6 +519,8 @@ fn debug_land(
     mut done: Local<u32>,
     surfaces: Query<(Entity, &crate::moon::Surface)>,
     mut player: Single<(Entity, &mut Transform, &mut crate::player::Player), Without<crate::moon::Surface>>,
+    mut index: ResMut<crate::moon::PatchIndex>,
+    sites: Res<crate::sites::SitePlaces>,
 ) {
     let Some(w) = std::env::var("BTF_LAND").ok().and_then(|v| v.parse::<u8>().ok()) else { return };
     *done += 1;
@@ -474,11 +528,19 @@ fn debug_land(
         return;
     }
     let Some((e, _)) = surfaces.iter().find(|(_, s)| s.world == w) else { return };
-    let n = Vec3::new(0.3, 1.0, 0.2).normalize();
-    let (patch, _) = crate::moon::spawn_patch(&mut commands, e, w, n * base(w), 0.0);
+    let n = near_site(&sites, w).unwrap_or_else(|| std::env::var("BTF_HOVER_DIR").ok().map(|v| v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|n| n.len() == 3).map(|n| Vec3::new(n[0], n[1], n[2])).unwrap_or(Vec3::new(0.3, 1.0, 0.2)).normalize());
+    let (patch, ptf, _) = crate::moon::patch_at(&mut commands, &mut index, e, w, n * base(w));
     let (pe, ref mut tf, ref mut p) = *player;
     p.mode = crate::player::Mode::Walking;
-    tf.translation = Vec3::ZERO;
+    // Where n meets the ground, in the patch.
+    let at = ptf.compute_affine().inverse().transform_point3(n * crate::planet::surface_radius_on(w, n));
+    tf.translation = Vec3::new(at.x, 0.0, at.z);
+    // Next to a site: face it.
+    if let (Some(_), Some((_, st))) = (near_site(&sites, w), sites.0.iter().find(|(sw, _)| *sw == w)) {
+        let to = ptf.compute_affine().inverse().transform_point3(st.translation) - tf.translation;
+        p.yaw = (-to.x).atan2(-to.z);
+        p.body_yaw = p.yaw;
+    }
     commands.entity(pe).insert(ChildOf(patch));
 }
 
@@ -595,4 +657,86 @@ fn debug_cave(mut commands: Commands, mut done: Local<bool>, caverns: Query<(Ent
     p.yaw = -1.2;
     tf.translation = Vec3::new(2.0, 0.0, -6.0);
     commands.entity(pe).insert(ChildOf(e));
+}
+
+/// Debug: BTF_HOVER=<world> parks your freighter 600 m above that world, at
+/// the helm with the chase camera (to watch the ground appear on approach).
+fn debug_hover(
+    mut done: Local<u32>,
+    surfaces: Query<(&GlobalTransform, &crate::moon::Surface)>,
+    mut ship: Query<(&mut crate::ship::Ship, &mut Transform), With<crate::ship::PlayerShip>>,
+    mut player: Single<(&mut crate::player::Player, &mut Transform), Without<crate::ship::PlayerShip>>,
+    mut controls: ResMut<crate::player::Controls>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    sites: Res<crate::sites::SitePlaces>,
+) {
+    let Some(w) = std::env::var("BTF_HOVER").ok().and_then(|v| v.parse::<u8>().ok()) else { return };
+    *done += 1;
+    if *done < 5 {
+        return;
+    }
+    let Some((gt, s)) = surfaces.iter().find(|(_, s)| s.world == w) else { return };
+    let Ok((mut sh, mut tf)) = ship.single_mut() else { return };
+    // (BTF_HOVER_DIR=x,y,z: over that point of the world instead.)
+    let n = near_site(&sites, w).unwrap_or_else(|| std::env::var("BTF_HOVER_DIR").ok().map(|v| v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|n| n.len() == 3).map(|n| Vec3::new(n[0], n[1], n[2])).unwrap_or(Vec3::new(0.3, 1.0, 0.2)).normalize());
+    let ground = crate::planet::surface_radius_on(w, n).max(s.radius);
+    let world_n = gt.rotation() * n;
+    // BTF_HOVER_ALT: hover height (default 600 m). BTF_HOVER_LAND: press G
+    // (land) after a few seconds there.
+    let alt = std::env::var("BTF_HOVER_ALT").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(600.0);
+    let at = gt.transform_point(n * (ground + alt));
+    if std::env::var_os("BTF_HOVER_LAND").is_some() && *done >= 200 {
+        if *done == 200 {
+            keys.press(KeyCode::KeyG);
+        }
+        return;
+    }
+    if *done == 5 {
+        let (ref mut p, ref mut ptf) = *player;
+        p.mode = crate::player::Mode::Piloting;
+        ptf.translation = p.seat;
+        controls.external = true;
+        // (BTF_ORBIT=yaw,pitch: where the chase camera looks from.)
+        controls.orbit = std::env::var("BTF_ORBIT").ok().map(|v| v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|n| n.len() == 2).map(|n| Vec2::new(n[0], n[1])).unwrap_or(Vec2::new(0.4, -0.5));
+    }
+    // BTF_HOVER_DROP: after a moment, let go and fall at the ground (tests
+    // terrain collision).
+    if std::env::var_os("BTF_HOVER_DROP").is_some() && *done > 60 {
+        if *done == 61 {
+            sh.vel = -world_n * 40.0;
+        }
+        return;
+    }
+    // Hold station there, nose level with the horizon, looking down a little.
+    tf.translation = at;
+    tf.rotation = Quat::from_rotation_arc(Vec3::Y, world_n) * Quat::from_rotation_x(-0.25);
+    sh.vel = Vec3::ZERO;
+}
+
+/// BTF_AT_SITE=<metres>: put the hover/land tests that far out from the
+/// world's set piece (on its +z side, facing it).
+fn near_site(sites: &crate::sites::SitePlaces, w: u8) -> Option<Vec3> {
+    let d = std::env::var("BTF_AT_SITE").ok()?.parse::<f32>().ok()?;
+    let (_, tf) = sites.0.iter().find(|(sw, _)| *sw == w)?;
+    Some(tf.transform_point(Vec3::new(0.0, 0.0, d)).normalize())
+}
+
+/// A world's terrain as one coarse mesh (for seeing it from orbit and past
+/// the cells laid near you): a UV sphere (texture coordinates kept for the
+/// world's map) pushed out to the terrain, 6 m under the true ground.
+pub fn globe(world: u8, radius: f32) -> Mesh {
+    let _ = radius;
+    let mut m = Sphere::new(1.0).mesh().uv(256, 128);
+    let mut col = Vec::new();
+    if let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) = m.attribute_mut(Mesh::ATTRIBUTE_POSITION) {
+        for p in pos.iter_mut() {
+            let n = Vec3::from(*p).normalize_or(Vec3::Y);
+            *p = (n * (surface_radius(world, n) - 6.0)).to_array();
+            let c = ground_color(world, n, height(world, n));
+            col.push([c.x, c.y, c.z, 1.0]);
+        }
+    }
+    m.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
+    m.compute_smooth_normals();
+    m
 }

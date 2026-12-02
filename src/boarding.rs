@@ -77,10 +77,15 @@ impl Role {
             Role::Engineer => ["Fixing_Kneeling", "Interact"][seed as usize % 2],
             Role::Security => "Pistol_Idle_Loop",
             Role::Cook => "Interact",
-            Role::Passenger => ["Sitting_Idle_Loop", "Idle_FoldArms_Loop", "Idle_Talking_Loop", "Consume", "Idle_Rail_Loop"][seed as usize % 5],
+            Role::Passenger => "Sitting_Idle_Loop",
         }
     }
 }
+
+/// The chair model (Quaternius sci-fi chair): which way it faces, and how
+/// big it's drawn (its seat should meet a seated person).
+pub(crate) const CHAIR_FACING: f32 = 0.0;
+pub(crate) const CHAIR_SCALE: f32 = 0.85;
 
 /// Where a boarded ship's gangway meets its hull, and its captain's chair.
 #[derive(Component)]
@@ -97,8 +102,42 @@ fn fit_out(
     mats: Res<Mats>,
     seed: Res<crate::alien::UniverseSeed>,
     traffic: Query<(Entity, &Traffic, &crate::gear::Scannable)>,
+    assets: Res<AssetServer>,
 ) {
     let m = mats.clone();
+    // Panel materials from the SciFi Corridor kit (textures under
+    // assets/models/corridor): base colour, normal, and an ORM map.
+    let mut panel = |name: &str, tint: Color| {
+        let dir = "models/corridor/textures";
+        let lin = |s: &mut bevy::image::ImageLoaderSettings| {
+            s.is_srgb = false;
+            s.sampler = bevy::image::ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor { address_mode_u: bevy::image::ImageAddressMode::Repeat, address_mode_v: bevy::image::ImageAddressMode::Repeat, ..bevy::image::ImageSamplerDescriptor::linear() });
+        };
+        let rep = |s: &mut bevy::image::ImageLoaderSettings| {
+            s.sampler = bevy::image::ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor { address_mode_u: bevy::image::ImageAddressMode::Repeat, address_mode_v: bevy::image::ImageAddressMode::Repeat, ..bevy::image::ImageSamplerDescriptor::linear() });
+        };
+        // Not every set has an ORM map (the white panels don't).
+        let has_orm = crate::assets_dir().join(format!("{dir}/{name}_ORM.jpg")).exists();
+        let orm = has_orm.then(|| assets.load_with_settings(format!("{dir}/{name}_ORM.jpg"), lin));
+        materials.add(StandardMaterial {
+            base_color: tint,
+            base_color_texture: Some(assets.load_with_settings(format!("{dir}/{name}_BaseColor.jpg"), rep)),
+            normal_map_texture: Some(assets.load_with_settings(format!("{dir}/{name}_Normal.jpg"), lin)),
+            metallic_roughness_texture: orm.clone(),
+            occlusion_texture: orm,
+            metallic: if has_orm { 1.0 } else { 0.1 },
+            perceptual_roughness: if has_orm { 1.0 } else { 0.55 },
+            ..default()
+        })
+    };
+    let walls = [panel("tile_panel_white", Color::WHITE), panel("tile_panel_grey", Color::WHITE), panel("tile_panel_blue", Color::WHITE), panel("tile_panel_orange", Color::WHITE)];
+    let steel = panel("tile_steel", Color::WHITE);
+    let ceiling = panel("tile_panel_grey", Color::srgb(0.8, 0.8, 0.82));
+    let kit = |n: &str| assets.load::<Scene>(GltfAssetLabel::Scene(0).from_asset(format!("models/corridor/models/{n}.glb")));
+    let (desk, locker, crate_small) = (kit("Console_Desk"), kit("Locker_Single"), kit("Crate_Small"));
+    let chair: Handle<Scene> = assets.load(GltfAssetLabel::Scene(0).from_asset("models/props/chair/Prop_Chair.gltf"));
+    let prop = |n: &str| assets.load::<Scene>(GltfAssetLabel::Scene(0).from_asset(format!("models/props/essentials/{n}.gltf")));
+    let (shelves, barrel, medkit, ammo) = (prop("Prop_Shelves_WideTall"), prop("Prop_Barrel1"), prop("Prop_HealthPack"), prop("Prop_Ammo_Closed"));
     let reactor = materials.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::rgb(1.5, 4.0, 9.0), ..default() });
     for (k, (ship, t, scan)) in traffic.iter().enumerate() {
         let len = scan.radius * 2.0;
@@ -107,17 +146,21 @@ fn fit_out(
         let hl = (len * 0.2).clamp(6.0, 22.0);
         // The hull: built from parts around the rooms, in a style that suits the ship.
         let ship_seed = seed.0.wrapping_add(k as u32 * 7919);
-        let hull_style = match scan.title.as_str() {
-            "BULK HAULER" => crate::shipgen::HullStyle::Hauler,
-            "PATROL CUTTER" | "PASSENGER LINER" => crate::shipgen::HullStyle::Racer,
-            "PATROL FRIGATE" => if ship_seed % 2 == 0 { crate::shipgen::HullStyle::Brick } else { crate::shipgen::HullStyle::Spire },
-            "GATE DESTROYER" => crate::shipgen::HullStyle::Wedge,
-            "FLEET CARRIER" => crate::shipgen::HullStyle::Hammerhead,
-            _ => crate::shipgen::HullStyle::from_seed(ship_seed),
+        // Whose ship it is: their own design line, mostly their own crew.
+        let owner = match (hash3(ship_seed as i32, 2, 2, 5) * 4.0) as i32 {
+            0 => Species::Tessari,
+            1 => Species::Vorr,
+            _ => Species::Human,
+        };
+        let hull_style = match owner {
+            Species::Tessari => crate::shipgen::HullStyle::Blade,
+            Species::Vorr => crate::shipgen::HullStyle::Bastion,
+            _ => crate::shipgen::HullStyle::Spine,
         };
         let paint = crate::shipgen::Paint::new(&mut materials, &m, ship_seed);
         let _ = t.width;
-        let style = Style::from(&m);
+        // Inside: clean modular panelling, each ship its own scheme.
+        let style = Style { wall: walls[(ship_seed % 4) as usize].clone(), floor: steel.clone(), ceiling: ceiling.clone(), trim: m.trim.clone(), tile: 2.0 };
         let mut b = Builder { c: &mut commands, meshes: &mut meshes, parent: ship, deck: Default::default(), height: 2.7, style };
         // Where the gangway ends: the hull's skin amidships.
         let skin = crate::shipgen::traffic_hull(&mut b, &paint, ship_seed, hull_style, hw, hl, len);
@@ -134,9 +177,12 @@ fn fit_out(
         b.wall_x(hold, -hw, hw, &[door(-0.6, 0.6)], &m);
         b.wall_x(eng, -hw, hw, &[door(-0.6, 0.6)], &m);
         // Consoles under the windows, screens, the captain's chair you can fly from.
-        b.solid(Vec3::new(-hw + 0.3, 0.0, -hl + 0.15), Vec3::new(hw - 0.3, 0.85, -hl + 0.8), &m.hull_dark, 1.0);
-        for (x, sm) in [(-hw * 0.55, &m.green_screen), (hw * 0.55, &m.amber_screen)] {
-            b.screen(Vec3::new(x, 0.95, -hl + 0.55), Vec2::new(0.6, 0.35), sm, Quat::from_rotation_x(-0.6));
+        // A row of console desks under the forward window.
+        b.collide(Vec3::new(-hw + 0.3, 0.0, -hl + 0.15), Vec3::new(hw - 0.3, 0.85, -hl + 0.95));
+        let n = (((2.0 * hw - 0.6) / 1.7).floor() as i32).max(1);
+        for i in 0..n {
+            let x = -(n - 1) as f32 * 0.85 + i as f32 * 1.7;
+            b.spawn((SceneRoot(desk.clone()), Transform::from_xyz(x, 0.0, -hl + 0.55)));
         }
         for sx in [-1.0f32, 1.0] {
             b.solid(Vec3::new(sx * hw - 0.5 * sx.max(0.0) - 0.0, 0.0, -hl + 1.6).min(Vec3::new(sx * (hw - 0.6), 0.0, -hl + 1.6)), Vec3::new(sx * hw, 0.95, bridge - 1.2).max(Vec3::new(sx * (hw - 0.6), 0.95, bridge - 1.2)), &m.hull_dark, 1.0);
@@ -144,9 +190,7 @@ fn fit_out(
         let helm = Vec3::new(0.0, 0.0, -hl + 2.0);
         b.deck.chairs.push(helm);
         b.deck.circles.push((helm.xz(), 0.45));
-        b.mesh(Cylinder::new(0.12, 0.45), &m.trim, Transform::from_translation(helm + Vec3::Y * 0.225));
-        b.mesh(Cuboid::new(0.6, 0.12, 0.6), &m.fabric, Transform::from_translation(helm + Vec3::Y * 0.5));
-        b.mesh(Cuboid::new(0.6, 0.8, 0.1), &m.fabric, Transform::from_translation(helm + Vec3::new(0.0, 0.95, 0.3)));
+        b.spawn((SceneRoot(chair.clone()), Transform::from_translation(helm).with_rotation(Quat::from_rotation_y(CHAIR_FACING)).with_scale(Vec3::splat(CHAIR_SCALE))));
         b.light_strip(0.0, -hl + 0.5, bridge - 0.5, &m);
         // Corridor and quarters: bunks, a galley table.
         b.light_strip(0.0, bridge + 0.5, hold - 0.5, &m);
@@ -156,11 +200,43 @@ fn fit_out(
             z += 2.6;
         }
         b.solid(Vec3::new(hw - 1.6, 0.0, hold - 2.6), Vec3::new(hw - 0.4, 0.8, hold - 1.2), &m.hull_dark, 1.0);
+        // Crew lockers down the starboard side of the corridor.
+        let mut z = bridge + 3.0;
+        while z < hold - 3.2 {
+            if (z.abs() > 1.6) && !(z > hold - 2.9 && z < hold - 0.9) {
+                b.spawn((SceneRoot(locker.clone()), Transform::from_xyz(hw - 0.32, 0.0, z).with_rotation(Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2))));
+                b.collide(Vec3::new(hw - 0.62, 0.0, z - 0.3), Vec3::new(hw, 2.0, z + 0.3));
+            }
+            z += 0.62;
+        }
         // Medbay: a treatment bed and a vitals screen, starboard behind the bridge.
         b.solid(Vec3::new(hw - 0.95, 0.0, bridge + 0.4), Vec3::new(hw - 0.1, 0.7, bridge + 2.4), &m.fabric, 1.0);
         b.screen(Vec3::new(hw - 0.05, 1.6, bridge + 1.4), Vec2::new(0.9, 0.5), &m.green_screen, Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2));
         // Hold and engineering: crates, and a reactor column.
         b.crates(Vec3::new(-hw + 0.2, 0.0, hold + 0.6), Vec3::new(-0.8, 1.9, eng - 0.4), &m, true);
+        // Loose small crates on the other side of the hold.
+        for (i, (dx, dz)) in [(0.0f32, 0.0f32), (0.7, 0.1), (0.3, 0.75), (0.35, 0.3)].iter().enumerate() {
+            let y = if i == 3 { 0.66 } else { 0.0 };
+            let p = Vec3::new(hw - 1.4 + dx, y, hold + 1.0 + dz);
+            b.spawn((SceneRoot(crate_small.clone()), Transform::from_translation(p).with_rotation(Quat::from_rotation_y(i as f32 * 0.4))));
+        }
+        b.collide(Vec3::new(hw - 1.75, 0.0, hold + 0.65), Vec3::new(hw - 0.35, 0.7, hold + 2.1));
+        // Racked shelving against the hold's starboard wall, ammo cases on it.
+        let face_port = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+        if eng - hold > 4.4 {
+            let z = hold + 3.4;
+            b.spawn((SceneRoot(shelves.clone()), Transform::from_xyz(hw - 0.3, 0.0, z).with_rotation(face_port).with_scale(Vec3::splat(0.95))));
+            b.collide(Vec3::new(hw - 0.6, 0.0, z - 1.0), Vec3::new(hw, 2.6, z + 1.0));
+            b.spawn((SceneRoot(ammo.clone()), Transform::from_xyz(hw - 0.3, 1.32, z - 0.4).with_rotation(face_port)));
+        }
+        // Coolant drums by the reactor.
+        for (i, dz) in [0.9f32, 1.7].iter().enumerate() {
+            let p = Vec3::new(-hw + 0.55, 0.0, eng + dz);
+            b.spawn((SceneRoot(barrel.clone()), Transform::from_translation(p).with_rotation(Quat::from_rotation_y(i as f32))));
+            b.deck.circles.push((p.xz(), 0.38));
+        }
+        // A trauma kit on the medbay wall.
+        b.spawn((SceneRoot(medkit.clone()), Transform::from_xyz(hw - 0.12, 1.25, bridge + 2.6).with_rotation(face_port)));
         b.mesh(Cylinder::new(0.55, 2.6), &reactor, Transform::from_xyz(0.0, 1.3, (eng + hl) * 0.5));
         b.deck.circles.push((Vec2::new(0.0, (eng + hl) * 0.5), 0.75));
         b.point_light(Vec3::new(0.0, 2.3, -hl + 2.0), Color::srgb(0.6, 0.9, 1.0), 40_000.0, 8.0, false);
@@ -171,10 +247,10 @@ fn fit_out(
         b.wall_x(-1.2, hw, skin, &[], &m);
         b.wall_x(1.2, hw, skin, &[], &m);
         b.wall_z(skin, -1.2, 1.2, &[airlock(-0.7, 0.7, 1.0)], &m);
+        // Its docking collar, out to where a visiting ship's collar meets it.
+        let lock = b.deck.airlocks.len() - 1;
+        b.collar(lock, 0.6, &m);
         b.light_strip(0.0, -1.0, 1.0, &m);
-        // A stub of floor through the airlock, where a docked ship's lock meets it.
-        b.deck.floors.push(Rect::new(skin, -1.4, skin + 1.2, 1.4));
-        b.deck.ceilings.push(2.4);
         let deck = std::mem::take(&mut b.deck);
         commands.entity(ship).insert((
             deck,
@@ -194,7 +270,10 @@ fn fit_out(
         // Crew, each with a job (and the odd passenger).
         let r = |j: i32| hash3(k as i32, j, 3, 913);
         let pick = |x: f32| -> Species {
-            match (x * 8.0) as i32 {
+            if x < 0.75 {
+                return owner;
+            }
+            match ((x - 0.75) * 32.0) as i32 {
                 0 => Species::Tessari,
                 1 => Species::Vorr,
                 2 => Species::Human,
@@ -241,6 +320,10 @@ fn fit_out(
             if role == Role::Pilot {
                 commands.entity(who).insert(AtConsole);
                 pilot = Some(who);
+            }
+            // Anyone sitting gets a seat under them.
+            if matches!(role, Role::Pilot | Role::Passenger) {
+                commands.spawn((SceneRoot(chair.clone()), Transform::from_translation(at).with_rotation(Quat::from_rotation_y(yaw + CHAIR_FACING)).with_scale(Vec3::splat(CHAIR_SCALE)), ChildOf(ship)));
             }
         }
         if let Some(pilot) = pilot {
@@ -342,6 +425,11 @@ fn debug_board(
                 p.mode = crate::player::Mode::Walking;
                 tf.translation = Vec3::new(11.0, 0.0, 3.0);
                 p.yaw = 1.2;
+                // BTF_AT=x,z,yaw: somewhere else aboard.
+                if let Some(n) = std::env::var("BTF_AT").ok().map(|v| v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|n| n.len() == 3) {
+                    tf.translation = Vec3::new(n[0], 0.0, n[1]);
+                    p.yaw = n[2];
+                }
                 commands.entity(pe).insert(ChildOf(g));
             }
         }
@@ -374,8 +462,12 @@ fn fit_globe(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mats: Res<Mats>,
     globe: Single<Entity, With<crate::universe::Globe>>,
+    assets: Res<AssetServer>,
 ) {
     let g = *globe;
+    const SPECIMENS: [&str; 3] = ["models/aliens/Alien_Oculichrysalis.gltf", "models/aliens/Alien_Cyclop.gltf", "models/aliens/Alien_Scolitex.gltf"];
+    let specimens = SPECIMENS.map(|f| assets.load::<Scene>(GltfAssetLabel::Scene(0).from_asset(f)));
+    let tank_glass = materials.add(StandardMaterial { base_color: Color::srgba(0.3, 0.9, 0.45, 0.25), emissive: LinearRgba::rgb(0.1, 0.9, 0.25), alpha_mode: AlphaMode::Blend, perceptual_roughness: 0.05, reflectance: 0.8, ..default() });
     let m = mats.clone();
     let mut mat = |c: Color, e: LinearRgba, rough: f32| materials.add(StandardMaterial { base_color: c, emissive: e, perceptual_roughness: rough, metallic: 0.5, ..default() });
     let wall = mat(Color::srgb(0.08, 0.16, 0.1), LinearRgba::rgb(0.0, 0.04, 0.01), 0.25);
@@ -436,8 +528,22 @@ fn fit_globe(
         }
         let c = Vec3::new((x0 + x1) * 0.5, 0.0, (z0 + z1) * 0.5);
         b.point_light(c + Vec3::Y * 3.3, Color::srgb(0.3, 1.0, 0.5), 80_000.0, 12.0, false);
-        b.mesh(Sphere::new(0.6), &core, Transform::from_translation(c + Vec3::Y * 1.2));
-        b.deck.circles.push((c.xz(), 0.8));
+        // Specimen tanks: something alive (or once alive) floating in each.
+        for (k, dx) in [-2.5f32, 0.0, 2.5].iter().enumerate() {
+            let along_x = (x1 - x0) > (z1 - z0);
+            let tc = c + if along_x { Vec3::new(*dx, 0.0, 0.0) } else { Vec3::new(0.0, 0.0, *dx) };
+            b.mesh(Cylinder::new(0.95, 0.3), &rib, Transform::from_translation(tc + Vec3::Y * 0.15));
+            b.mesh(Cylinder::new(0.95, 0.3), &rib, Transform::from_translation(tc + Vec3::Y * 3.55));
+            let glass = b.mesh(Cylinder::new(0.85, 3.1).mesh().resolution(32).build(), &tank_glass, Transform::from_translation(tc + Vec3::Y * 1.85));
+            b.c.entity(glass).insert(bevy::light::NotShadowCaster);
+            let scale = [0.9, 1.1, 0.55][k];
+            // Alive in there: each drifts through its own idle (skins.rs binds
+            // and plays its clips, like the creatures outside).
+            let holder = b.spawn((crate::skins::Reskinned, Transform::from_translation(tc + Vec3::Y * 0.6).with_rotation(Quat::from_rotation_y(k as f32 * 1.7)), Visibility::default()));
+            b.c.spawn((crate::skins::SkinModel, crate::skins::ModelFile(SPECIMENS[k]), SceneRoot(specimens[k].clone()), Transform::from_scale(Vec3::splat(scale)), Visibility::default(), ChildOf(holder)));
+            b.deck.circles.push((tc.xz(), 1.0));
+        }
+        let _ = &core;
     }
     // The tube out to the skin, and the collar's airlock.
     let skin = 40.0;
@@ -445,12 +551,12 @@ fn fit_globe(
     b.wall_x(-1.6, 14.0, skin, &[], &m);
     b.wall_x(1.6, 14.0, skin, &[], &m);
     b.wall_z(skin, -1.6, 1.6, &[airlock(-0.8, 0.8, 1.0)], &m);
+    let lock = b.deck.airlocks.len() - 1;
+    b.collar(lock, 0.6, &m);
     for k in 0..8 {
         b.mesh(Torus::new(1.55, 1.75), &rib, Transform::from_xyz(16.0 + k as f32 * 3.0, 2.0, 0.0).with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)));
     }
     b.point_light(Vec3::new(27.0, 3.0, 0.0), Color::srgb(0.3, 1.0, 0.45), 60_000.0, 14.0, false);
-    b.deck.floors.push(Rect::new(skin, -1.4, skin + 1.2, 1.4));
-    b.deck.ceilings.push(2.4);
     let deck = std::mem::take(&mut b.deck);
     commands.entity(g).insert((
         deck,

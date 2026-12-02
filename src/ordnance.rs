@@ -125,14 +125,14 @@ fn setup(
     // Freighter chin cannons: two stubby turrets under the nose.
     for x in [-2.4f32, 2.4] {
         let f = *freighter;
-        commands.spawn((Mesh3d(meshes.add(Sphere::new(0.7))), MeshMaterial3d(dark.clone()), Transform::from_xyz(x, -2.0, -12.5), ChildOf(f)));
+        commands.spawn((Mesh3d(meshes.add(Sphere::new(0.7))), MeshMaterial3d(dark.clone()), Transform::from_xyz(x, -1.6, -12.5), ChildOf(f)));
         commands.spawn((
             Mesh3d(meshes.add(Cylinder::new(0.14, 2.6))),
             MeshMaterial3d(trim.clone()),
-            Transform::from_xyz(x, -2.0, -13.9).with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
+            Transform::from_xyz(x, -1.6, -13.9).with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
             ChildOf(f),
         ));
-        commands.spawn((FreighterGun, Transform::from_xyz(x, -2.0, -15.4), Visibility::default(), ChildOf(f)));
+        commands.spawn((FreighterGun, Transform::from_xyz(x, -1.6, -15.4), Visibility::default(), ChildOf(f)));
     }
     // Spinal mass driver: a long rail along the spine's back, firing forward (-Z).
     commands.spawn((Mesh3d(meshes.add(Cuboid::new(14.0, 10.0, 240.0))), MeshMaterial3d(dark.clone()), Transform::from_xyz(0.0, 66.0, -560.0), ChildOf(st)));

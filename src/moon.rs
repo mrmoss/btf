@@ -16,11 +16,10 @@ use crate::{
     combat::Health,
     docking::DockingPort,
     map::Poi,
-    meshes::{self, profile, spline, tube},
     physics::{Collider, Shape},
     player::{Player, PlayerCamera, PlayerSet},
     ship::{Deck, HullClass},
-    textures::{self, hash3},
+    textures,
     trex::{self, Dino, DinoAssets},
 };
 
@@ -29,8 +28,9 @@ pub struct MoonPlugin;
 impl Plugin for MoonPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MoonStatus>()
+            .init_resource::<PatchIndex>()
             .add_systems(Startup, spawn_moon.after(crate::ship::spawn_ship))
-            .add_systems(Update, (atmosphere, population, colony_and_player, tidy_patches, extend_ground).after(PlayerSet))
+            .add_systems(Update, (atmosphere, population, colony_and_player, tidy_patches, extend_ground, approach_patches).after(PlayerSet))
             .add_systems(PostUpdate, stick_to_ground.before(bevy::transform::TransformSystems::Propagate));
     }
 }
@@ -92,6 +92,7 @@ pub fn landing_port(half: f32, ceiling: f32) -> DockingPort {
 
 pub fn spawn_moon(
     mut commands: Commands,
+    assets: Res<AssetServer>,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -150,85 +151,13 @@ pub fn spawn_moon(
         deck.circles.push((lake.xz() + Vec2::new(dx, 0.0), if dx == 0.0 { 52.0 } else { 45.0 }));
     }
 
-    // --- Flora -----------------------------------------------------------------
-    let stalk_mat = materials.add(StandardMaterial { base_color: Color::srgb(0.5, 0.55, 0.3), perceptual_roughness: 0.8, ..default() });
-    let bloom = materials.add(StandardMaterial { base_color: Color::srgb(0.98, 0.95, 0.9), perceptual_roughness: 0.6, ..default() });
-    let trunk = materials.add(StandardMaterial { base_color: Color::srgb(0.38, 0.27, 0.16), perceptual_roughness: 0.9, ..default() });
-    let frond = materials.add(StandardMaterial { base_color: Color::srgb(0.18, 0.5, 0.16), perceptual_roughness: 0.7, double_sided: true, cull_mode: None, ..default() });
-    let shrub_mat = materials.add(StandardMaterial { base_color: Color::srgb(0.12, 0.42, 0.18), perceptual_roughness: 0.8, ..default() });
-    let magenta = materials.add(StandardMaterial { base_color: Color::srgb(0.6, 0.18, 0.42), perceptual_roughness: 0.85, ..default() });
-    let flower_head = meshes.add(Sphere::new(0.6).mesh().ico(1).unwrap());
-    let shrub_mesh = meshes.add(Sphere::new(1.0).mesh().ico(2).unwrap());
-    let rock_meshes: Vec<Handle<Mesh>> = (0..5).map(|i| meshes.add(meshes::rock(300 + i, 1.0, 2))).collect();
+    // --- Flora: the new jungle (jungle.rs), in groves, clear of the
+    // wreck, the lake and the path between them.
     let clear = |p: Vec2| p.distance(SHIP_AT.xz()) > 40.0 && p.distance(lake.xz()) > 70.0 && p.distance(Vec2::new(-30.0, 40.0)) > 25.0;
-
-    for i in 0..340 {
-        let h = |k: i32| hash3(i, k, 0, 404);
-        let a = h(0) * std::f32::consts::TAU;
-        let d = 25.0 + h(1).sqrt() * 300.0;
-        let p = Vec2::new(a.cos() * d, a.sin() * d);
-        if !clear(p) {
-            continue;
-        }
-        let y = ground.height(p) - 0.2;
-        let base = Vec3::new(p.x, y, p.y);
-        let kind = (h(2) * 10.0) as i32;
-        let walkable = p.x.abs() < 195.0 && p.y.abs() < 195.0;
-        match kind {
-            0..=2 => {
-                let height = 9.0 + h(3) * 14.0;
-                let lean = Vec3::new(h(4) - 0.5, 0.0, h(5) - 0.5) * 2.0;
-                let path = spline(&[base, base + Vec3::Y * height * 0.5 + lean * 0.3, base + Vec3::Y * height + lean], 6);
-                let radii = profile(&[Vec2::splat(0.35), Vec2::splat(0.16)], path.len());
-                part(&mut commands, meshes.add(tube(&path, &radii, 8)), &stalk_mat, Transform::default());
-                let tiers = 5 + (h(6) * 5.0) as i32;
-                for k in 0..tiers {
-                    let f = 0.45 + k as f32 / tiers as f32 * 0.55;
-                    let c = base + Vec3::Y * height * f + lean * f;
-                    let s = 1.3 - f * 0.9;
-                    for j in 0..4 {
-                        let ang = j as f32 * 1.57 + k as f32;
-                        let e = part(&mut commands, flower_head.clone(), &bloom, Transform::from_translation(c + Vec3::new(ang.cos(), 0.0, ang.sin()) * s * 0.7).with_scale(Vec3::splat(s)));
-                        commands.entity(e).insert(NotShadowCaster);
-                    }
-                }
-                if walkable {
-                    deck.circles.push((p, 0.6));
-                }
-            }
-            3..=5 => {
-                let height = 4.0 + h(3) * 6.0;
-                let top = base + Vec3::Y * height + Vec3::new(h(4) - 0.5, 0.0, h(5) - 0.5);
-                let path = spline(&[base, base.lerp(top, 0.5) + Vec3::X * 0.3, top], 5);
-                let radii = profile(&[Vec2::splat(0.75), Vec2::splat(0.5), Vec2::splat(0.4)], path.len());
-                part(&mut commands, meshes.add(tube(&path, &radii, 10)), &trunk, Transform::default());
-                for j in 0..9 {
-                    let ang = j as f32 / 9.0 * std::f32::consts::TAU + h(6);
-                    let dir = Vec3::new(ang.cos(), 0.0, ang.sin());
-                    let len = 4.0 + h(7) * 3.0;
-                    let fp = spline(&[top, top + dir * len * 0.5 + Vec3::Y * 1.2, top + dir * len - Vec3::Y * 1.5], 5);
-                    let fr = profile(&[Vec2::new(0.1, 0.05), Vec2::new(0.9, 0.05), Vec2::new(0.05, 0.03)], fp.len());
-                    let e = part(&mut commands, meshes.add(tube(&fp, &fr, 6)), &frond, Transform::default());
-                    commands.entity(e).insert(NotShadowCaster);
-                }
-                if walkable {
-                    deck.circles.push((p, 1.0));
-                }
-            }
-            6 | 7 => {
-                let s = 1.5 + h(3) * 6.0;
-                part(&mut commands, rock_meshes[(h(4) * 5.0) as usize % 5].clone(), &magenta, Transform::from_translation(base + Vec3::Y * s * 0.3).with_scale(Vec3::new(s, s * 0.7, s * 1.1)));
-                if walkable {
-                    deck.circles.push((p, s * 0.9));
-                }
-            }
-            _ => {
-                let s = 1.0 + h(3) * 2.2;
-                let e = part(&mut commands, shrub_mesh.clone(), &shrub_mat, Transform::from_translation(base + Vec3::Y * s * 0.4).with_scale(Vec3::new(s * 1.3, s * 0.8, s)));
-                commands.entity(e).insert(NotShadowCaster);
-            }
-        }
-    }
+    let flora = crate::jungle::FloraAssets::new(&mut meshes, &mut materials, &assets);
+    crate::jungle::plant(&mut commands, &flora, deck_e, &ground, &mut deck, Rect::new(-195.0, -195.0, 195.0, 195.0), &|p, _| clear(p), 404);
+    commands.insert_resource(flora);
+    let _ = (&images, NotShadowCaster);
 
     // --- Sky dome: follows you down to wherever you are on the surface -------------
     let sky = materials.add(StandardMaterial {
@@ -263,55 +192,140 @@ pub fn spawn_moon(
 
 /// Lays a walkable patch of ground at `point` (moon-local, on the surface)
 /// and returns it. Its frame has +Y along the local surface normal.
-pub fn spawn_patch(commands: &mut Commands, moon: Entity, world: u8, point: Vec3, yaw: f32) -> (Entity, Transform) {
-    let n = point.normalize();
-    let rot = Quat::from_rotation_arc(Vec3::Y, n) * Quat::from_rotation_y(yaw);
-    let tf = Transform::from_translation(n * crate::planet::surface_radius_on(world, n)).with_rotation(rot);
+/// Every world's surface is cut into a fixed grid of cells (a cube mapped
+/// onto the sphere), each about 170 m across. The ground you walk on is laid
+/// a cell at a time: one patch per cell, each drawing its own ground over
+/// exactly its cell, so neighbours meet edge to edge and never overlap (two
+/// grounds in the same place flicker against each other).
+const CELL: f32 = 170.0;
+
+/// Which patch (if any) holds each cell: (world entity, cell key).
+#[derive(Resource, Default)]
+pub struct PatchIndex(pub std::collections::HashMap<(Entity, i64), Entity>);
+
+/// A patch's cell, and the cell's corners (directions from the world's
+/// centre, in order round the cell) for its ground.
+#[derive(Component, Clone)]
+pub struct PatchCell {
+    pub key: i64,
+    pub corners: [Vec3; 4],
+    /// The cell in face coordinates: face axis/sign and the (u, v) range.
+    pub face: (usize, f32),
+    pub uv: (Vec2, Vec2),
+}
+
+fn world_radius(world: u8) -> f32 {
+    if world == 0 { R } else { crate::worlds::base(world) }
+}
+
+fn face_axes(axis: usize) -> (Vec3, Vec3, Vec3) {
+    match axis {
+        0 => (Vec3::X, Vec3::Y, Vec3::Z),
+        1 => (Vec3::Y, Vec3::Z, Vec3::X),
+        _ => (Vec3::Z, Vec3::X, Vec3::Y),
+    }
+}
+
+/// A direction on a cube face (u, v in [-1, 1]).
+pub fn face_dir(face: (usize, f32), uv: Vec2) -> Vec3 {
+    let (ax, a, b) = face_axes(face.0);
+    (ax * face.1 + a * uv.x + b * uv.y).normalize()
+}
+
+/// The cell holding a direction from the world's centre.
+pub fn cell_of(world: u8, dir: Vec3) -> PatchCell {
+    let n = dir.normalize_or(Vec3::Y);
+    let abs = n.abs();
+    let axis = if abs.x >= abs.y && abs.x >= abs.z { 0 } else if abs.y >= abs.z { 1 } else { 2 };
+    let (ax, a, b) = face_axes(axis);
+    let sign = n.dot(ax).signum();
+    let d = n.dot(ax).abs().max(1e-6);
+    let (u, v) = (n.dot(a) / d, n.dot(b) / d);
+    let step = CELL / world_radius(world);
+    let (i, j) = ((u / step).floor(), (v / step).floor());
+    let lo = Vec2::new((i * step).max(-1.0), (j * step).max(-1.0));
+    let hi = Vec2::new(((i + 1.0) * step).min(1.0), ((j + 1.0) * step).min(1.0));
+    let face = (axis, sign);
+    let corners = [Vec2::new(lo.x, lo.y), Vec2::new(hi.x, lo.y), Vec2::new(hi.x, hi.y), Vec2::new(lo.x, hi.y)].map(|c| face_dir(face, c));
+    let face_id = axis as i64 * 2 + (sign > 0.0) as i64;
+    let key = face_id * 100_000_000 + (i as i64 + 5000) * 10_000 + (j as i64 + 5000);
+    PatchCell { key, corners, face, uv: (lo, hi) }
+}
+
+/// The patch for the cell under `point` (world-local), laid if it isn't yet.
+/// Returns it and its transform (world-local); `true` if it's new.
+pub fn patch_at(commands: &mut Commands, index: &mut PatchIndex, moon: Entity, world: u8, point: Vec3) -> (Entity, Transform, bool) {
+    let cell = cell_of(world, point);
+    let tf = cell_transform(world, &cell);
+    if let Some(&e) = index.0.get(&(moon, cell.key)) {
+        if commands.get_entity(e).is_ok() {
+            return (e, tf, false);
+        }
+    }
     let mut deck = Deck::default();
-    deck.floors.push(Rect::new(-90.0, -90.0, 90.0, 90.0));
+    // Walkable over the whole cell (and a little past it: you're handed on
+    // to the next cell as you cross into it).
+    let inv = tf.compute_affine().inverse();
+    let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
+    for c in cell.corners {
+        let q = inv.transform_point3(c * crate::planet::surface_radius_on(world, c));
+        lo = lo.min(q.xz());
+        hi = hi.max(q.xz());
+    }
+    deck.floors.push(Rect::from_corners(lo - 25.0, hi + 25.0));
     deck.ceilings.push(400.0);
     deck.ground = Some(crate::ship::Ground::new(tf, world));
+    let half = ((hi - lo).max_element() * 0.5).max(60.0);
     let e = commands
-        .spawn((Name::new("Surface"), SurfacePatch, NoAir, tf, Visibility::default(), ChildOf(moon), landing_port(90.0, 400.0), deck))
+        .spawn((Name::new("Surface"), SurfacePatch, NoAir, tf, Visibility::default(), ChildOf(moon), landing_port(half, 400.0), deck, cell.clone()))
         .id();
     // Every stretch of ground gets its biome's scenery (worlds.rs).
     commands.entity(e).insert(crate::worlds::Undressed(world));
-    (e, tf)
+    index.0.insert((moon, cell.key), e);
+    (e, tf, true)
 }
 
-/// Walking off the edge of a surface deck lays fresh ground under you, so
-/// you can walk anywhere on the planet.
+/// A cell's patch sits at its centre, level with the ground there, facing
+/// along the face's grid.
+fn cell_transform(world: u8, cell: &PatchCell) -> Transform {
+    let mid = face_dir(cell.face, (cell.uv.0 + cell.uv.1) * 0.5);
+    let (_, a, _) = face_axes(cell.face.0);
+    let x = (a - mid * a.dot(mid)).normalize();
+    let z = x.cross(mid);
+    Transform::from_translation(mid * crate::planet::surface_radius_on(world, mid)).with_rotation(Quat::from_mat3(&Mat3::from_cols(x, mid, z)))
+}
+
+/// Walking across into the next cell hands you on to its patch (laid if
+/// need be), so you can walk anywhere on a world. Where you are and which
+/// way you face carry over.
 #[allow(clippy::type_complexity)]
 fn extend_ground(
     mut commands: Commands,
+    mut index: ResMut<PatchIndex>,
     mut player: Single<(Entity, &mut Transform, &mut Player, &ChildOf)>,
-    decks: Query<(&Deck, &GlobalTransform, Option<&ChildOf>), With<NoAir>>,
-    surfaces: Query<(&GlobalTransform, &Surface)>,
+    decks: Query<(&Deck, &Transform, &PatchCell, Option<&ChildOf>), (With<NoAir>, Without<Player>)>,
 ) {
     let (pe, ref mut tf, ref mut p, parent) = *player;
-    let Ok((deck, dgt, deck_parent)) = decks.get(parent.parent()) else { return };
+    let Ok((deck, dtf, cell, deck_parent)) = decks.get(parent.parent()) else { return };
     let Some(ground) = &deck.ground else { return };
     let world_id = ground.world;
     let Some(moon_e) = deck_parent.map(|c| c.parent()) else { return };
-    let Ok((mgt, _)) = surfaces.get(moon_e) else { return };
-    let Some(rect) = deck.floors.first() else { return };
-    let xz = tf.translation.xz();
-    let inner = Rect::from_corners(rect.min + 15.0, rect.max - 15.0);
-    if inner.contains(xz) {
+    // Where you are on the world, from the patch's own placement on it (its
+    // GlobalTransform isn't ready on its first frame).
+    let old_in_moon = dtf.compute_affine();
+    let local = old_in_moon.transform_point3(tf.translation);
+    if cell_of(world_id, local).key == cell.key {
         return;
     }
-    let world = dgt.transform_point(tf.translation);
-    let local = mgt.affine().inverse().transform_point3(world);
-    let fwd = mgt.affine().inverse().transform_vector3(dgt.rotation() * (Quat::from_rotation_y(p.yaw) * Vec3::NEG_Z));
-    let n = local.normalize();
-    let flat = (fwd - n * fwd.dot(n)).normalize_or(Vec3::Z);
-    let f0 = Quat::from_rotation_arc(Vec3::Y, n).inverse() * flat;
-    let (patch, ptf) = spawn_patch(&mut commands, moon_e, world_id, local, (-f0.x).atan2(-f0.z));
-    let _ = ptf;
-    // Arrive at the centre of the new patch, still facing the same way.
-    p.yaw = 0.0;
-    p.body_yaw = 0.0;
-    tf.translation = Vec3::ZERO;
+    let (patch, ptf, _) = patch_at(&mut commands, &mut index, moon_e, world_id, local);
+    // Same place, same heading, in the new patch's frame.
+    let to_new = ptf.compute_affine().inverse() * old_in_moon;
+    let fwd = to_new.transform_vector3(Quat::from_rotation_y(p.yaw) * Vec3::NEG_Z);
+    let yaw = (-fwd.x).atan2(-fwd.z);
+    let body = to_new.transform_vector3(Quat::from_rotation_y(p.body_yaw) * Vec3::NEG_Z);
+    p.body_yaw = (-body.x).atan2(-body.z);
+    p.yaw = yaw;
+    tf.translation = to_new.transform_point3(tf.translation);
     tf.rotation = Quat::IDENTITY;
     commands.entity(pe).insert(ChildOf(patch));
 }
@@ -319,16 +333,23 @@ fn extend_ground(
 /// Removes landing patches nobody is using any more.
 fn tidy_patches(
     mut commands: Commands,
-    patches: Query<(Entity, Option<&Children>), With<SurfacePatch>>,
-    player: Single<&ChildOf, With<Player>>,
+    mut index: ResMut<PatchIndex>,
+    patches: Query<(Entity, Option<&Children>, &GlobalTransform, Option<&PatchCell>, Option<&ChildOf>), (With<SurfacePatch>, Without<crate::sites::SiteCell>)>,
+    player: Single<(&ChildOf, &GlobalTransform), With<Player>>,
     ships: Query<(), With<crate::ship::Ship>>,
     parents: Query<&ChildOf, Without<Player>>,
 ) {
+    let (player, pgt) = *player;
     // The patch you're on, or the one above the cavern you're in.
     let under = parents.get(player.parent()).map(|p| p.parent()).ok();
-    for (e, children) in &patches {
+    for (e, children, gt, cell, world) in &patches {
         let ship_here = children.is_some_and(|c| c.iter().any(|k| ships.contains(k)));
-        if !ship_here && player.parent() != e && under != Some(e) {
+        // Ground seen on the way down stays while you're near it.
+        let near = gt.translation().distance(pgt.translation()) < 2800.0;
+        if !ship_here && !near && player.parent() != e && under != Some(e) {
+            if let (Some(c), Some(w)) = (cell, world) {
+                index.0.remove(&(w.parent(), c.key));
+            }
             commands.entity(e).despawn();
         }
     }
@@ -449,4 +470,56 @@ pub fn stick_to_ground(mut q: Query<(&Grounded, &ChildOf, &mut Transform)>, deck
             tf.translation.y += ground;
         }
     }
+}
+
+/// Coming down toward a world (or walking on it): lay its ground (scenery,
+/// biome, creatures) round where you are before you get there, so there's
+/// always ground under everything you can see up close. The cell below the
+/// camera first, then the cells around it as you get lower. One per frame.
+fn approach_patches(
+    mut commands: Commands,
+    mut index: ResMut<PatchIndex>,
+    cam: Single<&GlobalTransform, With<PlayerCamera>>,
+    worlds: Query<(Entity, &GlobalTransform, &Surface)>,
+) {
+    let pos = cam.translation();
+    for (world_e, gt, s) in &worlds {
+        let local = gt.affine().inverse().transform_point3(pos);
+        let n = local.normalize_or(Vec3::Y);
+        let ground = crate::planet::surface_radius_on(s.world, n).max(s.radius);
+        let altitude = local.length() - ground;
+        if altitude > 2500.0 {
+            continue;
+        }
+        // Every cell within reach (wider the lower you are), swept on a grid
+        // at half a cell's spacing so none is missed, nearest first.
+        let t1 = n.any_orthonormal_vector();
+        let t2 = n.cross(t1);
+        let reach = if altitude < 300.0 { 3 } else if altitude < 1000.0 { 2 } else { 1 };
+        let steps = reach * 2;
+        let mut spots = Vec::new();
+        for b in -steps..=steps {
+            for a in -steps..=steps {
+                let o = Vec2::new(a as f32, b as f32) * CELL * 0.5;
+                spots.push((o.length(), (n * ground + t1 * o.x + t2 * o.y).normalize()));
+            }
+        }
+        spots.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let spots: Vec<Vec3> = spots.into_iter().map(|s| s.1).collect();
+        for dir in spots {
+            let cell = cell_of(s.world, dir);
+            if index.0.get(&(world_e, cell.key)).is_some_and(|e| commands.get_entity(*e).is_ok()) {
+                continue;
+            }
+            patch_at(&mut commands, &mut index, world_e, s.world, dir * ground);
+            return;
+        }
+    }
+}
+
+/// Where a world-local direction on the jungle moon falls in the crash
+/// site's landing zone (deck-local xz).
+pub fn site_local(n: Vec3) -> Vec2 {
+    let site = Transform::from_xyz(0.0, R + 6.0, 0.0);
+    site.compute_affine().inverse().transform_point3(n.normalize() * R).xz()
 }

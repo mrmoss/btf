@@ -47,11 +47,13 @@ fn spawn_worlds(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut m
     {
         let world_id = world_id as u8 + 1;
         let (albedo, glow) = world_texture(seed, kind);
+        let _ = (albedo, glow, &mut images);
+        // Coloured per vertex like the ground cells laid near you (see
+        // worlds::globe), so they match; the lava's glow stays.
         let mat = materials.add(StandardMaterial {
-            base_color_texture: Some(images.add(albedo)),
-            emissive: if glow.is_some() { LinearRgba::rgb(6.0, 6.0, 6.0) } else { LinearRgba::BLACK },
-            emissive_texture: glow.map(|g| images.add(g)),
             perceptual_roughness: 0.95,
+            emissive: LinearRgba::BLACK,
+            emissive_texture: None,
             reflectance: 0.05,
             ..default()
         });
@@ -59,7 +61,9 @@ fn spawn_worlds(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut m
             .spawn((
                 Name::new(name),
                 // Just under the lowest terrain: landing patches lay real ground on top.
-                Mesh3d(meshes.add(Sphere::new(radius - crate::worlds::DEPTH).mesh().uv(96, 48))),
+                // The world's own terrain, coarse, a few metres under the real
+                // ground (each cell near you is drawn in detail on top).
+                Mesh3d(meshes.add(crate::worlds::globe(world_id, radius))),
                 MeshMaterial3d(mat),
                 Transform::from_translation(center).with_rotation(Quat::from_rotation_z(0.2 + seed as f32 * 0.1)),
                 NotShadowCaster,
@@ -273,7 +277,11 @@ fn fly_traffic(
             let orbit = enemy + Quat::from_rotation_y(0.35) * away * ring;
             let dir = (orbit - tf.translation).normalize_or(Vec3::Z);
             let face = (enemy - tf.translation).normalize_or(Vec3::Z);
-            let blend = if tf.translation.distance(enemy) < ring * 1.6 { 0.7 } else { 0.1 };
+            // Smoothly from "head for the orbit" to "face it" as they close (a
+            // hard switch here made them twitch back and forth at the edge).
+            let d = tf.translation.distance(enemy);
+            let k = ((ring * 2.0 - d) / (ring * 0.8)).clamp(0.0, 1.0);
+            let blend = 0.1 + 0.6 * k * k * (3.0 - 2.0 * k);
             let want = Transform::default().looking_to(dir.lerp(face, blend).normalize(), Vec3::Y).rotation;
             tf.rotation = tf.rotation.slerp(want, (dt * 0.9).min(1.0));
             let fwd = tf.forward().as_vec3();
@@ -494,7 +502,17 @@ pub(crate) fn spawn_wreck(mut commands: Commands, mut meshes: ResMut<Assets<Mesh
     let _ = (&suit, &skin);
 
     // The green sphere.
-    let green = materials.add(StandardMaterial { base_color: Color::srgb(0.15, 0.35, 0.18), metallic: 0.7, perceptual_roughness: 0.3, ..default() });
+    // Near-black green hull, plated (the kit's steel normal map), glossy.
+    let green = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.05, 0.11, 0.07),
+        normal_map_texture: mats.kit.get(1).map(|k| k.1.clone()),
+        metallic: 0.8,
+        perceptual_roughness: 0.22,
+        clearcoat: 0.6,
+        uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(18.0)),
+        ..default()
+    });
+    let band = materials.add(StandardMaterial { base_color: Color::srgb(0.03, 0.06, 0.04), normal_map_texture: mats.kit.get(1).map(|k| k.1.clone()), metallic: 0.9, perceptual_roughness: 0.35, ..default() });
     let green_glow = materials.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::rgb(1.0, 12.0, 2.0), ..default() });
     let at = WRECK_POS + Vec3::new(-260.0, 140.0, 180.0);
     let globe = commands
@@ -502,7 +520,7 @@ pub(crate) fn spawn_wreck(mut commands: Commands, mut meshes: ResMut<Assets<Mesh
             Name::new("Green sphere"),
             Globe { target: None, retarget: 0.0, cycle: 4.0, dead_t: 0.0, glow: green_glow.clone(), last_hit: None, yours: false },
             Health::new(1500.0),
-            Mesh3d(meshes.add(Sphere::new(40.0).mesh().uv(48, 24))),
+            Mesh3d(meshes.add(Sphere::new(40.0).mesh().uv(128, 64))),
             MeshMaterial3d(green.clone()),
             Transform::from_translation(at).looking_at(WRECK_POS, Vec3::Y),
             Poi::new("GREEN SPHERE", Color::srgb(0.3, 1.0, 0.4)),
@@ -512,11 +530,33 @@ pub(crate) fn spawn_wreck(mut commands: Commands, mut meshes: ResMut<Assets<Mesh
     commands.entity(globe).insert(Collider { shape: Shape::Sphere(40.0), owner: globe });
     // A hull sphere: shots fired inside the sphere don't hit its outer skin.
     commands.spawn((HitSphere { radius: 40.0, owner: globe }, crate::combat::HullSphere, Transform::default(), Visibility::default(), ChildOf(globe)));
-    for k in 0..5 {
-        let a = k as f32 / 5.0 * 6.283;
-        commands.spawn((Mesh3d(meshes.add(Torus::new(40.2, 41.0))), MeshMaterial3d(green_glow.clone()), Transform::from_rotation(Quat::from_rotation_z(a) * Quat::from_rotation_x(1.5708)).with_scale(Vec3::new(1.0, 0.3, 1.0)), NotShadowCaster, ChildOf(globe)));
+    // Raised armour bands, each with a thin glowing seam along it (the
+    // seams go dark when it dies).
+    let band_mesh = meshes.add(Torus::new(39.6, 42.2).mesh().major_resolution(128).minor_resolution(12).build());
+    let seam_mesh = meshes.add(Torus::new(42.0, 42.45).mesh().major_resolution(128).minor_resolution(6).build());
+    for k in 0..6 {
+        let a = k as f32 / 6.0 * std::f32::consts::PI;
+        let rot = Quat::from_rotation_z(a) * Quat::from_rotation_x(1.5708);
+        commands.spawn((Mesh3d(band_mesh.clone()), MeshMaterial3d(band.clone()), Transform::from_rotation(rot).with_scale(Vec3::new(1.0, 0.6, 1.0)), ChildOf(globe)));
+        commands.spawn((Mesh3d(seam_mesh.clone()), MeshMaterial3d(green_glow.clone()), Transform::from_rotation(rot).with_scale(Vec3::new(1.0, 0.5, 1.0)), NotShadowCaster, ChildOf(globe)));
     }
-    commands.spawn((Mesh3d(meshes.add(Sphere::new(6.0))), MeshMaterial3d(green_glow.clone()), Transform::from_xyz(0.0, 0.0, -38.0), NotShadowCaster, ChildOf(globe)));
+    // An equatorial ridge.
+    commands.spawn((Mesh3d(meshes.add(Torus::new(39.5, 42.5).mesh().major_resolution(128).build())), MeshMaterial3d(band.clone()), Transform::from_scale(Vec3::new(1.0, 0.5, 1.0)), ChildOf(globe)));
+    // The eye: a recess of concentric iris rings round a glowing lens, where the beam leaves.
+    for (k, r) in [14.0f32, 11.0, 8.0, 5.5].iter().enumerate() {
+        let z = -40.0 + (14.0 - r) * 0.18 + 1.2;
+        commands.spawn((Mesh3d(meshes.add(Torus::new(r - 1.2, *r).mesh().major_resolution(64).build())), MeshMaterial3d(if k % 2 == 0 { band.clone() } else { green.clone() }), Transform::from_xyz(0.0, 0.0, z * 0.98).with_rotation(Quat::from_rotation_x(1.5708)), ChildOf(globe)));
+    }
+    commands.spawn((Mesh3d(meshes.add(Sphere::new(4.6).mesh().uv(48, 24))), MeshMaterial3d(green_glow.clone()), Transform::from_xyz(0.0, 0.0, -37.4).with_scale(Vec3::new(1.0, 1.0, 0.5)), NotShadowCaster, ChildOf(globe)));
+    // A crown of long spines round the eye, swept back.
+    let spine = meshes.add(Cone { radius: 1.8, height: 26.0 }.mesh().resolution(12).build());
+    for k in 0..9 {
+        let a = k as f32 / 9.0 * std::f32::consts::TAU;
+        let out = Vec3::new(a.cos(), a.sin(), -0.6).normalize();
+        let base = out * 39.0;
+        let dir = (out + Vec3::Z * 0.9).normalize();
+        commands.spawn((Mesh3d(spine.clone()), MeshMaterial3d(band.clone()), Transform::from_translation(base + dir * 10.0).with_rotation(Quat::from_rotation_arc(Vec3::Y, dir)), ChildOf(globe)));
+    }
     let scorch = materials.add(StandardMaterial { base_color: Color::srgb(0.2, 0.3, 0.1), emissive: LinearRgba::rgb(0.5, 6.0, 1.0), ..default() });
     let ray_mat = materials.add(StandardMaterial { base_color: Color::srgba(0.3, 1.0, 0.4, 0.7), emissive: LinearRgba::rgb(4.0, 40.0, 8.0), alpha_mode: AlphaMode::Add, unlit: true, ..default() });
     commands.spawn((
@@ -926,7 +966,8 @@ fn slice_ships(
     mut melt: Local<Option<Handle<StandardMaterial>>>,
     children: Query<&Children>,
     // Rigid meshes only: animated bodies (crew) can't be copied without their skeleton.
-    pieces: Query<(&Mesh3d, &MeshMaterial3d<StandardMaterial>, &GlobalTransform, Option<&bevy::camera::primitives::Aabb>), Without<bevy::mesh::skinning::SkinnedMesh>>,
+    // (Including far interiors' meshes that were put aside: see `ship::far_interiors`.)
+    pieces: Query<(Option<&Mesh3d>, Option<&crate::ship::StowedMesh>, &MeshMaterial3d<StandardMaterial>, &GlobalTransform, Option<&bevy::camera::primitives::Aabb>), Without<bevy::mesh::skinning::SkinnedMesh>>,
     mut victims: Query<(&GlobalTransform, Option<&mut Ship>, Option<&mut Traffic>, Option<&mut Health>, &mut Visibility)>,
     walkable: Query<(&crate::ship::Deck, Option<&crate::docking::DockingPort>)>,
     player: Single<(Entity, &ChildOf), With<crate::player::Player>>,
@@ -1012,11 +1053,12 @@ fn slice_ships(
             if skip.contains(&e) {
                 continue;
             }
-            let Ok((mesh, mat, gt, aabb)) = pieces.get(e) else { continue };
+            let Ok((live, stowed, mat, gt, aabb)) = pieces.get(e) else { continue };
+            let Some(mesh) = live.map(|m| m.0.clone()).or_else(|| stowed.map(|s| s.0.clone())) else { continue };
             for (world, side, cap) in cut_piece(gt, aabb, at, n) {
                 let half = halves[if side < 0.0 { 0 } else { 1 }];
                 commands.spawn((
-                    Mesh3d(mesh.0.clone()),
+                    Mesh3d(mesh.clone()),
                     MeshMaterial3d(if cap { melt.clone() } else { mat.0.clone() }),
                     GlobalTransform::from(world).reparented_to(vgt),
                     ChildOf(half),

@@ -373,10 +373,12 @@ fn snake_ai(
 fn snake_body(
     time: Res<Time>,
     mut meshes: ResMut<Assets<Mesh>>,
-    snakes: Query<&Snake>,
+    snakes: Query<&Snake, Without<crate::skins::Reskinned>>,
     decks: Query<&crate::ship::Deck>,
     mut parts: Query<&mut Transform, Without<Snake>>,
 ) {
+    // Reskinned serpents (all of them, normally) wear a model: their old
+    // procedural body is hidden, so don't rebuild it every frame.
     let t = time.elapsed_secs();
     for s in &snakes {
         let deck = decks.get(s.deck).ok();

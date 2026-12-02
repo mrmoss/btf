@@ -77,10 +77,11 @@ impl Morph {
         let _ = variant;
         Self {
             key: 100 + variant % 3,
-            head: 1.0,
-            chest: 0.92,
+            // Tall and slender: long legs and arms, a narrow trunk.
+            head: 0.97,
+            chest: 0.88,
             arms: 1.08,
-            legs: 1.06,
+            legs: 1.1,
             hands: 1.15,
             skin: Color::srgb(0.45, 0.56, 0.66),
             pattern: Pattern::Stripes,
@@ -89,7 +90,7 @@ impl Morph {
             cloth_hue: 150.0,
             // Subtle: striped blue-grey skin and pale glowing eyes.
             extras: vec![Extra::GlowEyes(Color::srgb(0.6, 0.9, 1.0))],
-            girth: 0.9,
+            girth: 0.84,
             arms4: false,
             neck: 1.1,
             tail: None,
@@ -100,10 +101,11 @@ impl Morph {
     pub fn vorr(variant: u32) -> Self {
         Self {
             key: 200 + variant % 2,
-            head: 1.12,
-            chest: 1.22,
-            arms: 1.12,
-            legs: 1.05,
+            // Short and heavy: stubby legs, a deep chest, a belly.
+            head: 1.06,
+            chest: 1.1,
+            arms: 1.0,
+            legs: 0.88,
             hands: 1.2,
             skin: Color::srgb(0.58, 0.38, 0.2),
             pattern: Pattern::Spots,
@@ -112,7 +114,7 @@ impl Morph {
             cloth_hue: if variant % 2 == 0 { -20.0 } else { 40.0 },
             // Subtle: mottled spotted hide and a heavy brow ridge.
             extras: vec![Extra::BrowPlate],
-            girth: 1.2,
+            girth: 1.38,
             arms4: false,
             neck: 0.92,
             tail: None,
@@ -153,11 +155,11 @@ impl Morph {
             // Textures are shared between people with the same tone and clothing hue.
             key: 500 + tone as u32 * 10 + hue,
             head: 0.93 + r(2) * 0.14,
-            chest: 0.85 + r(3) * 0.35,
+            chest: 0.9 + r(3) * 0.18,
             arms: 0.94 + r(4) * 0.12,
             legs: 0.9 + r(5) * 0.18,
             hands: 1.0,
-            girth: 0.82 + r(6).powf(1.6) * 0.6,
+            girth: 0.84 + r(6).powf(1.8) * 0.5,
             skin: Color::srgb(sr, sg, sb),
             pattern: Pattern::Plain,
             pattern_color: Color::srgb(sr, sg, sb),

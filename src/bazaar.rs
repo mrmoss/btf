@@ -28,7 +28,8 @@ impl Plugin for BazaarPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ShopUi>()
             .add_systems(Startup, spawn_bazaar.after(crate::station::spawn_station))
-            .add_systems(Update, (wander, animate_npcs, animate_striders, trade, shop_panel).chain().after(PlayerSet));
+            .add_systems(Update, (wander, animate_npcs, animate_striders, trade, shop_panel).chain().after(PlayerSet))
+            .add_systems(PostUpdate, people_collide.before(bevy::transform::TransformSystems::Propagate));
     }
 }
 
@@ -365,7 +366,8 @@ pub(crate) fn spawn_bazaar(
             .map(|c| materials.add(StandardMaterial { base_color: Color::BLACK, emissive: c, ..default() }))
             .collect(),
     };
-    let wood = materials.add(StandardMaterial { base_color: Color::srgb(0.35, 0.24, 0.15), perceptual_roughness: 0.7, ..default() });
+    // Stall counters: brushed metal.
+    let wood = m.door_metal.clone();
 
     let mut b = Builder { c: &mut commands, meshes: &mut meshes, parent: deck_e, deck: Deck::default(), height: 7.0, style: Style::from(&m) };
     b.room(-49.0, -32.0, 182.0, 270.0, &m);
@@ -809,5 +811,32 @@ fn animate_striders(time: Res<Time>, npcs: Query<&Npc>, health: Query<&crate::co
         };
         let p = phase + leg.offset;
         tf.rotation = if dead { Quat::from_rotation_z(0.6) } else { Quat::from_rotation_y(p.sin() * 0.35 * amount) * Quat::from_rotation_z(p.cos().max(0.0) * 0.25 * amount) };
+    }
+}
+
+/// Everyone who walks about (shoppers, guards) collides like you do: walls,
+/// stalls, furniture, closed airlocks, and each other.
+pub(crate) fn people_collide(
+    mut people: Query<(Entity, &mut Transform, &ChildOf), Or<(With<Npc>, With<crate::law::Guard>)>>,
+    decks: Query<&crate::ship::Deck>,
+) {
+    let spots: Vec<(Entity, Entity, Vec2)> = people.iter().map(|(e, tf, p)| (e, p.parent(), tf.translation.xz())).collect();
+    for (e, mut tf, parent) in &mut people {
+        let Ok(deck) = decks.get(parent.parent()) else { continue };
+        let mut p = tf.translation.xz();
+        // Push apart from anyone standing too close.
+        for (o, od, op) in &spots {
+            if *o == e || *od != parent.parent() {
+                continue;
+            }
+            let d = p - *op;
+            let l = d.length();
+            if l < 0.55 && l > 1e-4 {
+                p += d / l * (0.55 - l) * 0.5;
+            }
+        }
+        let p = crate::player::resolve_collisions(p, deck, 0.0);
+        tf.translation.x = p.x;
+        tf.translation.z = p.y;
     }
 }

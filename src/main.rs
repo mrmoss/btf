@@ -11,6 +11,7 @@ mod boarding;
 mod colony;
 mod clothes;
 mod combat;
+mod critters;
 mod customize;
 mod debug;
 mod detail;
@@ -26,6 +27,9 @@ mod map;
 mod moon;
 mod ordnance;
 mod origin;
+mod jungle;
+mod pace;
+mod sites;
 mod physics;
 mod planet;
 mod projectile;
@@ -38,6 +42,7 @@ mod player;
 mod ship;
 mod shipgen;
 mod shipyard;
+mod skins;
 mod rig;
 mod snake;
 mod station;
@@ -47,7 +52,7 @@ mod universe;
 mod world;
 mod worlds;
 
-use bevy::{prelude::*, window::PresentMode};
+use bevy::prelude::*;
 
 /// Where the game's assets are, however it was launched: an `assets` folder
 /// next to the executable or in the current folder (a copied build), else the
@@ -67,19 +72,21 @@ pub fn assets_dir() -> std::path::PathBuf {
 
 fn main() {
     App::new()
+        // A command on something already gone (eaten, blown up) is a warning, not a crash.
+        .set_error_handler(bevy::ecs::error::warn)
         .add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: "BTF".into(),
-                        resolution: (1600, 900).into(),
+                        present_mode: if std::env::var_os("BTF_NOVSYNC").is_some() { bevy::window::PresentMode::AutoNoVsync } else { bevy::window::PresentMode::AutoVsync },
+                        resolution: (1600u32, 900u32).into(),
                         // Fullscreen by default (F11 toggles); the debug screenshot modes stay windowed.
                         mode: if std::env::var_os("BTF_SHOTS").is_some() || std::env::var_os("BTF_LIVE").is_some() {
                             bevy::window::WindowMode::Windowed
                         } else {
                             bevy::window::WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Primary)
                         },
-                        present_mode: PresentMode::AutoVsync,
                         ..default()
                     }),
                     ..default()
@@ -94,7 +101,11 @@ fn main() {
         .add_plugins(shipyard::ShipyardPlugin)
         .add_plugins(atmo::AtmoPlugin)
         .add_plugins(origin::OriginPlugin)
+        .add_plugins(pace::PacePlugin)
+        .add_plugins(sites::SitesPlugin)
         .add_plugins(clothes::ClothesPlugin)
+        .add_plugins(critters::CrittersPlugin)
+        .add_plugins(skins::SkinsPlugin)
         .add_plugins(customize::CustomizePlugin)
         .add_plugins(detail::DetailPlugin)
         .add_plugins((
