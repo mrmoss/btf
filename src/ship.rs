@@ -149,6 +149,34 @@ pub struct Deck {
     pub hull_boxes: Vec<(Vec3, Vec3)>,
     /// While set, the Builder records the parts it makes into `hull_boxes`.
     pub record_hull: bool,
+    /// Stairways: patches of floor that climb (see [`Ramp`]).
+    pub ramps: Vec<Ramp>,
+    /// Things overhead you can't jump into (a catwalk over a tall hall):
+    /// where, and how high their underside is.
+    pub overheads: Vec<(Rect, f32)>,
+}
+
+/// A flight of stairs, walked as a smooth slope: inside `rect` the floor
+/// rises from `y0` at `from` to `y1` at `to`, measured along X (`along_x`)
+/// or Z, and holds level past either end. The rect may run on past the
+/// top, beyond the deck's own floor, so stepping off the top lands you on
+/// the deck above (whose floor is there at the same height).
+#[derive(Clone, Debug)]
+pub struct Ramp {
+    pub rect: Rect,
+    pub along_x: bool,
+    pub from: f32,
+    pub to: f32,
+    pub y0: f32,
+    pub y1: f32,
+}
+
+impl Ramp {
+    pub fn height(&self, p: Vec2) -> f32 {
+        let u = if self.along_x { p.x } else { p.y };
+        let t = ((u - self.from) / (self.to - self.from)).clamp(0.0, 1.0);
+        self.y0 + (self.y1 - self.y0) * t
+    }
 }
 
 /// Maps a planet-surface deck onto its world's terrain.
@@ -207,6 +235,7 @@ impl Deck {
             .filter(|(r, _)| r.contains(p))
             .map(|(_, h)| *h)
             .reduce(f32::max)
+            .map(|h| self.overheads.iter().filter(|(r, _)| r.contains(p)).fold(h, |h, (_, u)| h.min(*u)))
     }
 
     /// Is a deck-local point inside solid geometry (or outside the rooms)?
@@ -239,7 +268,7 @@ impl Deck {
     /// on a planet surface.
     pub fn ground_y(&self, xz: Vec2) -> f32 {
         match &self.ground {
-            None => 0.0,
+            None => self.ramps.iter().find(|r| r.rect.contains(xz)).map_or(0.0, |r| r.height(xz)),
             Some(g) => g.height(xz),
         }
     }
@@ -297,6 +326,22 @@ pub struct Door {
     /// A docking collar's outer door: open whenever its airlock is mated
     /// to another ship (nobody needs to be standing at it).
     pub outer: bool,
+}
+
+/// A telescoping docking collar's sleeve (see `Builder::collar_scope`):
+/// `t` 1 is run out to the face, 0 drawn in by `out`.
+#[derive(Component)]
+pub struct Telescope {
+    pub airlock: usize,
+    pub out: Vec3,
+    pub face: Vec3,
+    pub rect: Rect,
+    /// The sleeve's parts and where each sits run out (filled in on the
+    /// first frame).
+    pub parts: Vec<(Entity, Vec3)>,
+    pub doors: Vec<(Entity, Vec3)>,
+    pub t: f32,
+    pub seeded: bool,
 }
 
 #[derive(Component)]
@@ -512,6 +557,16 @@ pub fn airlock(a: f32, b: f32, out: f32) -> Opening {
 
 pub(crate) fn arch(a: f32, b: f32, height: f32) -> Opening {
     Opening { a, b, y0: 0.0, y1: height, kind: OpeningKind::Arch, out: 0.0 }
+}
+
+/// A bare opening from `y0` up to `y1` (a doorway onto an upper gallery).
+pub(crate) fn arch_at(a: f32, b: f32, y0: f32, y1: f32) -> Opening {
+    Opening { a, b, y0, y1, kind: OpeningKind::Arch, out: 0.0 }
+}
+
+/// A sliding door `height` tall.
+pub(crate) fn door_h(a: f32, b: f32, height: f32) -> Opening {
+    Opening { a, b, y0: 0.0, y1: height, kind: OpeningKind::Door, out: 0.0 }
 }
 
 /// Surface materials a [`Builder`] uses for rooms and walls.
@@ -812,6 +867,83 @@ impl Builder<'_, '_, '_> {
             spec.center = face;
             spec.rect = Rect::from_corners(Vec2::new(rect_a.x, rect_a.z), Vec2::new(rect_b.x, rect_b.z));
         }
+        face
+    }
+
+    /// A docking collar that telescopes: a fixed tube out of the wall, and
+    /// over it a sleeve carrying the docking ring and the outer door, which
+    /// slides out to meet a ship coming in and draws back in when nothing
+    /// is docking (see `Telescope`). Short collars are built fixed.
+    pub(crate) fn collar_scope(&mut self, idx: usize, length: f32, mats: &Mats) -> Vec3 {
+        let travel = (length * 0.6).min(2.6);
+        if travel < 0.9 {
+            return self.collar(idx, length, mats);
+        }
+        let Some(a) = self.deck.airlocks.get(idx).cloned() else { return Vec3::ZERO };
+        let o = Vec3::new(a.outward.x, 0.0, a.outward.z).normalize_or(Vec3::X);
+        let side = Vec3::Y.cross(o);
+        let c = Vec3::new(a.center.x, 0.0, a.center.z);
+        let face = c + o * length;
+        let half_w = 0.7;
+        let top = 2.4;
+        let span = |b: &mut Self, u0: f32, u1: f32, s0: f32, s1: f32, y0: f32, y1: f32, mat: &Handle<StandardMaterial>| {
+            let p = [c + o * u0 + side * s0, c + o * u1 + side * s1];
+            let lo = Vec3::new(p[0].x.min(p[1].x), y0, p[0].z.min(p[1].z));
+            let hi = Vec3::new(p[0].x.max(p[1].x), y1, p[0].z.max(p[1].z));
+            b.boxed(lo, hi, mat, 1.0)
+        };
+        // The whole gangway is walkable; the outer door seals wherever the
+        // sleeve has got to.
+        let p0 = c + side * -half_w;
+        let p1 = face + side * half_w;
+        self.deck.floors.push(Rect::from_corners(Vec2::new(p0.x, p0.z), Vec2::new(p1.x, p1.z)));
+        self.deck.ceilings.push(top);
+        // The fixed tube.
+        let fixed = length - travel + 0.3;
+        span(self, 0.0, fixed, -half_w, half_w, -0.12, 0.0, &mats.floor);
+        span(self, 0.0, fixed, -half_w - 0.15, half_w + 0.15, top, top + 0.15, &mats.wall_dark);
+        for sgn in [-1.0f32, 1.0] {
+            span(self, 0.0, fixed, sgn * half_w, sgn * (half_w + 0.15), -0.12, top, &mats.wall_dark);
+        }
+        // The sleeve: a size bigger, so it slides over the tube.
+        let s0 = length - travel;
+        let mut parts = Vec::new();
+        let mut doors = Vec::new();
+        let keep = |e: Entity, _: &mut Self, parts: &mut Vec<(Entity, Vec3)>| parts.push((e, Vec3::NAN));
+        let e = span(self, s0, length, -half_w, half_w, -0.12, 0.012, &mats.floor);
+        keep(e, self, &mut parts);
+        let e = span(self, s0, length, -half_w - 0.3, half_w + 0.3, top + 0.15, top + 0.3, &mats.trim);
+        keep(e, self, &mut parts);
+        for sgn in [-1.0f32, 1.0] {
+            let e = span(self, s0, length, sgn * (half_w + 0.15), sgn * (half_w + 0.3), -0.12, top + 0.3, &mats.trim);
+            keep(e, self, &mut parts);
+        }
+        // The ring round its face, and its marker lights.
+        for (u0, s0_, s1_, y0, y1) in [(length - 0.25, -half_w - 0.45, half_w + 0.45, top, top + 0.4), (length - 0.25, -half_w - 0.45, half_w + 0.45, -0.5, -0.12)] {
+            let e = span(self, u0, length, s0_, s1_, y0, y1, &mats.trim);
+            keep(e, self, &mut parts);
+        }
+        for sgn in [-1.0f32, 1.0] {
+            let e = span(self, length - 0.25, length, sgn * half_w, sgn * (half_w + 0.45), -0.5, top + 0.4, &mats.trim);
+            keep(e, self, &mut parts);
+            let e = span(self, length - 0.05, length, sgn * (half_w + 0.1), sgn * (half_w + 0.18), 0.2, 2.0, &mats.indicator);
+            self.c.entity(e).insert(NotShadowCaster);
+            keep(e, self, &mut parts);
+        }
+        for sgn in [-1.0f32, 1.0] {
+            let e = span(self, length - 0.18, length - 0.08, 0.0, sgn * half_w, 0.0, top - 0.02, &mats.airlock_metal);
+            let closed = face - o * 0.13 + side * sgn * half_w * 0.5 + Vec3::Y * (top - 0.02) * 0.5;
+            self.c.entity(e).insert(Door { closed, open_offset: side * sgn * (half_w - 0.05), t: 0.0, airlock: Some(idx), outer: true });
+            doors.push((e, closed));
+        }
+        let rect_a = face - o * 0.3 + side * -half_w;
+        let rect_b = face + side * half_w;
+        let rect = Rect::from_corners(Vec2::new(rect_a.x, rect_a.z), Vec2::new(rect_b.x, rect_b.z));
+        if let Some(spec) = self.deck.airlocks.get_mut(idx) {
+            spec.center = face;
+            spec.rect = rect;
+        }
+        self.spawn((Telescope { airlock: idx, out: o * travel, face, rect, parts, doors, t: 0.0, seeded: false }, Transform::default(), Visibility::default()));
         face
     }
 
@@ -1492,7 +1624,12 @@ fn doors(
         let near = door.outer || walkers.iter().any(|w| (*w - world).length() < 2.4);
         let mut target = if near { 1.0 } else { 0.0 };
         if let Some(i) = door.airlock {
-            if !deck.and_then(|d| d.airlocks.get(i)).is_some_and(|a| a.open) {
+            let a = deck.and_then(|d| d.airlocks.get(i));
+            // An airlock with a docking collar seals at the collar's outer
+            // door (its rect moved out there): the inner door, back in the
+            // wall, is then an ordinary door into the collar.
+            let seal = door.outer || a.is_none_or(|a| Rect::from_corners(a.rect.min - 0.25, a.rect.max + 0.25).contains(door.closed.xz()));
+            if seal && !a.is_some_and(|a| a.open) {
                 target = 0.0;
             }
         }

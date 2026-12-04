@@ -562,7 +562,7 @@ pub fn dump_cam(time: Res<Time>, mut n: Local<u32>, cam: Query<(Entity, &GlobalT
     *n += 1;
     for (e, g) in &cam {
         let chain: Vec<String> = parents.iter_ancestors(e).map(|a| globals.get(a).map(|(g, n)| format!("{}:{:.0}", n.map(|n| n.as_str()).unwrap_or("?"), g.translation().y)).unwrap_or_default()).collect();
-        println!("CAM t={:.1} y={:.1} chain={:?}", time.elapsed_secs(), g.translation().y, chain);
+        println!("CAM t={:.1} at={:.1?} chain={:?}", time.elapsed_secs(), g.translation(), chain);
     }
 }
 

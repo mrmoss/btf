@@ -6,6 +6,10 @@ edition = "2024"
 [dependencies]
 bevy = { version = "0.18.1", features = ["wav", "jpeg"] }
 
+[features]
+# The ship explorer debug mode (`--explore`); not in normal builds.
+explorer = []
+
 [profile.dev]
 opt-level = 1
 

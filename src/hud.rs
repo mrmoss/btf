@@ -19,8 +19,9 @@ impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(FrameTimeDiagnosticsPlugin::default())
             .init_resource::<HelpVisible>()
+            .init_resource::<HudTheme>()
             .add_systems(Startup, spawn_hud)
-            .add_systems(Update, (update_hud, fullscreen, vitals));
+            .add_systems(Update, (update_hud, fullscreen, vitals, apply_theme));
     }
 }
 
@@ -30,6 +31,61 @@ struct HelpVisible(bool);
 impl Default for HelpVisible {
     fn default() -> Self {
         Self(true)
+    }
+}
+
+/// The HUD's colours. Amber by default; a race's own craft repaint it in
+/// their colours while you fly one (see `fleet::cockpit`).
+#[derive(Resource, Clone, PartialEq)]
+pub struct HudTheme {
+    pub accent: Color,
+    pub dim: Color,
+    pub faint: Color,
+    pub panel: Color,
+}
+
+impl Default for HudTheme {
+    fn default() -> Self {
+        Self { accent: AMBER, dim: AMBER_DIM, faint: AMBER_FAINT, panel: PANEL }
+    }
+}
+
+/// Which theme colour a HUD element takes.
+#[derive(Component, Clone, Copy)]
+enum Themed {
+    Text,
+    TextDim,
+    Border,
+    BorderDim,
+    BorderFaint,
+    FillDim,
+    Panel,
+    PanelBorder,
+}
+
+fn apply_theme(
+    theme: Res<HudTheme>,
+    mut q: Query<(&Themed, Option<&mut TextColor>, Option<&mut BorderColor>, Option<&mut BackgroundColor>)>,
+) {
+    if !theme.is_changed() {
+        return;
+    }
+    for (t, text, border, bg) in &mut q {
+        match t {
+            Themed::Text => text.map(|mut c| c.0 = theme.accent),
+            Themed::TextDim => text.map(|mut c| c.0 = theme.dim),
+            Themed::Border => border.map(|mut c| *c = BorderColor::all(theme.accent)),
+            Themed::BorderDim => border.map(|mut c| *c = BorderColor::all(theme.dim)),
+            Themed::BorderFaint => border.map(|mut c| *c = BorderColor::all(theme.faint)),
+            Themed::FillDim => bg.map(|mut c| c.0 = theme.dim),
+            Themed::Panel => bg.map(|mut c| c.0 = theme.panel),
+            Themed::PanelBorder => {
+                if let Some(mut b) = border {
+                    *b = BorderColor::all(theme.accent);
+                }
+                bg.map(|mut c| c.0 = theme.panel)
+            }
+        };
     }
 }
 
@@ -74,8 +130,9 @@ fn spawn_hud(mut commands: Commands) {
             },
             BackgroundColor(PANEL),
             BorderColor::all(AMBER),
+            Themed::PanelBorder,
         ))
-        .with_child((StatusText, Text::new(""), font(14.0), TextColor(AMBER)));
+        .with_child((StatusText, Text::new(""), font(14.0), TextColor(AMBER), Themed::Text));
 
     commands
         .spawn(Node {
@@ -85,7 +142,7 @@ fn spawn_hud(mut commands: Commands) {
             justify_content: JustifyContent::Center,
             ..default()
         })
-        .with_child((PromptText, Text::new(""), font(18.0), TextColor(AMBER), TextLayout::new_with_justify(Justify::Center)));
+        .with_child((PromptText, Themed::Text, Text::new(""), font(18.0), TextColor(AMBER), TextLayout::new_with_justify(Justify::Center)));
 
     commands
         .spawn((
@@ -97,8 +154,9 @@ fn spawn_hud(mut commands: Commands) {
                 ..default()
             },
             BackgroundColor(PANEL),
+            Themed::Panel,
         ))
-        .with_child((HelpText, Text::new(""), font(12.0), TextColor(AMBER_DIM)));
+        .with_child((HelpText, Text::new(""), font(12.0), TextColor(AMBER_DIM), Themed::TextDim));
 
     // Centre markers.
     commands
@@ -135,13 +193,14 @@ fn spawn_hud(mut commands: Commands) {
                     BorderColor::all(color),
                 )
             };
-            p.spawn((Reticle, ring(RING * 2.0, AMBER_FAINT), Visibility::Hidden));
-            p.spawn((Reticle, ring(RING * 2.0 * AIM_DEADZONE + 6.0, AMBER_DIM), Visibility::Hidden));
+            p.spawn((Reticle, ring(RING * 2.0, AMBER_FAINT), Visibility::Hidden, Themed::BorderFaint));
+            p.spawn((Reticle, ring(RING * 2.0 * AIM_DEADZONE + 6.0, AMBER_DIM), Visibility::Hidden, Themed::BorderDim));
             p.spawn((
                 AimLine,
                 Node { position_type: PositionType::Absolute, width: px(0), height: px(1), ..default() },
                 BackgroundColor(AMBER_DIM),
                 Visibility::Hidden,
+                Themed::FillDim,
             ));
             p.spawn((
                 AimDot,
@@ -155,6 +214,7 @@ fn spawn_hud(mut commands: Commands) {
                 },
                 BorderColor::all(AMBER),
                 Visibility::Hidden,
+                Themed::Border,
             ));
         });
 
@@ -357,7 +417,9 @@ fn update_hud(
         "DOCKED  -  [G] RELEASE CLAMPS".into()
     } else if piloting && dock.in_zone {
         let port = dock.port_name.clone().unwrap_or_default();
-        if dock.rel_speed <= dock.max_speed {
+        if let Some(why) = dock.busy {
+            format!("{port}  -  {why}")
+        } else if dock.rel_speed <= dock.max_speed {
             format!("{port}  -  [G] REQUEST DOCKING")
         } else {
             format!("{port}  -  TOO FAST TO DOCK  ({:.0} m/s, max {:.0})", dock.rel_speed, dock.max_speed)
@@ -376,7 +438,8 @@ fn update_hud(
          MOUSE  move aim cursor; ship turns toward it\n\
          C  centre cursor   X  auto-brake   TAB  dampers\n\
          G  dock / land / undock   V  chase camera (RMB drag: orbit)\n\
-         F  leave helm   LMB  fire guns   B  bombs (freighter) / spinal (station)\n\
+         F  leave helm   LMB  fire guns   B  bombs / spinal / secondary weapon\n\
+         L  work lights (search, landing, floods)   N  marker lights\n\
          M  map range   F11  fullscreen   ESC  release mouse   H  hide"
             .into()
     } else {

@@ -807,12 +807,16 @@ fn arms_to_gun(
         let person = parent.parent();
         let bone = |n: &str| children.iter_descendants(person).find(|e| names.get(*e).is_ok_and(|x| x.as_str() == n));
         let Some(owner) = cams.get(item.owner).ok().copied().or_else(|| globals.get(item.owner).ok().copied()) else { continue };
-        let right = owner.rotation() * Vec3::X;
+        // Elbows and shoulders belong to the body, not the camera: carried at
+        // ease, the body can face anywhere relative to where you look.
+        let body = globals.get(person).map(|g| g.rotation()).unwrap_or(owner.rotation());
+        let frame = if item.relaxed { body } else { owner.rotation() };
+        let right = frame * Vec3::X;
         let grip = item_gt.transform_point(item.grip);
         // The support hand: on the foregrip, or wrapped round the pistol grip.
         let support = match item.fore {
             Some(f) => item_gt.transform_point(f),
-            None => grip - right * 0.035 + owner.rotation() * Vec3::new(0.0, -0.01, 0.015),
+            None => grip - right * 0.035 + frame * Vec3::new(0.0, -0.01, 0.015),
         };
         // Hand "sockets" on the gun: where each palm goes and how the hand is
         // turned (columns = the hand bone's local X, Y (wrist->knuckles), Z
@@ -852,7 +856,7 @@ fn arms_to_gun(
             let d = to.length().clamp((a - b).abs() + 1e-3, a + b - 1e-3);
             let n = to.normalize_or(Vec3::NEG_Z);
             // Elbows bend down, out to the side, and a little back.
-            let pole = owner.rotation() * Vec3::new(sign * 1.1, -0.75, -0.2);
+            let pole = body * Vec3::new(sign * 1.1, -0.75, -0.2);
             let perp = (pole - n * pole.dot(n)).normalize_or(Vec3::NEG_Y);
             let cos_a = ((a * a + d * d - b * b) / (2.0 * a * d)).clamp(-1.0, 1.0);
             let elbow = s + n * a * cos_a + perp * a * (1.0 - cos_a * cos_a).sqrt();
@@ -921,7 +925,7 @@ fn choose_anims(
     npcs: Query<&crate::bazaar::Npc>,
     guards: Query<(&crate::law::Guard, &crate::law::Gait)>,
     health: Query<&crate::combat::Health>,
-    (fp, consoles, law, roles, frozen): (Query<(), With<FirstPersonRig>>, Query<(), With<crate::boarding::AtConsole>>, Res<crate::law::Law>, Query<&crate::boarding::Role>, Query<&Frozen>),
+    (fp, consoles, law, roles, frozen, seated): (Query<(), With<FirstPersonRig>>, Query<(), With<crate::boarding::AtConsole>>, Res<crate::law::Law>, Query<&crate::boarding::Role>, Query<&Frozen>, Query<(), With<crate::boarding::Seated>>),
     mut last: Local<HashMap<Entity, Vec3>>,
     mut smooth: Local<HashMap<Entity, (f32, u8)>>,
 ) {
@@ -1028,8 +1032,15 @@ fn choose_anims(
         } else if !alive {
             add(n("Death01", Part::Full), 1.0, 1.0, false);
         } else if let Ok(role) = roles.get(owner) {
-            // Crew at their posts.
-            let clip = role.clip(owner.index().index());
+            // Crew at their posts: anyone in a seat sits (at a console, hands
+            // on it); a passenger with no seat under them stands.
+            let sits = seated.contains(owner);
+            let clip = match (*role, sits) {
+                (crate::boarding::Role::Passenger, true) => "Sitting_Idle_Loop",
+                (crate::boarding::Role::Passenger, false) => "Idle_Loop",
+                (_, true) => "Driving_Loop",
+                (r, false) => r.clip(owner.index().index()),
+            };
             add(n(clip, Part::Full), 1.0, 1.0, true);
         } else if consoles.contains(owner) {
             add(n("Driving_Loop", Part::Full), 1.0, 1.0, true);

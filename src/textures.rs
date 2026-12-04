@@ -911,3 +911,296 @@ pub fn world_texture(seed: u32, kind: WorldKind) -> (Image, Option<Image>) {
     let emissive = matches!(kind, WorldKind::Volcanic).then(|| make(glow));
     (make(albedo), emissive)
 }
+
+// ---------------------------------------------------------------------------
+// Ship hull plating, by race
+// ---------------------------------------------------------------------------
+
+/// How a race plates a hull (see `hull_plating`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Plating {
+    /// Riveted panels of every size, hatches, grilles, access plates.
+    Panels,
+    /// Great armour slabs, deep seams, bolt heads, weld beads.
+    Armour,
+    /// Long smooth panels with hairline seams.
+    Smooth,
+    /// Overlapping carapace scales with growth lines.
+    Carapace,
+    /// Dressed stone in courses, chisel-bevelled.
+    Stone,
+}
+
+/// Splits the S×S square into panels, guillotine-style (tileable: every
+/// cut is inside the square). Returns (x0, y0, w, h).
+fn panel_layout(s: u32, min: u32, max: u32, seed: u32) -> Vec<(u32, u32, u32, u32)> {
+    let mut out = Vec::new();
+    let mut stack = vec![(0u32, 0u32, s, s, 0u32)];
+    while let Some((x, y, w, h, d)) = stack.pop() {
+        let k = hash_u32(seed ^ x.wrapping_mul(7919) ^ y.wrapping_mul(104729) ^ d.wrapping_mul(31));
+        let big = w.max(h);
+        let stop = big <= max && (big <= min * 2 || k % 3 == 0);
+        if stop {
+            out.push((x, y, w, h));
+            continue;
+        }
+        // Cut across the longer side, on a min-sized grid.
+        let along_x = w > h || (w == h && k & 8 == 0);
+        let len = if along_x { w } else { h };
+        let cells = len / min;
+        if cells < 2 {
+            out.push((x, y, w, h));
+            continue;
+        }
+        let at = (1 + (k >> 4) % (cells - 1)) * min;
+        if along_x {
+            stack.push((x, y, at, h, d + 1));
+            stack.push((x + at, y, w - at, h, d + 1));
+        } else {
+            stack.push((x, y, w, at, d + 1));
+            stack.push((x, y + at, w, h - at, d + 1));
+        }
+    }
+    out
+}
+
+/// Tileable hull plating: albedo (light neutral, for the material's colour to
+/// tint) and a normal map. One tile is meant to cover about 8 m of hull.
+pub fn hull_plating(seed: u32, style: Plating) -> SurfaceTextures {
+    const S: u32 = 512;
+    let n = (S * S) as usize;
+    let mut height = vec![0.5f32; n];
+    let mut tone = vec![0.82f32; n];
+    let sf = S as f32;
+    let grime = |x: u32, y: u32, scale: i32, s: u32| fbm2_tiled(Vec2::new(x as f32, y as f32) / sf * scale as f32, scale, 4, seed ^ s);
+    match style {
+        Plating::Panels | Plating::Armour => {
+            let armour = style == Plating::Armour;
+            let (min, max) = if armour { (64, 256) } else { (32, 256) };
+            for (pi, &(x0, y0, w, h)) in panel_layout(S, min, max, seed).iter().enumerate() {
+                let k = hash_u32(seed ^ (pi as u32).wrapping_mul(2654435761));
+                let t = 0.86 + 0.12 * ((k % 1000) as f32 / 1000.0 - 0.5) * 2.0;
+                let raised = if armour { 0.55 + 0.1 * ((k >> 10) % 3) as f32 } else { 0.5 + 0.04 * ((k >> 10) % 3) as f32 };
+                let kind = (k >> 14) % 12;
+                let seam = if armour { 3.0 } else { 1.6 };
+                for y in y0..y0 + h {
+                    for x in x0..x0 + w {
+                        let i = (y * S + x) as usize;
+                        let (lx, ly) = ((x - x0) as f32, (y - y0) as f32);
+                        let (wf, hf) = (w as f32, h as f32);
+                        let edge = lx.min(ly).min(wf - 1.0 - lx).min(hf - 1.0 - ly);
+                        let mut hh = raised;
+                        let mut c = t;
+                        if edge < seam {
+                            hh = 0.0;
+                            c *= 0.45;
+                        } else if edge < seam + 3.0 {
+                            // A bevel down into the seam.
+                            hh = raised * (edge - seam) / 3.0;
+                        }
+                        // Fasteners along the edges (rivets) or at the
+                        // corners (bolts).
+                        if armour {
+                            for (cx, cy) in [(9.0, 9.0), (wf - 10.0, 9.0), (9.0, hf - 10.0), (wf - 10.0, hf - 10.0)] {
+                                let d = ((lx - cx).powi(2) + (ly - cy).powi(2)).sqrt();
+                                if d < 4.5 {
+                                    hh = raised + 0.35 * (1.0 - (d / 4.5).powi(2));
+                                    c = t * 0.9;
+                                }
+                            }
+                        } else if kind < 7 && edge > seam + 3.0 && edge < seam + 7.0 {
+                            let along = if (lx - (seam + 5.0)).abs() < 2.0 || (wf - 1.0 - lx - (seam + 5.0)).abs() < 2.0 { ly } else { lx };
+                            let m = along % 10.0;
+                            let d = ((m - 5.0).powi(2) + (edge - (seam + 5.0)).powi(2)).sqrt();
+                            if d < 1.6 {
+                                hh = raised + 0.12;
+                                c = t * 1.06;
+                            }
+                        }
+                        let inner = edge - seam - 6.0;
+                        if !armour && inner > 0.0 {
+                            match kind {
+                                // A grille.
+                                0 if inner > 6.0 && (lx as u32 / 4) % 2 == 0 => {
+                                    hh = raised - 0.25;
+                                    c *= 0.4;
+                                }
+                                // An inset access plate.
+                                1 | 2 if (4.0..6.0).contains(&inner) => {
+                                    hh = raised - 0.15;
+                                    c *= 0.6;
+                                }
+                                1 if inner > 6.0 => hh = raised + 0.06,
+                                // A stencilled marking (paint only).
+                                3 if inner > 4.0 && ly < seam + 18.0 && lx < wf * 0.45 && ((lx as u32 / 3) % 3 != 2) => c *= 0.55,
+                                _ => {}
+                            }
+                        }
+                        if armour {
+                            // Weld beads beside the seams, scoring across the slab.
+                            if edge >= seam && edge < seam + 2.0 {
+                                hh += 0.08 * (((lx + ly) * 1.7).sin() * 0.5 + 0.5);
+                            }
+                            let scratch = fbm2_tiled(Vec2::new(x as f32 / sf * 64.0, y as f32 / sf * 4.0), 64, 2, seed ^ 0x51);
+                            if scratch > 0.72 {
+                                c *= 1.12;
+                                hh -= 0.03;
+                            }
+                        }
+                        height[i] = hh;
+                        tone[i] = c;
+                    }
+                }
+            }
+            for y in 0..S {
+                for x in 0..S {
+                    let i = (y * S + x) as usize;
+                    let g = grime(x, y, 8, 0xabc);
+                    // Streaks run along the hull (texture y).
+                    let streak = fbm2_tiled(Vec2::new(x as f32 / sf * 48.0, y as f32 / sf * 3.0), 48, 3, seed ^ 0x77);
+                    tone[i] *= 0.8 + 0.35 * g - if armour { 0.25 } else { 0.12 } * streak;
+                    height[i] += (g - 0.5) * 0.04;
+                }
+            }
+        }
+        Plating::Smooth => {
+            // Rows of long panels, hairline seams, a gentle sheen variation.
+            let rows = [128u32, 96, 160, 128];
+            let mut y0 = 0;
+            for (r, &rh) in rows.iter().enumerate() {
+                let mut x0 = 0u32;
+                let mut k = 0u32;
+                while x0 < S {
+                    let w = [256u32, 192, 320][(hash_u32(seed ^ r as u32 * 31 ^ k * 7) % 3) as usize].min(S - x0);
+                    let t = 0.9 + 0.05 * hash3(r as i32, k as i32, 1, seed);
+                    for y in y0..y0 + rh {
+                        for x in x0..x0 + w {
+                            let i = (y * S + x) as usize;
+                            let edge = ((x - x0) as f32).min((y - y0) as f32).min((x0 + w - 1 - x) as f32).min((y0 + rh - 1 - y) as f32);
+                            height[i] = if edge < 1.0 { 0.2 } else { 0.5 + 0.05 * (edge / 40.0).min(1.0) };
+                            tone[i] = if edge < 1.0 { t * 0.7 } else { t };
+                        }
+                    }
+                    x0 += w;
+                    k += 1;
+                }
+                y0 += rh;
+            }
+            for y in 0..S {
+                for x in 0..S {
+                    let i = (y * S + x) as usize;
+                    tone[i] *= 0.94 + 0.1 * grime(x, y, 4, 0x3c);
+                }
+            }
+        }
+        Plating::Carapace => {
+            // Shingled scales: each row overlaps the one below it, every
+            // other row offset by half a scale.
+            let (sw, sh) = (64.0f32, 48.0f32);
+            for y in 0..S {
+                for x in 0..S {
+                    let i = (y * S + x) as usize;
+                    let (fx, fy) = (x as f32, y as f32);
+                    let row = (fy / sh).floor();
+                    let off = if row as i32 % 2 == 0 { 0.0 } else { sw * 0.5 };
+                    let u = ((fx + off) % sw) / sw;
+                    let v = (fy - row * sh) / sh;
+                    // The free edge of the scale is rounded.
+                    let lip = 0.82 + 0.16 * (1.0 - ((u - 0.5) * 2.0).powi(2)).max(0.0).sqrt();
+                    let k = hash_u32(seed ^ ((row as u32).wrapping_mul(977)) ^ (((fx + off) / sw) as u32).wrapping_mul(31));
+                    let t = 0.84 + 0.1 * ((k % 100) as f32 / 100.0);
+                    let (hh, c) = if v < lip {
+                        // Rising toward the free edge, a ridge down the middle.
+                        let ridge = 0.06 * (1.0 - ((u - 0.5) * 6.0).abs().min(1.0));
+                        (0.25 + 0.55 * (v / lip) + ridge, t * (0.85 + 0.2 * v))
+                    } else {
+                        (0.1, t * 0.5)
+                    };
+                    // Growth lines across each scale.
+                    let lines = 0.03 * ((v * 40.0).sin() * 0.5 + 0.5);
+                    height[i] = hh + lines;
+                    tone[i] = c * (0.9 + 0.15 * grime(x, y, 4, 0x91));
+                }
+            }
+        }
+        Plating::Stone => {
+            // Courses of blocks, staggered, bevelled, pitted.
+            let ch = 64u32;
+            for row in 0..S / ch {
+                let mut x0 = (hash_u32(seed ^ row * 17) % 4) * 32;
+                let start = x0;
+                let mut k = 0;
+                // Lay blocks round from the offset and wrap.
+                let mut laid = 0;
+                while laid < S {
+                    let w = [96u32, 128, 160, 192][(hash_u32(seed ^ row * 131 ^ k * 7) % 4) as usize].min(S - laid);
+                    let t = 0.8 + 0.18 * hash3(row as i32, k as i32, 5, seed);
+                    for yy in 0..ch {
+                        for xx in 0..w {
+                            let x = (x0 + xx) % S;
+                            let y = row * ch + yy;
+                            let i = (y * S + x) as usize;
+                            let edge = (xx as f32).min(yy as f32).min((w - 1 - xx) as f32).min((ch - 1 - yy) as f32);
+                            let bevel = (edge / 5.0).min(1.0);
+                            height[i] = 0.15 + 0.5 * bevel;
+                            tone[i] = t * (0.6 + 0.4 * bevel);
+                        }
+                    }
+                    x0 = (x0 + w) % S;
+                    laid += w;
+                    k += 1;
+                }
+                let _ = start;
+            }
+            for y in 0..S {
+                for x in 0..S {
+                    let i = (y * S + x) as usize;
+                    let p = fbm2_tiled(Vec2::new(x as f32, y as f32) / sf * 32.0, 32, 4, seed ^ 0x5a);
+                    height[i] += (p - 0.5) * 0.12;
+                    tone[i] *= 0.85 + 0.25 * grime(x, y, 6, 0x7e);
+                }
+            }
+        }
+    }
+    let mut rgba = vec![0u8; n * 4];
+    for i in 0..n {
+        put(&mut rgba, i, Vec3::splat(tone[i]));
+    }
+    let strength = match style {
+        Plating::Armour => 7.0,
+        Plating::Panels => 5.0,
+        Plating::Smooth => 3.0,
+        Plating::Carapace => 6.0,
+        Plating::Stone => 6.0,
+    };
+    let normal = normal_map_from_height(&height, S, strength);
+    SurfaceTextures { albedo: image_with_mips(S, rgba, true), normal: image_with_mips(S, normal, false) }
+}
+
+/// A window seen from outside: glass with a frame's shadow round it, a
+/// mullion or two, and the room beyond lit from its ceiling. Used as the
+/// emissive map (the room's light) on dark, glossy glass.
+pub fn window_glow(seed: u32) -> Image {
+    const S: u32 = 64;
+    let mut rgba = vec![0u8; (S * S * 4) as usize];
+    for y in 0..S {
+        for x in 0..S {
+            let i = (y * S + x) as usize;
+            let (u, v) = (x as f32 / (S - 1) as f32, y as f32 / (S - 1) as f32);
+            // The room: brightest under its ceiling, falling off down to the
+            // floor, a little uneven.
+            let mut l = 0.35 + 0.65 * (1.0 - v).powf(1.6);
+            l *= 0.85 + 0.3 * hash3((u * 6.0) as i32, (v * 4.0) as i32, 0, seed);
+            // Frame shadow at the edges, and a mullion down the middle and
+            // across a third of the way down.
+            let edge = u.min(v).min(1.0 - u).min(1.0 - v);
+            if edge < 0.06 || (u - 0.5).abs() < 0.025 || (v - 0.33).abs() < 0.02 {
+                l = 0.0;
+            } else if edge < 0.12 {
+                l *= (edge - 0.06) / 0.06;
+            }
+            put(&mut rgba, i, Vec3::splat(l));
+        }
+    }
+    image_with_mips(S, rgba, true)
+}

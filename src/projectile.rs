@@ -228,6 +228,10 @@ fn fly_bullets(
                     continue;
                 }
                 if let Some((n, _)) = penetrate_world(c, gt, w1, 0.0) {
+                    // (Debug: BTF_SHOTLOG names what stops a shot right away.)
+                    if std::env::var_os("BTF_SHOTLOG").is_some() && b.life > if b.heavy { 5.8 } else { 1.3 } {
+                        println!("SHOTLOG early hit: collider owner {:?} (shooter {:?}) shape {:?}", c.owner, b.shooter, c.shape);
+                    }
                     hit = Some((seg_len, None, n));
                     break;
                 }

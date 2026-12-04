@@ -39,10 +39,10 @@ const THRONE: Vec3 = Vec3::new(-125.0, 0.0, 0.0);
 #[derive(Component)]
 pub struct Derelict;
 
-struct Flesh {
-    hide: Handle<StandardMaterial>,
-    pale: Handle<StandardMaterial>,
-    bone: Handle<StandardMaterial>,
+pub(crate) struct Flesh {
+    pub hide: Handle<StandardMaterial>,
+    pub pale: Handle<StandardMaterial>,
+    pub bone: Handle<StandardMaterial>,
 }
 
 fn spawn_derelict(
@@ -352,7 +352,7 @@ fn spawn_derelict(
 
 /// One of the crew: a ribbed barrel body with a crown of drooping limbs, a
 /// skirt of root-stubs below, and folded membrane fans. About 9 m long.
-fn drifter(b: &mut Builder, f: &Flesh, seed: u32) -> Entity {
+pub(crate) fn drifter(b: &mut Builder, f: &Flesh, seed: u32) -> Entity {
     let root = b.spawn((Transform::default(), Visibility::default()));
     let h = |j: i32| hash3(seed as i32, j, 3, 71);
     let add = |b: &mut Builder, m: Mesh, mat: &Handle<StandardMaterial>| {

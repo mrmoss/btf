@@ -19,7 +19,7 @@ impl Plugin for DockingPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DockInfo>().add_systems(
             Update,
-            (dock_control.after(PlayerSet), dock_motion, airlock_links)
+            (dock_control.after(PlayerSet), launch_run, dock_motion, telescopes, airlock_links)
                 .chain()
                 .before(ShipSim),
         );
@@ -59,6 +59,47 @@ impl DockingPort {
     }
 }
 
+/// A pad in a hangar (on its docking port): where it is and where you
+/// step off beside it (owner level space), how close you must be to climb
+/// in, and how far a launch runs before you have the stick.
+#[derive(Component, Clone, Copy)]
+pub struct LaunchLane {
+    pub pad: Vec3,
+    pub exit: Vec3,
+    pub reach: f32,
+    pub run: f32,
+}
+
+/// A craft being launched off its pad: it lifts off the deck, then runs
+/// out down its lane and through the mouth, and is yours once clear.
+#[derive(Component)]
+pub struct Launching {
+    pub dir: Vec3,
+    pub base: Vec3,
+    pub t: f32,
+    pub gone: f32,
+    pub run: f32,
+}
+
+fn launch_run(mut commands: Commands, time: Res<Time>, mut ships: Query<(Entity, &mut Ship, &mut Launching)>) {
+    let dt = time.delta_secs();
+    for (e, mut ship, mut l) in &mut ships {
+        l.t += dt;
+        // Up off the skids, then down the lane: hard.
+        let (lift, speed) = if l.t < 0.7 { (1.2 * (1.0 - l.t / 0.7), 0.0) } else { (0.0, (40.0 * (l.t - 0.7)).min(70.0)) };
+        l.gone += speed * dt;
+        ship.vel = l.base + l.dir * speed + Vec3::Y * lift;
+        ship.ang_vel = Vec3::ZERO;
+        ship.rot_cmd = Vec3::ZERO;
+        ship.thrust = if speed > 0.0 { Vec3::NEG_Z } else { Vec3::ZERO };
+        ship.braking = false;
+        if l.gone > l.run || l.t > 6.0 {
+            ship.thrust = Vec3::ZERO;
+            commands.entity(e).remove::<Launching>();
+        }
+    }
+}
+
 /// Smoothly carries a ship from where it was caught into the cradle.
 #[derive(Component)]
 pub struct DockingMotion {
@@ -76,6 +117,8 @@ pub struct DockInfo {
     pub max_speed: f32,
     pub docked: bool,
     pub cycling: bool,
+    /// Why docking here is refused (a collar already in use).
+    pub busy: Option<&'static str>,
 }
 
 /// World-space velocity of an entity, following docking chains upward.
@@ -108,6 +151,7 @@ fn dock_control(
     mut sfx: ResMut<crate::audio::SfxQueue>,
     traffic: Query<&crate::universe::Traffic>,
     mut index: ResMut<crate::moon::PatchIndex>,
+    lanes: Query<&LaunchLane>,
 ) {
     *info = DockInfo::default();
     let (player, pparent) = *player;
@@ -142,6 +186,9 @@ fn dock_control(
         }
         sfx.play(crate::audio::Sfx::Clamp, gt.translation(), 1.0);
         commands.entity(vessel).remove::<ChildOf>().insert(world);
+        if let Ok(lane) = lanes.get(owner) {
+            commands.entity(vessel).insert(Launching { dir: owner_gt.rotation() * Vec3::Y, base: owner_vel, t: 0.0, gone: 0.0, run: lane.run });
+        }
         let Ok((mut ship, _)) = ships.get_mut(vessel) else { return };
         ship.docked = false;
         ship.vel = owner_vel + push;
@@ -149,16 +196,46 @@ fn dock_control(
         return;
     }
 
+    // One airlock makes one connection. A collar is in use when something
+    // is docked at it, or when its own ship is docked elsewhere through the
+    // airlock behind it; a ship with several collars can still use the rest.
+    let my_lock = gt.transform_point(airlock.center);
+    let occupants: Vec<Entity> = ports.iter().filter(|(_, p, ..)| !p.landing && p.entry.is_some()).filter_map(|(_, p, ..)| p.occupant).collect();
+    let mut held: Vec<Entity> = Vec::new();
+    let mut mine_busy = false;
+    for (pe, port, pgt, _, _) in &ports {
+        let Some((f, _)) = port.entry else { continue };
+        let face = pgt.transform_point(f);
+        let Some(v) = parents.get(pe).ok().and_then(|c| vessel_of(c.parent(), &is_ship, &parents)) else { continue };
+        let lock_here = |v: Entity| flown.get(v).is_ok_and(|(_, a, g, _)| g.transform_point(a.center).distance(face) < 2.0);
+        if occupants.contains(&v) && lock_here(v) {
+            held.push(pe);
+        }
+        if v == vessel && port.occupant.is_some() && face.distance(my_lock) < 2.0 {
+            mine_busy = true;
+        }
+    }
+
     let pos = gt.translation();
+    let mut refused: Option<(Option<String>, &'static str)> = None;
     for (owner, mut port, owner_gt, name, owner_deck) in &mut ports {
         if owner == vessel || !port.accepts.contains(&class) {
             continue;
         }
-        if !port.landing && port.occupant.is_some_and(|o| o != vessel) {
-            continue;
-        }
         let local = owner_gt.affine().inverse().transform_point3(pos);
         if !(local.cmpge(port.zone.0).all() && local.cmple(port.zone.1).all()) {
+            continue;
+        }
+        let why = if mine_busy {
+            Some("YOUR AIRLOCK IS IN USE")
+        } else if !port.landing && (port.occupant.is_some_and(|o| o != vessel) || held.contains(&owner)) {
+            Some("COLLAR IN USE")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            // (A free collar nearby may still take you.)
+            refused.get_or_insert((name.map(|n| n.as_str().to_uppercase()), why));
             continue;
         }
         info.in_zone = true;
@@ -191,6 +268,12 @@ fn dock_control(
                 ship.ang_vel = Vec3::ZERO;
             }
         }
+        return;
+    }
+    if let Some((name, why)) = refused {
+        info.in_zone = true;
+        info.port_name = name;
+        info.busy = Some(why);
         return;
     }
 
@@ -278,4 +361,81 @@ fn airlock_links(mut decks: Query<(Entity, &mut Deck, &GlobalTransform)>, moving
 pub fn dock_now(commands: &mut Commands, ship: Entity, owner: Entity, port: &mut DockingPort, airlock: &Airlock) {
     port.occupant = Some(ship);
     commands.entity(ship).insert((ChildOf(owner), port.clamp_for(airlock)));
+}
+
+/// Telescoping collars run out to meet a ship in their approach zone (or
+/// docked) and draw back in when there's none. Their seal goes with them:
+/// the airlock only opens once the sleeve is all the way out.
+#[allow(clippy::type_complexity)]
+pub(crate) fn telescopes(
+    time: Res<Time>,
+    mut scopes: Query<(&mut crate::ship::Telescope, &ChildOf)>,
+    mut decks: Query<&mut Deck>,
+    ports: Query<(&DockingPort, &ChildOf)>,
+    ships: Query<&GlobalTransform, (With<HullClass>, With<Ship>)>,
+    frames: Query<&GlobalTransform, Without<Ship>>,
+    mut tfs: Query<&mut Transform>,
+    mut doors: Query<&mut crate::ship::Door>,
+    player: Query<&GlobalTransform, With<crate::player::Player>>,
+) {
+    let dt = time.delta_secs();
+    let me = player.iter().next().map(|g| g.translation());
+    for (mut s, parent) in &mut scopes {
+        let level = parent.parent();
+        let first = !s.seeded;
+        if first {
+            s.seeded = true;
+            let s = &mut *s;
+            for (e, base) in &mut s.parts {
+                *base = tfs.get(*e).map(|t| t.translation).unwrap_or(Vec3::NAN);
+            }
+            s.parts.retain(|(_, b)| b.is_finite());
+        }
+        let want = ports.iter().filter(|(_, p)| p.parent() == level).any(|(port, _)| {
+            let Some((entry, _)) = port.entry else { return false };
+            if entry.distance(s.face) > 0.6 {
+                return false;
+            }
+            if port.occupant.is_some() {
+                return true;
+            }
+            let Ok(gt) = frames.get(level) else { return false };
+            let inv = gt.affine().inverse();
+            ships.iter().any(|g| {
+                let l = inv.transform_point3(g.translation());
+                l.cmpge(port.zone.0).all() && l.cmple(port.zone.1).all()
+            })
+        });
+        // (Nor does it draw in round someone standing in it.)
+        let inside = me.zip(frames.get(level).ok()).is_some_and(|(m, gt)| {
+            let l = gt.affine().inverse().transform_point3(m);
+            let along = (l - s.face).dot(s.out.normalize_or_zero());
+            let across = (l - s.face).reject_from(s.out.normalize_or_zero()).xz().length();
+            along > -s.out.length() + 0.2 && along < 0.5 && across < 1.2 && l.y.abs() < 3.0
+        });
+        let want = want || inside;
+        let target = if want { 1.0 } else { 0.0 };
+        if s.t == target && !first {
+            continue;
+        }
+        s.t += (target - s.t).clamp(-dt * 0.5, dt * 0.5);
+        let e = s.t * s.t * (3.0 - 2.0 * s.t);
+        let off = -s.out * (1.0 - e);
+        for (part, base) in &s.parts {
+            if let Ok(mut tf) = tfs.get_mut(*part) {
+                tf.translation = *base + off;
+            }
+        }
+        for (d, base) in &s.doors {
+            if let Ok(mut door) = doors.get_mut(*d) {
+                door.closed = *base + off;
+            }
+        }
+        if let Ok(mut deck) = decks.get_mut(level) {
+            if let Some(a) = deck.airlocks.get_mut(s.airlock) {
+                a.center = s.face + off;
+                a.rect = Rect::from_corners(s.rect.min + off.xz(), s.rect.max + off.xz());
+            }
+        }
+    }
 }

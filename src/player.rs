@@ -375,7 +375,9 @@ fn cursor_grab(
     if controls.scripted {
         return;
     }
-    let want = if keys.just_pressed(KeyCode::Escape) || !window.focused {
+    // (Test runs, BTF_LIVE, often have no focus: they keep a grab they're given.)
+    let unfocused = !window.focused && std::env::var_os("BTF_LIVE").is_none();
+    let want = if keys.just_pressed(KeyCode::Escape) || unfocused {
         false
     } else if mouse.just_pressed(MouseButton::Left) {
         true
@@ -396,6 +398,8 @@ fn interact(
     parents: Query<&ChildOf>,
     mut controls: ResMut<Controls>,
     mut player: Single<(Entity, &mut Player, &mut Transform, &ChildOf)>,
+    lanes: Query<(&crate::docking::LaunchLane, &crate::docking::DockingPort, &ChildOf)>,
+    seat_only: Query<(&crate::fleet::jet::SeatOnly, &crate::ship::Ship, Option<&ChildOf>)>,
 ) {
     let (player_e, ref mut p, ref mut tf, parent) = *player;
     let deck_e = parent.parent();
@@ -403,8 +407,11 @@ fn interact(
     controls.near_chair = None;
     controls.near_hatch = None;
     // A hatch works when the deck on the other end is docked to this one.
+    // (Or another deck of the same vessel: a ladder between its levels.)
     let linked = |target: Entity| {
-        parents.get(target).is_ok_and(|c| c.parent() == deck_e) || parents.get(deck_e).is_ok_and(|c| c.parent() == target)
+        parents.get(target).is_ok_and(|c| c.parent() == deck_e)
+            || parents.get(deck_e).is_ok_and(|c| c.parent() == target)
+            || parents.get(target).ok().zip(parents.get(deck_e).ok()).is_some_and(|(a, b)| a.parent() == b.parent())
     };
     let mut hatch_use = None;
     if p.mode == Mode::Walking {
@@ -413,6 +420,17 @@ fn interact(
             if linked(target) && Vec2::new(tf.translation.x - h.pos.x, tf.translation.z - h.pos.z).length() < 1.0 {
                 controls.near_hatch = Some(h.label);
                 hatch_use = Some((target, h.arrive));
+            }
+        }
+    }
+    // A hangar fighter parked here: climb straight into its seat.
+    let mut board = None;
+    if p.mode == Mode::Walking {
+        for (lane, port, pc) in &lanes {
+            let Some(f) = port.occupant.filter(|_| pc.parent() == deck_e) else { continue };
+            if Vec2::new(tf.translation.x - lane.pad.x, tf.translation.z - lane.pad.z).length() < lane.reach && seat_only.contains(f) {
+                controls.near_hatch = Some("CLIMB INTO THE FIGHTER");
+                board = Some(f);
             }
         }
     }
@@ -434,6 +452,20 @@ fn interact(
     if !keys.just_pressed(KeyCode::KeyF) {
         return;
     }
+    if let (Some(f), None) = (board, controls.near_chair) {
+        if let Ok((so, ..)) = seat_only.get(f) {
+            commands.entity(player_e).insert(ChildOf(f));
+            p.mode = Mode::Piloting;
+            p.seat = so.seat;
+            p.yaw = 0.0;
+            p.body_yaw = 0.0;
+            p.pitch = 0.0;
+            tf.translation = so.seat;
+            controls.aim = Vec2::ZERO;
+            controls.near_hatch = None;
+            return;
+        }
+    }
     if let (Some((target, arrive)), None) = (hatch_use, controls.near_chair) {
         commands.entity(player_e).insert(ChildOf(target));
         tf.translation = arrive;
@@ -449,6 +481,17 @@ fn interact(
             p.pitch = 0.0;
             tf.translation = chair;
             controls.aim = Vec2::ZERO;
+        }
+        (Mode::Piloting, _) if seat_only.contains(deck_e) => {
+            // Out of a hangar fighter only onto the pad it's parked on.
+            let Ok((_, ship, holder)) = seat_only.get(deck_e) else { return };
+            let Some((lane, _, level)) = holder.filter(|_| ship.docked).and_then(|c| lanes.get(c.parent()).ok()) else { return };
+            commands.entity(player_e).insert(ChildOf(level.parent()));
+            p.mode = Mode::Walking;
+            tf.translation = lane.exit;
+            let d = lane.pad - lane.exit;
+            p.yaw = (-d.x).atan2(-d.z);
+            p.body_yaw = p.yaw;
         }
         (Mode::Piloting, _) => {
             p.mode = Mode::Walking;
@@ -560,7 +603,10 @@ fn walk(
             continue;
         }
         let op = parents.get(other_e).ok().map(|c| c.parent());
-        let attached = op == Some(deck_e) || (op.is_some() && op == here_parent);
+        // (Or a craft parked on a pad of this deck: its decks sit a few
+        // parents down from this one.)
+        let parked = std::iter::successors(op, |e| parents.get(*e).ok().map(|c| c.parent())).take(4).any(|e| e == deck_e);
+        let attached = parked || (op.is_some() && op == here_parent);
         if !attached {
             continue;
         }

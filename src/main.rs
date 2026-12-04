@@ -18,6 +18,9 @@ mod detail;
 mod derelict;
 mod docking;
 mod fighter;
+mod fleet;
+#[cfg(feature = "explorer")]
+mod explorer;
 mod gear;
 mod guns;
 mod humanoid;
@@ -71,7 +74,11 @@ pub fn assets_dir() -> std::path::PathBuf {
 }
 
 fn main() {
-    App::new()
+    if cfg!(not(feature = "explorer")) && std::env::args().any(|a| a == "--explore") {
+        eprintln!("--explore needs the ship explorer: cargo run --release --features explorer -- --explore");
+    }
+    let mut app = App::new();
+    app
         // A command on something already gone (eaten, blown up) is a warning, not a crash.
         .set_error_handler(bevy::ecs::error::warn)
         .add_plugins(
@@ -104,6 +111,7 @@ fn main() {
         .add_plugins(pace::PacePlugin)
         .add_plugins(sites::SitesPlugin)
         .add_plugins(clothes::ClothesPlugin)
+        .add_plugins(fleet::FleetPlugin)
         .add_plugins(critters::CrittersPlugin)
         .add_plugins(skins::SkinsPlugin)
         .add_plugins(customize::CustomizePlugin)
@@ -136,6 +144,8 @@ fn main() {
             gear::GearPlugin,
             map::MapPlugin,
             debug::DebugPlugin,
-        ))
-        .run();
+        ));
+    #[cfg(feature = "explorer")]
+    app.add_plugins(explorer::ExplorerPlugin);
+    app.run();
 }

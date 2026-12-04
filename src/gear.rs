@@ -394,7 +394,17 @@ fn pickup(
     }
 }
 
-fn gear_keys(keys: Res<ButtonInput<KeyCode>>, controls: Res<Controls>, shop: Res<crate::bazaar::ShopUi>, mut gear: ResMut<Gear>) {
+fn gear_keys(keys: Res<ButtonInput<KeyCode>>, controls: Res<Controls>, shop: Res<crate::bazaar::ShopUi>, mut gear: ResMut<Gear>, mut debug_item: Local<bool>, piloting: Option<Single<&crate::player::Player>>) {
+    // (Debug: BTF_ITEM=2 starts you holding the pistol, 4 the carbine.)
+    if !*debug_item {
+        *debug_item = true;
+        match std::env::var("BTF_ITEM").as_deref() {
+            Ok("2") => gear.item = Item::Pistol,
+            Ok("3") => gear.item = Item::Scanner,
+            Ok("4") => gear.item = Item::Carbine,
+            _ => {}
+        }
+    }
     if controls.scripted || shop.open.is_some() {
         return;
     }
@@ -415,7 +425,8 @@ fn gear_keys(keys: Res<ButtonInput<KeyCode>>, controls: Res<Controls>, shop: Res
             gear.scan_progress = 0.0;
         }
     }
-    if keys.just_pressed(KeyCode::KeyL) {
+    // (At a helm, L is the ship's lights, not your lamp.)
+    if keys.just_pressed(KeyCode::KeyL) && !piloting.is_some_and(|p| p.mode == crate::player::Mode::Piloting) {
         gear.flashlight = !gear.flashlight;
     }
 }

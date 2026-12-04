@@ -86,6 +86,14 @@ impl Role {
 /// big it's drawn (its seat should meet a seated person).
 pub(crate) const CHAIR_FACING: f32 = 0.0;
 pub(crate) const CHAIR_SCALE: f32 = 0.85;
+/// Seated, a person's hips sit this far behind their feet (the seated clips'
+/// pelvis offset): someone in a seat is placed this far forward of its
+/// middle so they sit on it rather than in its backrest.
+pub(crate) const SEAT_REACH: f32 = 0.33;
+
+/// Sitting down (in a seat that's really there).
+#[derive(Component)]
+pub struct Seated;
 
 /// Where a boarded ship's gangway meets its hull, and its captain's chair.
 #[derive(Component)]
@@ -315,7 +323,13 @@ fn fit_out(
         let mut pilot = None;
         for (c, (role, at, yaw)) in crew.into_iter().enumerate() {
             let species = pick(r(30 + c as i32));
-            let who = spawn_person(&mut commands, &mut meshes, &mut materials, ship, species, at, yaw, 3000 + k as i32 * 11 + c as i32);
+            let sits = matches!(role, Role::Pilot | Role::Passenger);
+            let fwd = Quat::from_rotation_y(yaw) * Vec3::NEG_Z;
+            let place = if sits { at + fwd * SEAT_REACH } else { at };
+            let who = spawn_person(&mut commands, &mut meshes, &mut materials, ship, species, place, yaw, 3000 + k as i32 * 11 + c as i32);
+            if sits {
+                commands.entity(who).insert(Seated);
+            }
             commands.entity(who).insert((role, crate::gear::Scannable::new(role.title(), "Ship's crew, going about their work.", 1.2)));
             if role == Role::Pilot {
                 commands.entity(who).insert(AtConsole);
