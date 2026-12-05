@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use super::{
-    ancient::{gate, glyphs, iris, lens, terraces},
+    ancient::{gate, glyphs, iris, terraces},
     deco::{along, make_flyable, Ext},
     hull::{fin, k, Hull, Volume},
     ixil::{carapace, compound_eye, elytra, mandibles, vents},
@@ -383,22 +383,23 @@ pub fn ixil_runabout(cx: &mut Ctx, at: Transform) -> Built {
 // ---------------------------------------------------------------- Ancients
 
 /// THE SPLINTER: an Ancient fighter, sized for one of them, so it's as big
-/// as a Concord freighter's crew section: a faceted stone dart, a lens for
-/// a gun, a gate astern. Dead in the water.
+/// as a Concord freighter's crew section: a faceted stone block, a glass
+/// lens in its brow, a gate astern. Dead in the water.
 pub fn ancient_fighter(cx: &mut Ctx, at: Transform) -> Built {
     let kit = cx.fa.kit(Race::Ancient).clone();
-    let body = Volume::new(&[k(-26.0, 0.4, 0.4, 4.2), k(-18.0, 5.0, 5.0, 4.2), k(-10.0, 7.2, 6.6, 4.2), k(8.0, 6.8, 6.4, 4.2), k(18.0, 2.0, 2.0, 4.2)], 2.2).faceted(8);
+    // (A short blunt prow, the cockpit in its brow behind the lens.)
+    let body = Volume::new(&[k(-12.5, 4.8, 4.6, 4.2), k(-10.5, 7.0, 6.5, 4.2), k(8.0, 6.8, 6.4, 4.2), k(18.0, 2.0, 2.0, 4.2)], 2.2).faceted(8);
     let hull = Hull::new(vec![body.clone()]);
     let lv = Level::new(&kit, 0.0, -10.0).h(7.8).cw(3.0).bow_win().hall(r(Cockpit, 8.0)).hall(r(Airlock, 10.0).lock(1));
     let spec = Spec { name: "THE SPLINTER", title: "ANCIENT FIGHTER", blurb: "A fighter, for one of them. Its seat is built for something that sat folded, like a mantis. The guns still have a charge in them.", hull: hull.clone(), levels: vec![lv], abandoned: true, crew: 0, seed: 511, flyable: true };
     let built = build(cx, &kit, &spec, at, ANCIENT);
     let mut x = Ext::new(&kit, &built);
     let glow = iris(cx, 0.6);
-    // Its gun: a lens in the nose. On its back, a stepped canopy; swept stone
-    // vanes low on either side; the gate astern.
-    lens(&mut x, Vec3::new(0.0, 4.2, -24.0), Vec3::new(0.0, 0.0, -1.0), 2.6, &glow);
-    terraces(&mut x, &body, -12.0, 2.0, 2, 1.2, 7.0);
-    glyphs(&mut x, &body, -20.0, 16.0, &[0.3, PI - 0.3, -0.7, PI + 0.7], 5.0, 511);
+    // Its brow: the lens, glass, the cockpit looking out through it. On
+    // its back, a stepped canopy; swept stone vanes low on either side;
+    // the gate astern.
+    terraces(&mut x, &body, -8.0, 4.0, 2, 1.2, 7.0);
+    glyphs(&mut x, &body, -9.0, 16.0, &[0.3, PI - 0.3, -0.7, PI + 0.7], 5.0, 511);
     for s in [-1.0f32, 1.0] {
         // (Low, under the lock's collar.)
         x.add(fin(Vec3::new(s * (hull.skin_x(4.0, -1.7) - 0.4), -1.7, 4.0), 16.0, Vec3::new(s * 15.0, -2.6, 12.0), 5.0, 0.9), &kit.hull, Transform::default());
@@ -407,6 +408,7 @@ pub fn ancient_fighter(cx: &mut Ctx, at: Transform) -> Built {
     // It still answers a hand on the controls: its drive is a pale light in
     // the stern, under the gate.
     x.nozzle(Vec3::new(0.0, 4.2, 18.2), 1.6);
+    super::ancient::glass_eyes(cx, &x, &[(0.0, 3.2, 3.6)], &[&glow]);
     x.finish(cx, true);
     make_flyable(cx, &built, &hull, "THE SPLINTER", ancient_thr(1.0));
     built
@@ -416,24 +418,27 @@ pub fn ancient_fighter(cx: &mut Ctx, at: Transform) -> Built {
 /// across a vault. Nobody knows what the second seat was for.
 pub fn ancient_boat(cx: &mut Ctx, at: Transform) -> Built {
     let kit = cx.fa.kit(Race::Ancient).clone();
-    let body = Volume::new(&[k(-30.0, 0.5, 0.5, 4.5), k(-22.0, 6.0, 5.5, 4.5), k(-12.0, 8.0, 7.0, 4.5), k(12.0, 8.0, 7.0, 4.5), k(22.0, 5.0, 4.5, 4.5), k(28.0, 0.6, 0.6, 4.5)], 2.2).faceted(6);
+    // (A short blunt prow; the cockpit in its brow looks out through a
+    // pair of lenses, side by side.)
+    let body = Volume::new(&[k(-14.5, 6.6, 5.6, 4.5), k(-12.5, 8.4, 7.0, 4.5), k(12.0, 8.0, 7.0, 4.5), k(22.0, 5.0, 4.5, 4.5), k(28.0, 0.6, 0.6, 4.5)], 2.2).faceted(6);
     let hull = Hull::new(vec![body.clone()]);
     let lv = Level::new(&kit, 0.0, -12.0).h(8.2).cw(3.0).bow_win().hall(r(Cockpit, 9.0)).hall(r(Vault, 10.0).lock(-1)).hall(r(Machine, 6.0));
     let spec = Spec { name: "THE PAIRED", title: "ANCIENT TWO-SEAT BOAT", blurb: "A boat for two of them, side by side. One seat has been worn smooth. The other was never used.", hull: hull.clone(), levels: vec![lv], abandoned: true, crew: 0, seed: 512, flyable: true };
     let built = build(cx, &kit, &spec, at, ANCIENT);
     let mut x = Ext::new(&kit, &built);
-    // Two lenses, one each side of the brow, never lit at the same time.
+    // Two glass lenses side by side in the brow, their rims never lit at
+    // the same time.
     let (ga, gb) = (iris(cx, 0.0), iris(cx, PI));
-    lens(&mut x, Vec3::new(-6.4, 7.0, -18.0), Vec3::new(-1.0, 0.6, -0.6), 2.4, &ga);
-    lens(&mut x, Vec3::new(6.4, 7.0, -18.0), Vec3::new(1.0, 0.6, -0.6), 2.4, &gb);
     terraces(&mut x, &body, -4.0, 14.0, 2, 1.6, 10.0);
-    glyphs(&mut x, &body, -24.0, 24.0, &[0.1, PI - 0.1, -0.8, PI + 0.8], 6.0, 512);
+    glyphs(&mut x, &body, -11.0, 24.0, &[0.1, PI - 0.1, -0.8, PI + 0.8], 6.0, 512);
     gate(&mut x, &body, 22.0, 11.0, 1.6);
     for s in [-1.0f32, 1.0] {
         // (Aft of the lock.)
-        x.add(fin(Vec3::new(s * 7.0, 4.0, 11.0), 12.0, Vec3::new(s * (16.0 + 4.0 * s), -4.0, 26.0), 4.0, 0.8), &kit.hull_dark, Transform::default());
+        x.add(fin(Vec3::new(s * 7.0, 4.0, 11.0), 12.0, Vec3::new(s * 18.0, -4.0, 26.0), 4.0, 0.8), &kit.hull_dark, Transform::default());
     }
     x.nozzle(Vec3::new(0.0, 4.5, 28.4), 1.8);
+    // (Two lenses run together, so the helm, between them, sees straight out.)
+    super::ancient::glass_eyes(cx, &x, &[(-2.2, 2.7, 2.8), (2.2, 2.7, 2.8)], &[&ga, &gb]);
     x.finish(cx, true);
     make_flyable(cx, &built, &hull, "THE PAIRED", ancient_thr(0.8));
     built

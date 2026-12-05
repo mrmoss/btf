@@ -46,6 +46,7 @@ impl Plugin for ExplorerPlugin {
             return;
         }
         app.init_resource::<Ex>()
+            .insert_resource(crate::fleet::arms::TestRange)
             .add_systems(Startup, (lineup.after(crate::fleet::spawn_fleet), setup_ui))
             .add_systems(Update, (script.before(crate::player::PlayerSet), input, labels, panel, blueprint, markers, click).chain())
             .add_systems(PostUpdate, camera.before(TransformSystems::Propagate));
@@ -249,6 +250,7 @@ fn board(commands: &mut Commands, player: (Entity, &mut Transform, &mut Player),
     p.mode = Mode::Walking;
     if let Some(a) = at {
         tf.translation = Vec3::new(a.x, 0.0, a.y);
+        p.yaw = 0.0;
     } else if let Some(a) = deck.airlocks.first() {
         tf.translation = a.center - a.outward * 3.5;
         tf.translation.y = 0.0;
@@ -264,6 +266,22 @@ fn board(commands: &mut Commands, player: (Entity, &mut Transform, &mut Player),
 /// The deck to board a ship at: the one with a collar, else the first.
 /// Fleet decks (never the player's own transform).
 type Decks<'w, 's> = Query<'w, 's, (&'static Deck, &'static Transform), (With<FleetLevel>, Without<Player>)>;
+
+/// Where to board a ship: on its bridge, just behind the helm (facing
+/// forward), else in its collar.
+fn go_aboard(commands: &mut Commands, player: (Entity, &mut Transform, &mut Player), ship: Entity, kids: &Query<&Children>, decks: &Decks) -> bool {
+    let helm = kids.get(ship).ok().and_then(|k| k.iter().find_map(|l| decks.get(l).ok().filter(|(d, _)| !d.chairs.is_empty()).map(|(d, _)| (l, d))));
+    if let Some((le, deck)) = helm {
+        let c = deck.chairs[0];
+        board(commands, player, le, deck, Some(Vec2::new(c.x, c.z + 0.9)));
+        return true;
+    }
+    if let Some((le, deck)) = entry_deck(ship, kids, decks) {
+        board(commands, player, le, deck, None);
+        return true;
+    }
+    false
+}
 
 fn entry_deck<'a>(ship: Entity, kids: &Query<&Children>, decks: &'a Decks) -> Option<(Entity, &'a Deck)> {
     let levels: Vec<(Entity, &Deck)> = kids.get(ship).ok()?.iter().filter_map(|k| decks.get(k).ok().map(|(d, _)| (k, d))).collect();
@@ -315,10 +333,8 @@ fn input(
         } else if aboard(player.3.parent(), &parents, &fleet).is_none() {
             // Nowhere to walk yet: go aboard the selection.
             if let Some((e, ..)) = ex.list.get(ex.sel).copied() {
-                if let Some((le, deck)) = entry_deck(e, &kids, &decks) {
-                    let (pe, ref mut tf, ref mut p, _) = *player;
-                    board(&mut commands, (pe, tf, p), le, deck, None);
-                }
+                let (pe, ref mut tf, ref mut p, _) = *player;
+                go_aboard(&mut commands, (pe, tf, p), e, &kids, &decks);
             }
         }
     }
@@ -362,9 +378,8 @@ fn input(
         }
         if keys.just_pressed(KeyCode::Enter) {
             if let Some((e, ..)) = ex.list.get(ex.sel).copied() {
-                if let Some((le, deck)) = entry_deck(e, &kids, &decks) {
-                    let (pe, ref mut tf, ref mut p, _) = *player;
-                    board(&mut commands, (pe, tf, p), le, deck, None);
+                let (pe, ref mut tf, ref mut p, _) = *player;
+                if go_aboard(&mut commands, (pe, tf, p), e, &kids, &decks) {
                     set_overview(false, &mut ex, &mut controls, &mut cursor);
                     ex.blueprint = false;
                 }
@@ -382,9 +397,8 @@ fn input(
         let cur = aboard(player.3.parent(), &parents, &fleet).and_then(|s| ex.list.iter().position(|(e, ..)| *e == s)).unwrap_or(ex.sel);
         ex.sel = if keys.just_pressed(KeyCode::F4) { (cur + 1) % n } else { (cur + n - 1) % n };
         if let Some((e, ..)) = ex.list.get(ex.sel).copied() {
-            if let Some((le, deck)) = entry_deck(e, &kids, &decks) {
-                let (pe, ref mut tf, ref mut p, _) = *player;
-                board(&mut commands, (pe, tf, p), le, deck, None);
+            let (pe, ref mut tf, ref mut p, _) = *player;
+            if go_aboard(&mut commands, (pe, tf, p), e, &kids, &decks) {
                 ex.bp_ship = None;
             }
         }
@@ -496,7 +510,7 @@ fn panel(
     if ex.overview {
         s += "arrows / [ ]  pick   PgUp/PgDn  race   Home  all\ndrag  orbit   wheel  zoom   ENTER  board\nF2  blueprint   F1  walk\n\n";
     } else {
-        s += "F1  overview   F2  blueprint   F3/F4  prev/next ship\nF5  to the helm seat (then F to fly)\n\n";
+        s += "F1  overview   F2  blueprint   F3/F4  prev/next ship\nF5  to the helm seat (then F to fly)\nat the helm: T turrets loose (drones to shoot)\n\n";
     }
     let cur = ex.list.get(ex.sel).map(|x| x.1);
     s += &RACES.iter().map(|r| if Some(*r) == cur { format!("[{}]", race_name(*r)) } else { race_name(*r).to_string() }).collect::<Vec<_>>().join(" ");
@@ -733,6 +747,7 @@ fn script(time: Res<Time>, mut controls: ResMut<Controls>, mut mouse: ResMut<But
                 "Enter" => KeyCode::Enter,
                 "Home" => KeyCode::Home,
                 "B" => KeyCode::KeyB,
+                "T" => KeyCode::KeyT,
                 "F" => KeyCode::KeyF,
                 // (W is held for three seconds: thrust.)
                 "W" => KeyCode::KeyW,

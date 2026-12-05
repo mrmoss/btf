@@ -183,7 +183,7 @@ fn helm_weapons(
             MeshMaterial3d(oa.bomb_mat.clone()),
             Transform::from_translation(at).with_rotation(gt.rotation() * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
         ));
-        sfx.play(Sfx::Clamp, at, 0.6);
+        sfx.play_on(Sfx::Mine, at, 1.0, vessel);
     }
     if freighter && controls.grabbed && mouse.pressed(MouseButton::Left) && armory.gun_cool <= 0.0 {
         armory.gun_cool = 0.15;
@@ -194,7 +194,7 @@ fn helm_weapons(
             let e = fire_carried(&mut commands, &bullets, None, from, dir * 800.0, ship.vel, 4.0, Some(vessel), true);
             commands.entity(e).insert(Blast(3.0));
         }
-        sfx.play(Sfx::Cannon, gt.translation(), 1.0);
+        sfx.play_on(Sfx::Driver, gt.translation(), 1.2, vessel);
     }
     if !station {
         return;
@@ -212,7 +212,7 @@ fn helm_weapons(
                     let dir = (aim - from).normalize_or(Vec3::NEG_Z);
                     let e = fire_carried(&mut commands, &bullets, None, from, dir * 1200.0, ship.vel, 12.0, Some(vessel), true);
                     commands.entity(e).insert(Blast(14.0));
-                    sfx.play(Sfx::Cannon, from, 4.0);
+                    sfx.play_on(Sfx::Cannon, from, 3.0, vessel);
                 }
             }
             armory.next += 1;
@@ -224,8 +224,7 @@ fn helm_weapons(
         let dir = gt.rotation() * Vec3::NEG_Z;
         let e = fire_carried(&mut commands, &bullets, None, from, dir * 2500.0, ship.vel, 200.0, Some(vessel), true);
         commands.entity(e).insert((Blast(60.0), Transform::from_translation(from).looking_to(dir, Vec3::Y).with_scale(Vec3::new(2.0, 2.0, 30.0))));
-        sfx.play(Sfx::Cannon, from, 10.0);
-        sfx.play(Sfx::Gate, from, 3.0);
+        sfx.play_on(Sfx::Rail, from, 4.0, vessel);
     }
 }
 
@@ -298,7 +297,7 @@ fn explode(
     mut attacks: ResMut<crate::combat::Attacks>,
     spheres: Query<(&HitSphere, &GlobalTransform)>,
     bleeders: Query<(), With<Bleeds>>,
-    parents: Query<&ChildOf>,
+    (parents, ships): (Query<&ChildOf>, Query<(), With<crate::ship::Ship>>),
     player: Single<(Entity, &GlobalTransform), With<Player>>,
 ) {
     let Some(oa) = oa else { return };
@@ -312,7 +311,12 @@ fn explode(
             Transform::from_translation(at).with_scale(Vec3::splat(radius * 0.2)),
             NotShadowCaster,
         ));
-        sfx.play(Sfx::Cannon, at, 2.0 + radius * 0.15);
+        // (A ship's shell bursting out in space makes no sound but on the
+        // hulls it hits; anything else is heard as usual.)
+        let in_space = source.is_some_and(|s| ships.contains(s));
+        if !in_space {
+            sfx.play(Sfx::Cannon, at, 2.0 + radius * 0.15);
+        }
         // Area damage, once per creature.
         let mut struck: Vec<Entity> = Vec::new();
         for (s, gt) in &spheres {
@@ -323,6 +327,9 @@ fn explode(
             if d < radius {
                 struck.push(s.owner);
                 let amount = power * (1.0 - d.max(0.0) / radius);
+                if in_space {
+                    sfx.play_on(Sfx::Hull, at, 1.0 + amount * 0.02, s.owner);
+                }
                 damage.0.push((s.owner, amount));
                 if let Some(src) = source {
                     attacks.0.push((s.owner, src, amount));

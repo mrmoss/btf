@@ -17,7 +17,7 @@ impl Plugin for ProjectilePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Gore>()
             .add_systems(Startup, setup)
-            .add_systems(Update, (fly_bullets, spray_gore, fall_droplets, fade_flashes).chain().after(crate::player::PlayerSet).after(crate::ship::ShipSim));
+            .add_systems(Update, (fly_bullets, spray_gore, fall_droplets, fade_flashes, fade_bursts).chain().after(crate::player::PlayerSet).after(crate::ship::ShipSim));
     }
 }
 
@@ -43,6 +43,15 @@ struct Droplet {
 
 #[derive(Component)]
 struct Flash(f32, Vec3);
+
+/// A hit's flare out in space: swells fast, fades, and is drawn no smaller
+/// than a few pixels however far off.
+#[derive(Component)]
+struct Burst {
+    t: f32,
+    life: f32,
+    size: f32,
+}
 
 #[derive(Component)]
 struct Splat(u32);
@@ -167,7 +176,7 @@ fn fly_bullets(
     mut damage: ResMut<DamageQueue>,
     mut gore: ResMut<Gore>,
     mut sfx: ResMut<SfxQueue>,
-    mut bullets: Query<(Entity, &mut Bullet, &mut Transform, Option<&ChildOf>, Option<&Blast>)>,
+    mut bullets: Query<(Entity, &mut Bullet, &mut Transform, Option<&ChildOf>, Option<&Blast>, Option<&MeshMaterial3d<StandardMaterial>>)>,
     mut booms: ResMut<crate::ordnance::Explosions>,
     frames: Query<&GlobalTransform>,
     decks: Query<(Entity, &Deck, &GlobalTransform, Option<&ChildOf>)>,
@@ -180,7 +189,7 @@ fn fly_bullets(
 ) {
     let Some(a) = a else { return };
     let dt = time.delta_secs();
-    for (e, mut b, mut tf, parent, blast) in &mut bullets {
+    for (e, mut b, mut tf, parent, blast, mat) in &mut bullets {
         b.life -= dt;
         if b.life <= 0.0 {
             commands.entity(e).despawn();
@@ -222,6 +231,7 @@ fn fly_bullets(
             }
         }
         // Anything solid in space (only for shots fired out in space).
+        let mut struck: Option<Entity> = None;
         if hit.is_none() && deck_e.is_none() {
             for (c, gt) in &colliders {
                 if Some(c.owner) == b.shooter {
@@ -233,6 +243,7 @@ fn fly_bullets(
                         println!("SHOTLOG early hit: collider owner {:?} (shooter {:?}) shape {:?}", c.owner, b.shooter, c.shape);
                     }
                     hit = Some((seg_len, None, n));
+                    struck = Some(c.owner);
                     break;
                 }
             }
@@ -261,15 +272,36 @@ fn fly_bullets(
                     gore.0.push((at, -dir * 0.6 + Vec3::Y * 0.5, if b.heavy { 26 } else { 10 }, floor));
                     sfx.play(Sfx::Flesh, at, 1.0);
                 } else {
-                    sfx.play(Sfx::Metal, at, if b.heavy { 1.6 } else { 0.7 });
+                    if deck_e.is_some() {
+                        sfx.play(Sfx::Metal, at, if b.heavy { 1.6 } else { 0.7 });
+                    } else if let Some(o) = owner.or(struck) {
+                        // Out in space, a hit is only heard aboard what it hit.
+                        sfx.play_on(Sfx::Hull, at, if b.heavy { 1.8 } else { 0.6 }, o);
+                    }
+                    // Out in space, a hit flares where it lands, in the shot's
+                    // own colour, big enough to see from far off (shells
+                    // burst on their own).
+                    let open = deck_e.is_none();
+                    if open && blast.is_none() {
+                        let m = mat.map(|m| m.0.clone()).unwrap_or_else(|| a.spark.clone());
+                        let size = if b.heavy { 3.2 } else { 1.8 } * (b.damage / 6.0).clamp(0.7, 1.6);
+                        commands.spawn((
+                            Burst { t: 0.0, life: 0.35, size },
+                            Mesh3d(a.drop.clone()),
+                            MeshMaterial3d(m),
+                            PointLight { color: Color::srgb(1.0, 0.85, 0.6), intensity: 6.0e5 * size, range: 25.0 * size, ..default() },
+                            Transform::from_translation(at + n * 0.3).with_scale(Vec3::splat(size * 0.3)),
+                            NotShadowCaster,
+                        ));
+                    }
                     // Sparks.
-                    for k in 0..6 {
+                    for k in 0..if open { 10 } else { 6 } {
                         let j = Vec3::new((k as f32 * 2.3).sin(), (k as f32 * 1.7).cos(), (k as f32 * 3.1).sin()) * 0.5;
                         commands.spawn((
-                            Droplet { vel: (n + j) * 6.0, life: 0.25 },
+                            Droplet { vel: (n + j) * if open { 18.0 } else { 6.0 }, life: if open { 0.4 } else { 0.25 } },
                             Mesh3d(a.drop.clone()),
                             MeshMaterial3d(a.spark.clone()),
-                            Transform::from_translation(at).with_scale(Vec3::splat(if b.heavy { 0.15 } else { 0.02 })),
+                            Transform::from_translation(at).with_scale(Vec3::splat(if open { if b.heavy { 0.4 } else { 0.22 } } else if b.heavy { 0.15 } else { 0.02 })),
                             NotShadowCaster,
                         ));
                     }
@@ -368,5 +400,21 @@ fn fade_flashes(mut commands: Commands, time: Res<Time>, mut q: Query<(Entity, &
         if f.0 <= 0.0 {
             commands.entity(e).despawn();
         }
+    }
+}
+
+fn fade_bursts(mut commands: Commands, time: Res<Time>, camera: Query<&GlobalTransform, With<crate::player::PlayerCamera>>, mut q: Query<(Entity, &mut Burst, &mut Transform, &mut PointLight)>) {
+    let eye = camera.iter().next().map(|g| g.translation());
+    for (e, mut b, mut tf, mut light) in &mut q {
+        b.t += time.delta_secs();
+        let k = b.t / b.life;
+        if k >= 1.0 {
+            commands.entity(e).despawn();
+            continue;
+        }
+        let far = eye.map_or(1.0, |c| (c.distance(tf.translation) * 0.006).max(1.0));
+        let swell = (k * 5.0).min(1.0) * (1.0 - k).sqrt();
+        tf.scale = Vec3::splat(b.size * far * (0.3 + 0.7 * swell));
+        light.intensity = 6.0e5 * b.size * (1.0 - k) * (1.0 - k);
     }
 }

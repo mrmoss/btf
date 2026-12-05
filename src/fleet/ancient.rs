@@ -122,25 +122,142 @@ pub(super) fn terraces(x: &mut Ext, v: &Volume, z0: f32, z1: f32, steps: usize, 
     }
 }
 
-/// The great lens: a disc of light `r` across set deep in a square stone
-/// frame at `at`, facing `n`.
-pub(super) fn lens(x: &mut Ext, at: Vec3, n: Vec3, r: f32, iris: &Handle<StandardMaterial>) {
-    lens_of(x, at, n, r, iris, false);
-}
-
 /// A great lens of glass, the bridge's window behind it: the light only a
 /// ring round its rim, nothing solid in the middle.
 pub(super) fn glass_lens(x: &mut Ext, at: Vec3, n: Vec3, r: f32, iris: &Handle<StandardMaterial>) {
-    lens_of(x, at, n, r, iris, true);
+    lens_of(x, at, n, r, iris, true, true);
 }
 
-fn lens_of(x: &mut Ext, at: Vec3, n: Vec3, r: f32, iris: &Handle<StandardMaterial>, glass: bool) {
+/// A small craft's lenses: round ports set into its prow. The stone of the
+/// prow is laid over the bow window, open only through each lens (`eyes`:
+/// centre x, y and radius, on the prow's face), and each lens's rim and
+/// ring of light sit right in the stone round its glass: from the seat you
+/// look out through the round glass, nothing floating in front of it.
+pub(super) fn glass_eyes(cx: &mut Ctx, x: &Ext, eyes: &[(f32, f32, f32)], irises: &[&Handle<StandardMaterial>]) {
+    let bows: Vec<(Vec3, Vec2)> = x.windows.iter().filter(|(_, o, _)| o.z < -0.7).map(|(c, _, h)| (*c, *h)).collect();
+    // The prow's face (the skin the bow windows come out through).
+    let face = bows.iter().map(|(c, _)| c.z).fold(f32::INFINITY, f32::min);
+    let face = if face.is_finite() { face } else { -1.0 };
+    let (stone, dark, pane) = (x.kit.hull.clone(), x.kit.hull_dark.clone(), x.kit.outer_pane.clone());
+    // The stone over the windows, strip by strip, open through the lenses.
+    if !bows.is_empty() {
+        let lo = bows.iter().fold(Vec2::splat(f32::MAX), |a, (c, h)| a.min(c.xy() - *h)) - Vec2::splat(0.3);
+        let hi = bows.iter().fold(Vec2::splat(f32::MIN), |a, (c, h)| a.max(c.xy() + *h)) + Vec2::splat(0.3);
+        let (mut pos, mut nrm, mut uv, mut idx) = (Vec::<[f32; 3]>::new(), Vec::<[f32; 3]>::new(), Vec::<[f32; 2]>::new(), Vec::<u32>::new());
+        let mut quad = |a: Vec2, b: Vec2| {
+            for (z, n) in [(face - 0.04, -1.0f32), (face - 0.01, 1.0)] {
+                let base = pos.len() as u32;
+                for p in [Vec2::new(a.x, a.y), Vec2::new(b.x, a.y), Vec2::new(b.x, b.y), Vec2::new(a.x, b.y)] {
+                    pos.push([p.x, p.y, z]);
+                    nrm.push([0.0, 0.0, n]);
+                    uv.push([p.x * 0.25, p.y * 0.25]);
+                }
+                if n < 0.0 {
+                    idx.extend([base, base + 2, base + 1, base, base + 3, base + 2]);
+                } else {
+                    idx.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+                }
+            }
+        };
+        let step = 0.05;
+        let mut y = lo.y;
+        while y < hi.y {
+            let (y0, y1) = (y, (y + step).min(hi.y));
+            let ym = (y0 + y1) * 0.5;
+            // Where this strip is open: each lens's chord at its height.
+            let mut holes: Vec<(f32, f32)> = eyes.iter().filter(|&&(_, ey, r)| (ym - ey).abs() < r).map(|&(ex, ey, r)| {
+                let w = (r * r - (ym - ey).powi(2)).sqrt();
+                (ex - w, ex + w)
+            }).collect();
+            holes.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut x0 = lo.x;
+            for (a, b) in holes {
+                if a > x0 {
+                    quad(Vec2::new(x0, y0), Vec2::new(a.min(hi.x), y1));
+                }
+                x0 = x0.max(b);
+            }
+            if x0 < hi.x {
+                quad(Vec2::new(x0, y0), Vec2::new(hi.x, y1));
+            }
+            y = y1;
+        }
+        let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nrm);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+        mesh.insert_indices(bevy::mesh::Indices::U32(idx));
+        cx.c.spawn((Mesh3d(cx.meshes.add(mesh)), MeshMaterial3d(stone), Transform::default(), crate::ship::HullPart, ChildOf(x.root)));
+    }
+    // Each lens: glass on the face, a dark rim half sunk in the stone round
+    // it, the ring of light on the rim.
+    for (i, &(ex, ey, r)) in eyes.iter().enumerate() {
+        let iris = irises[i % irises.len()];
+        let c = Vec3::new(ex, ey, face);
+        let mut part = |mesh: Mesh, mat: &Handle<StandardMaterial>, t: Transform| {
+            cx.c.spawn((Mesh3d(cx.meshes.add(mesh)), MeshMaterial3d(mat.clone()), t, crate::ship::HullPart, ChildOf(x.root)));
+        };
+        part(Circle::new(r).mesh().resolution(64).build(), &pane, Transform::from_translation(c - Vec3::Z * 0.02).with_rotation(Quat::from_rotation_arc(Vec3::Z, Vec3::NEG_Z)));
+        // (Where two lenses run together, neither rim crosses the other's
+        // glass.)
+        let others: Vec<(f32, f32, f32)> = eyes.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, e)| *e).collect();
+        part(rim(r + 0.08, 0.32, (0.15, -0.15), &others, (ex, ey)), &dark, Transform::from_translation(c));
+        part(rim(r + 0.08, 0.1, (-0.15, -0.19), &others, (ex, ey)), iris, Transform::from_translation(c));
+    }
+}
+
+/// A flat ring round a lens (in its own space, facing -Z), `w` wide,
+/// from `z.0` back to `z.1` forward: its face, back and both edges, left
+/// out wherever it would lie over another lens (`others`, centres and
+/// radii, in the prow's x/y; the ring's own centre is `at`).
+fn rim(r: f32, w: f32, z: (f32, f32), others: &[(f32, f32, f32)], at: (f32, f32)) -> Mesh {
+    let n = 128;
+    let (mut pos, mut nrm, mut idx) = (Vec::<[f32; 3]>::new(), Vec::<[f32; 3]>::new(), Vec::<u32>::new());
+    let mut quad = |q: [Vec3; 4], nn: Vec3| {
+        let base = pos.len() as u32;
+        for p in q {
+            pos.push(p.to_array());
+            nrm.push(nn.to_array());
+        }
+        // (Wound to face `nn`.)
+        let fw = (q[1] - q[0]).cross(q[2] - q[0]).dot(nn) > 0.0;
+        if fw {
+            idx.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        } else {
+            idx.extend([base, base + 2, base + 1, base, base + 3, base + 2]);
+        }
+    };
+    for k in 0..n {
+        let (a0, a1) = (k as f32 / n as f32 * TAU, (k + 1) as f32 / n as f32 * TAU);
+        let am = (a0 + a1) * 0.5;
+        let m = Vec2::new(at.0 + am.cos() * r, at.1 + am.sin() * r);
+        if others.iter().any(|&(ox, oy, or)| m.distance(Vec2::new(ox, oy)) < or + w * 0.5) {
+            continue;
+        }
+        let d = |a: f32| Vec3::new(a.cos(), a.sin(), 0.0);
+        let (i0, i1, o0, o1) = (d(a0) * (r - w * 0.5), d(a1) * (r - w * 0.5), d(a0) * (r + w * 0.5), d(a1) * (r + w * 0.5));
+        let (zf, zb) = (Vec3::Z * z.1, Vec3::Z * z.0);
+        quad([i0 + zf, o0 + zf, o1 + zf, i1 + zf], Vec3::NEG_Z);
+        quad([i0 + zb, o0 + zb, o1 + zb, i1 + zb], Vec3::Z);
+        quad([o0 + zb, o1 + zb, o1 + zf, o0 + zf], d(am));
+        quad([i0 + zb, i1 + zb, i1 + zf, i0 + zf], -d(am));
+    }
+    let mut mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, default());
+    let uv = vec![[0.0f32, 0.0]; pos.len()];
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nrm);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+    mesh.insert_indices(bevy::mesh::Indices::U32(idx));
+    mesh
+}
+
+fn lens_of(x: &mut Ext, at: Vec3, n: Vec3, r: f32, iris: &Handle<StandardMaterial>, glass: bool, framed: bool) {
     let (stone, dark) = (x.kit.accent.clone(), x.kit.hull_dark.clone());
     let n = n.normalize_or(Vec3::NEG_Z);
     let rot = Quat::from_rotation_arc(Vec3::Y, n);
     // A square frame, set at forty-five degrees.
     let frame = rot * Quat::from_rotation_y(PI / 4.0);
-    for k in 0..4 {
+    for k in 0..if framed { 4 } else { 0 } {
         let a = k as f32 * FRAC_PI_2;
         let side = frame * Vec3::new(a.cos(), 0.0, a.sin());
         x.add(slab(Vec3::new(r * 0.36, r * 0.5, r * 2.72)), &stone, Transform::from_translation(at + side * r * 1.18).with_rotation(frame * Quat::from_rotation_y(-a)));
@@ -216,7 +333,9 @@ pub(super) fn halo(x: &mut Ext, at: Vec3, hub: f32, r: f32, t: f32, n: usize) {
 /// height: a cockpit, a vault of six coffers, an engine that is a crystal.
 pub fn skiff(cx: &mut Ctx, at: Transform) -> Built {
     let kit = cx.fa.kit(Race::Ancient).clone();
-    let body = Volume::new(&[k(-40.0, 0.5, 0.5, 5.0), k(-30.0, 8.0, 8.0, 5.0), k(-14.0, 12.0, 11.0, 5.0), k(16.0, 11.0, 10.5, 5.0), k(30.0, 4.0, 4.0, 5.0)], 2.2).faceted(8);
+    // (Like its big sisters: a short blunt prow, the cockpit in its brow
+    // looking out through the lens.)
+    let body = Volume::new(&[k(-26.5, 7.0, 6.5, 5.0), k(-24.5, 10.0, 9.5, 5.0), k(-14.0, 12.0, 11.0, 5.0), k(16.0, 11.0, 10.5, 5.0), k(30.0, 4.0, 4.0, 5.0)], 2.2).faceted(8);
     let hull = Hull::new(vec![body.clone()]);
     let lv = Level::new(&kit, 0.0, -24.0).h(9.0).cw(3.0).bow_win().hall(r(Cockpit, 10.0)).hall(r(Vault, 22.0).lock(-1)).hall(r(Machine, 10.0));
     let spec = Spec { name: "THE SHARD", title: "ANCIENT SKIFF", blurb: "A small craft, to them. Airless. The cockpit seat is cut out of the hull's own stone, and fits you better than it should.", hull: hull.clone(), levels: vec![lv], abandoned: true, crew: 0, seed: 501, flyable: true };
@@ -224,10 +343,10 @@ pub fn skiff(cx: &mut Ctx, at: Transform) -> Built {
     let mut x = Ext::new(&kit, &built);
     let glow = iris(cx, 0.0);
     terraces(&mut x, &body, 10.0, 24.0, 2, 1.4, 9.0);
-    lens(&mut x, Vec3::new(0.0, 12.6, -24.0), Vec3::new(0.0, 1.0, -1.2), 3.0, &glow);
-    glyphs(&mut x, &body, -30.0, 26.0, &[0.25, PI - 0.25, -0.9, PI + 0.9], 6.0, 501);
+    glyphs(&mut x, &body, -22.0, 26.0, &[0.25, PI - 0.25, -0.9, PI + 0.9], 6.0, 501);
     gate(&mut x, &body, 26.0, 14.0, 2.0);
     x.nozzle(Vec3::new(0.0, 5.0, 30.2), 2.4);
+    glass_eyes(cx, &x, &[(0.0, 3.8, 5.0)], &[&glow]);
     x.finish(cx, true);
     super::deco::make_flyable(cx, &built, &hull, "THE SHARD", super::small::ancient_thr(0.7));
     built
@@ -331,7 +450,7 @@ pub fn ossuary(cx: &mut Ctx, at: Transform) -> Built {
         levels.push(l);
     }
     let spec = Spec { name: "THE OSSUARY", title: "ANCIENT ARK", blurb: "Half a kilometre of sealed coffers. Something carried a whole people here, asleep, and never woke them. Some of the coffers are open. From the inside.", hull: hull.clone(), levels, abandoned: true, crew: 0, seed: 503, flyable: false };
-    let built = build(cx, &kit, &spec, at, POI);
+    let mut built = build(cx, &kit, &spec, at, POI);
     let mut x = Ext::new(&kit, &built);
     for z in [-190.0f32, -120.0, -40.0, 40.0, 120.0] {
         x.rib(&body, z, 6.0, 1.02, &kit.style.trim);
@@ -339,6 +458,15 @@ pub fn ossuary(cx: &mut Ctx, at: Transform) -> Built {
     let glow = iris(cx, 1.0);
     // The nave over the great vault: a long procession of arches.
     nave(&mut x, &body, -70.0, 50.0, 5, 0.3, 16.0, 6.0);
+    // Its guns stand on the crowns of the arches, on stone plinths: the
+    // whole sky open round them.
+    for i in 0..5 {
+        let z = -70.0 + 30.0 * i as f32;
+        let (top, _) = body.surface(z, FRAC_PI_2);
+        let crown = top.y + 16.0;
+        x.add(slab(Vec3::new(13.0, 5.4, 18.0)), &kit.hull_dark, Transform::from_xyz(0.0, crown + 5.7, z));
+        built.perches.push((Vec3::new(0.0, crown + 8.4, z), Vec3::Y));
+    }
     // The temple atop its bow: the mortuary chapel, stepped.
     terraces(&mut x, &body, -198.0, -150.0, 4, 5.0, 44.0);
     // (Glass: the bridge looks out through it.)

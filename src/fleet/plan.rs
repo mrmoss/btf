@@ -278,6 +278,9 @@ pub struct Built {
     /// Catwalks over tall halls (level x, footprint, underside in ship
     /// space): the decks below can't be jumped up into them.
     pub overheads: Vec<(f32, Rect, f32)>,
+    /// Spots its builder kept for turrets (ship space, outward), with the
+    /// best field of fire on it.
+    pub perches: Vec<(Vec3, Vec3)>,
 }
 
 impl Built {
@@ -319,6 +322,8 @@ pub(crate) struct Ctx<'a, 'w, 's> {
     /// Whatever is built next runs dark: a warship or a fighter, lights
     /// out, windows shuttered.
     pub dark: bool,
+    /// Every ship's exterior so far (ship space triangles), by its root.
+    pub skins: Vec<(Entity, Vec<[Vec3; 3]>)>,
 }
 
 /// Lit windows to paint on the hull (ship space).
@@ -412,6 +417,104 @@ fn deep_bow(env: &Env, lv: &Level, zb: f32) -> bool {
         eprintln!("DEEPBOW {} at z {zb:.1}: skin {:.1} out", env.spec.name, zb - env.hull.bow_z(lv.x, lv.y + lv.h * 0.5, zb));
     }
     deep
+}
+
+/// One view of a station's ops band, in pixels (4:3, a 90 degree field
+/// across).
+pub(crate) const OPS_TILE: UVec2 = UVec2::new(512, 384);
+
+/// A station's six ops cameras (ship space: where, looking, up): forward,
+/// port, starboard, aft, up, down; tiled into `FleetAssets::ops_image`
+/// three across, two down, in that order.
+#[derive(Component, Clone, Copy)]
+pub struct OpsEyes(pub [(Vec3, Vec3, Vec3); 6]);
+
+/// The ops band across a room's forward wall, facing +Z (aft): left to
+/// right, the view up; then all the way round level (half of aft, port,
+/// forward in the middle, starboard, the other half of aft) as one
+/// unbroken strip; then the view down. Framed, a mullion either side of
+/// the ring.
+fn ops_band(cx: &mut Ctx, kit: &Kit, root: Entity, rm: &Placed, name: &str, glass: bool) {
+    // (Over a bridge's forward desks.)
+    let (y0, y1) = (rm.min.y + if rm.kind == Kind::Bridge { 1.05 } else { 0.35 }, rm.max.y - 0.25);
+    let (gap, fr) = (0.14, 0.14);
+    let wall = rm.max.x - rm.min.x - 1.0;
+    // One row, six tiles wide; or in a small room the ring alone across
+    // the forward wall, the views up and down on the side walls by it.
+    let one = ((y1 - y0).min(3.2)).min((wall - 2.0 * gap) / 6.0 * 0.75);
+    let two = (y1 - y0).min(2.0).min((wall - 2.0 * fr) / 4.0 * 0.75);
+    let rows = one < 1.0 && two > one && !glass;
+    let h = if rows { two } else if glass { one.min(1.5) } else { one };
+    if h < 0.5 {
+        return;
+    }
+    let w = h * 4.0 / 3.0;
+    let xc = (rm.min.x + rm.max.x) * 0.5;
+    let z = rm.min.z + 0.14;
+    // (Tile (col,row) of the picture; u0..u1 of it.)
+    let quad = |w: f32, col: u32, row: u32, u0: f32, u1: f32| -> Mesh {
+        let mut m: Mesh = Rectangle::new(w, h).into();
+        if let Some(bevy::mesh::VertexAttributeValues::Float32x2(uv)) = m.attribute_mut(Mesh::ATTRIBUTE_UV_0) {
+            for t in uv.iter_mut() {
+                let u = u0 + t[0] * (u1 - u0);
+                t[0] = (col as f32 + u) / 3.0;
+                t[1] = (row as f32 + t[1]) / 2.0;
+            }
+        }
+        m
+    };
+    // (Width, tile, u range, then a mullion after it or not.)
+    type Strip = (f32, u32, u32, f32, f32, bool);
+    let up: Strip = (w, 1, 1, 0.0, 1.0, false);
+    let down: Strip = (w, 2, 1, 0.0, 1.0, false);
+    let ring: [Strip; 5] = [(w * 0.5, 0, 1, 0.5, 1.0, false), (w, 1, 0, 0.0, 1.0, false), (w, 0, 0, 0.0, 1.0, false), (w, 2, 0, 0.0, 1.0, false), (w * 0.5, 0, 1, 0.0, 0.5, false)];
+    let lines: Vec<(f32, Vec<Strip>)> = if rows {
+        let yc = y0 + (y1 - y0) * 0.5;
+        // (Up to port, down to starboard, just aft of the forward wall.)
+        for (side, col) in [(-1.0f32, 1u32), (1.0, 2)] {
+            let x = if side < 0.0 { rm.min.x + 0.14 } else { rm.max.x - 0.14 };
+            let c = Vec3::new(x, yc, rm.min.z + 0.5 + w * 0.5);
+            let rot = Quat::from_rotation_y(-side * std::f32::consts::FRAC_PI_2);
+            cx.c.spawn((Mesh3d(cx.meshes.add(quad(w, col, 1, 0.0, 1.0))), MeshMaterial3d(cx.fa.ops.clone()), Transform::from_translation(c).with_rotation(rot), bevy::light::NotShadowCaster, HullPart, ChildOf(root)));
+            cx.c.spawn((Mesh3d(cx.meshes.add(Cuboid::new(w + 2.0 * fr, h + 2.0 * fr, 0.1))), MeshMaterial3d(kit.metal.clone()), Transform::from_translation(c + Vec3::X * side * 0.06).with_rotation(rot), HullPart, ChildOf(root)));
+        }
+        vec![(yc, ring.to_vec())]
+    } else {
+        let yc = if glass { y1 - h * 0.5 - 0.1 } else { y0 + h * 0.5 + ((y1 - y0) - h) * 0.6 };
+        let mut l = vec![(w, 1, 1, 0.0, 1.0, true)];
+        l.extend(ring.iter().copied());
+        l.last_mut().unwrap().5 = true;
+        l.push(down);
+        vec![(yc, l)]
+    };
+    let _ = up;
+    let mut size = Vec2::ZERO;
+    for (yc, strips) in lines {
+        let total: f32 = strips.iter().map(|s| s.0 + if s.5 { gap } else { 0.0 }).sum();
+        size = Vec2::new(size.x.max(total), size.y + h);
+        let mut x = xc - total * 0.5;
+        let mut edges = vec![(x - fr * 0.5, fr)];
+        for (sw, col, row, u0, u1, after) in strips {
+            let c = Vec3::new(x + sw * 0.5, yc, z);
+            cx.c.spawn((Mesh3d(cx.meshes.add(quad(sw, col, row, u0, u1))), MeshMaterial3d(cx.fa.ops.clone()), Transform::from_translation(c), bevy::light::NotShadowCaster, HullPart, ChildOf(root)));
+            x += sw;
+            if after {
+                edges.push((x + gap * 0.5, gap));
+                x += gap;
+            }
+        }
+        edges.push((x + fr * 0.5, fr));
+        // Its frame: rails over and under, the ends, the mullions.
+        for dy in [-1.0f32, 1.0] {
+            cx.c.spawn((Mesh3d(cx.meshes.add(Cuboid::new(total + 2.0 * fr, fr, 0.12))), MeshMaterial3d(kit.metal.clone()), Transform::from_xyz(xc, yc + dy * (h + fr) * 0.5, z - 0.02), HullPart, ChildOf(root)));
+        }
+        for (ex, wd) in edges {
+            cx.c.spawn((Mesh3d(cx.meshes.add(Cuboid::new(wd, h, 0.12))), MeshMaterial3d(kit.metal.clone()), Transform::from_xyz(ex, yc, z - 0.02), HullPart, ChildOf(root)));
+        }
+    }
+    if std::env::var_os("BTF_HELMCHECK").is_some() {
+        eprintln!("OPSBAND {name} {:?} {} at x {xc:.1} z {z:.1}: {:.1} x {:.1}", rm.kind, if rows { "two rows" } else { "one row" }, size.x, size.y);
+    }
 }
 
 /// A screen showing the bow feed (`feed_screen`), facing +Z: its size.
@@ -508,7 +611,7 @@ pub(crate) fn build(cx: &mut Ctx, kit: &Kit, spec: &Spec, at: Transform, poi: Co
             e
         })
         .collect();
-    let mut out = Built { root, levels: levels.clone(), rooms: Vec::new(), locks: Vec::new(), posts: Vec::new(), cuts: Vec::new(), wells: Vec::new(), shells: Vec::new(), ports: Vec::new(), hull: spec.hull.clone(), name: spec.name, flyable: spec.flyable, dark: cx.dark, windows: Vec::new(), feed: false, mouths: Vec::new(), bays: Vec::new(), overheads: Vec::new() };
+    let mut out = Built { root, levels: levels.clone(), rooms: Vec::new(), locks: Vec::new(), posts: Vec::new(), cuts: Vec::new(), wells: Vec::new(), shells: Vec::new(), ports: Vec::new(), hull: spec.hull.clone(), name: spec.name, flyable: spec.flyable, dark: cx.dark, windows: Vec::new(), feed: false, mouths: Vec::new(), bays: Vec::new(), overheads: Vec::new(), perches: Vec::new() };
     let mut frames = Batches::default();
     let mut wells = Vec::new();
     let mut decks = Vec::new();
@@ -574,7 +677,7 @@ pub(crate) fn build(cx: &mut Ctx, kit: &Kit, spec: &Spec, at: Transform, poi: Co
             Name::new(name),
             Transform::default(),
             Visibility::default(),
-            DockingPort { fixed: None, entry: Some((f, *out_dir)), landing: false, zone, max_speed: 15.0, accepts: vec![HullClass::Freighter, HullClass::Fighter], occupant: None, extra: 0.0 },
+            DockingPort { fixed: None, entry: Some((f, *out_dir)), landing: false, zone, max_speed: 15.0, accepts: vec![HullClass::Freighter], occupant: None, extra: 0.0, theirs: 0.0 },
             ChildOf(levels[*li]),
         )).id();
         out.ports.push(port);
@@ -626,6 +729,70 @@ pub(crate) fn build(cx: &mut Ctx, kit: &Kit, spec: &Spec, at: Transform, poi: Co
         }
     }
     finish(cx, root, frames, true);
+    // A bridge with no glass and no screen of its own (one set back in the
+    // hull, off a spine), or any Vorr or Silent bridge without one, gets a
+    // screen across its forward wall: the bow camera's picture, framed.
+    if !out.feed && !(cx.station && cx.helm) {
+        let screens = matches!(kit.race, Race::Vorr | Race::Silent);
+        let bridges: Vec<Placed> = out.rooms.iter().filter(|r| r.kind == Kind::Bridge).cloned().collect();
+        for rm in bridges {
+            // (Its windows: out through the side at its height and along
+            // it, or out of the bow ahead of it.)
+            let glass = out.windows.iter().any(|(c, o, _)| {
+                let tall = (rm.min.y - 0.5..=rm.max.y + 0.5).contains(&c.y);
+                let side = o.x.abs() > 0.7 && (rm.min.z - 0.5..=rm.max.z + 0.5).contains(&c.z);
+                let bow = o.z < -0.7 && (rm.min.x - 1.0..=rm.max.x + 1.0).contains(&c.x) && (rm.min.z - 30.0..=rm.min.z + 0.5).contains(&c.z);
+                tall && (side || bow)
+            });
+            if glass && !screens {
+                continue;
+            }
+            let (y0, y1) = (rm.min.y + 0.65, (rm.max.y - 0.3).min(rm.min.y + 3.4));
+            let w = (rm.max.x - rm.min.x - 0.9).min(10.0);
+            if w < 1.5 || y1 - y0 < 1.0 {
+                continue;
+            }
+            let c = Vec3::new((rm.min.x + rm.max.x) * 0.5, (y0 + y1) * 0.5, rm.min.z + 0.13);
+            cx.c.spawn((
+                Mesh3d(cx.meshes.add(feed_screen(w, y1 - y0))),
+                MeshMaterial3d(cx.fa.feed.clone()),
+                Transform::from_translation(c),
+                bevy::light::NotShadowCaster,
+                FeedScreen(Vec2::new(w, y1 - y0)),
+                HullPart,
+                ChildOf(root),
+            ));
+            for (o, size) in [(Vec3::Y * (y1 - y0 + 0.16) * 0.5, Vec3::new(w + 0.32, 0.16, 0.12)), (-Vec3::Y * (y1 - y0 + 0.16) * 0.5, Vec3::new(w + 0.32, 0.16, 0.12)), (Vec3::X * (w + 0.16) * 0.5, Vec3::new(0.16, y1 - y0, 0.12)), (-Vec3::X * (w + 0.16) * 0.5, Vec3::new(0.16, y1 - y0, 0.12))] {
+                cx.c.spawn((Mesh3d(cx.meshes.add(Cuboid::from_size(size))), MeshMaterial3d(kit.metal.clone()), Transform::from_translation(c + o - Vec3::Z * 0.02), HullPart, ChildOf(root)));
+            }
+            if std::env::var_os("BTF_HELMCHECK").is_some() {
+                eprintln!("BRIDGESCREEN {} at {c:.1?} {w:.1} x {:.1}", spec.name, y1 - y0);
+            }
+            out.feed = true;
+        }
+    }
+    // A station's helm room gets its ops band across the forward wall: the
+    // whole sky round it at a glance, from six cameras on its hull.
+    if cx.station && cx.helm {
+        let helm = out.rooms.iter().find(|r| r.kind == Kind::Bridge).or_else(|| out.rooms.iter().find(|r| r.kind == Kind::Ops)).or_else(|| out.rooms.iter().find(|r| r.kind == Kind::Machine)).cloned();
+        if let Some(rm) = helm {
+            // (Glass ahead: the band goes up over it, slim.)
+            let glass = out.windows.iter().any(|(c, o, _)| o.z < -0.7 && (rm.min.x - 1.0..=rm.max.x + 1.0).contains(&c.x) && (rm.min.z - 30.0..=rm.min.z + 0.5).contains(&c.z) && (rm.min.y - 0.5..=rm.max.y + 0.5).contains(&c.y));
+            ops_band(cx, kit, root, &rm, spec.name, glass);
+            let (lo, hi) = spec.hull.bounds();
+            // (Well off the hull, clear of anything on it: they see some
+            // of the station too.)
+            let (c, d) = ((lo + hi) * 0.5, 3.0 + 0.12 * (hi - lo).length());
+            cx.c.entity(root).insert(OpsEyes([
+                (Vec3::new(c.x, c.y, lo.z - d), Vec3::NEG_Z, Vec3::Y),
+                (Vec3::new(lo.x - d, c.y, c.z), Vec3::NEG_X, Vec3::Y),
+                (Vec3::new(hi.x + d, c.y, c.z), Vec3::X, Vec3::Y),
+                (Vec3::new(c.x, c.y, hi.z + d), Vec3::Z, Vec3::Y),
+                (Vec3::new(c.x, hi.y + d, c.z), Vec3::Y, Vec3::NEG_Z),
+                (Vec3::new(c.x, lo.y - d, c.z), Vec3::NEG_Y, Vec3::NEG_Z),
+            ]));
+        }
+    }
     if out.feed {
         // The camera: just ahead of the nose, on the centreline.
         let (lo, hi) = spec.hull.bounds();
@@ -1036,7 +1203,11 @@ fn lay_level(b: &mut Builder, env: &Env, li: usize, out: &mut Built, glows: &mut
             // out of the window more than it sees the console.)
             let wy0 = if env.kit.race == Race::Vorr { 1.5 } else { 0.6 };
             let wy1 = if env.kit.race == Race::Vorr { 1.8 } else { lv.h - 0.35 };
-            let n = ((2.0 * ext - 1.0) / 1.6).floor().max(1.0) as i32;
+            // (An odd number of panes: no mullion dead ahead of the helm.)
+            let mut n = ((2.0 * ext - 1.0) / 1.6).floor().max(1.0) as i32;
+            if n % 2 == 0 {
+                n += 1;
+            }
             let span = (2.0 * ext - 1.0) / n as f32;
             for k in 0..n {
                 let a = -ext + 0.5 + k as f32 * span + 0.08;

@@ -270,9 +270,9 @@ fn fit_out(
                 // Come alongside the starboard side, by the gangway.
                 zone: (Vec3::new(skin - 5.0, -40.0, -hl - 40.0), Vec3::new(skin + 140.0, 40.0, hl + 40.0)),
                 max_speed: 15.0,
-                accepts: vec![HullClass::Freighter, HullClass::Fighter],
+                accepts: vec![HullClass::Freighter],
                 occupant: None,
-                extra: 0.0,
+                extra: 0.0, theirs: 0.0,
             },
         ));
 
@@ -582,9 +582,9 @@ fn fit_globe(
             entry: Some((Vec3::new(skin + 0.6, 0.0, 0.0), Vec3::X)),
             zone: (Vec3::new(skin - 5.0, -60.0, -60.0), Vec3::new(skin + 160.0, 60.0, 60.0)),
             max_speed: 15.0,
-            accepts: vec![HullClass::Freighter, HullClass::Fighter],
+            accepts: vec![HullClass::Freighter],
             occupant: None,
-            extra: 0.0,
+            extra: 0.0, theirs: 0.0,
         },
     ));
     // Its crew: whatever this universe's strangest species are.

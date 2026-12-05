@@ -3,7 +3,7 @@
 //! to one, F, and you're in the seat; G launches it out of the mouth; land it
 //! back on a free pad (G) and F climbs you out onto the deck beside it.
 
-use bevy::{light::NotShadowCaster, prelude::*};
+use bevy::prelude::*;
 
 use std::f32::consts::PI;
 
@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     docking::{DockingPort, LaunchLane},
-    ship::{Airlock, Deck, EngineGlow, HullClass, Ship, Vessel},
+    ship::{Airlock, Deck, HullClass, Ship, Vessel},
 };
 
 /// A craft flown from its seat alone: you climb in from its pad and out
@@ -181,6 +181,7 @@ fn park(cx: &mut Ctx, carrier: &Built, li: usize, race: Race, p: Vec3, dir: Vec3
         mouths: Vec::new(),
         bays: Vec::new(),
         overheads: Vec::new(),
+        perches: Vec::new(),
     };
     let kit = cx.fa.kit(race).clone();
     let mut x = Ext::new(&kit, &built);
@@ -189,17 +190,6 @@ fn park(cx: &mut Ctx, carrier: &Built, li: usize, race: Race, p: Vec3, dir: Vec3
     match race {
         Race::Human => {
             cx.c.spawn((SceneRoot(cx.fa.fighter.clone()), Transform::from_scale(Vec3::splat(s)).with_rotation(Quat::from_rotation_y(PI)), ChildOf(root)));
-            // The drive's glow in the nozzle at the tail.
-            let glow = cx.materials.add(StandardMaterial { base_color: Color::BLACK, unlit: true, ..default() });
-            let disc = cx.meshes.add(Circle::new(0.8 * s));
-            cx.c.spawn((
-                Mesh3d(disc),
-                MeshMaterial3d(glow.clone()),
-                Transform::from_xyz(0.0, 0.0, 11.9 * s),
-                NotShadowCaster,
-                EngineGlow { material: glow, color: LinearRgba::rgb(5.0, 7.0, 12.0), axis: -Vec3::Z, idle: 0.02 },
-                ChildOf(root),
-            ));
             // Running lights on the wingtips (red to port), a strobe on each
             // tail fin.
             let (red, green) = (kit.red.clone(), kit.green.clone());
@@ -224,7 +214,7 @@ fn park(cx: &mut Ctx, carrier: &Built, li: usize, race: Race, p: Vec3, dir: Vec3
             Name::new(format!("{} PAD {n}", carrier.name)),
             Transform::from_translation(p).with_rotation(turn),
             Visibility::default(),
-            DockingPort { fixed: Some(fixed), entry: None, landing: false, zone, max_speed: 6.0, accepts: vec![HullClass::Fighter], occupant: Some(root), extra: 0.0 },
+            DockingPort { fixed: Some(fixed), entry: None, landing: false, zone, max_speed: 6.0, accepts: vec![HullClass::Fighter], occupant: Some(root), extra: 0.0, theirs: 0.0 },
             LaunchLane { pad: p, exit: p - dir * (len * 0.5 + 1.3), reach: len * 0.5 + 1.8, run: 45.0 },
             ChildOf(carrier.levels[li]),
         ))

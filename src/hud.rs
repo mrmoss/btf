@@ -415,6 +415,8 @@ fn update_hud(
         "DOCKING CLAMPS ENGAGED".into()
     } else if piloting && dock.docked {
         "DOCKED  -  [G] RELEASE CLAMPS".into()
+    } else if let (true, Some(guest)) = (piloting, &dock.guest) {
+        format!("{guest} DOCKED WITH YOU  -  [G] RELEASE CLAMPS")
     } else if piloting && dock.in_zone {
         let port = dock.port_name.clone().unwrap_or_default();
         if let Some(why) = dock.busy {

@@ -50,9 +50,11 @@ pub struct ArmsPlugin;
 impl Plugin for ArmsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Threats>()
+            .init_resource::<DroneMarks>()
+            .add_systems(Update, drones.before(fire_control))
             .add_systems(Startup, setup)
             .add_systems(Update, (fire_control.after(PlayerSet).after(crate::ship::ShipSim), recover, shimmer, debug_turrets))
-            .add_systems(PostUpdate, tracers.before(bevy::transform::TransformSystems::Propagate))
+            .add_systems(PostUpdate, (tracers, beams).before(bevy::transform::TransformSystems::Propagate))
             .add_systems(PostUpdate, defend.before(DamageSet));
     }
 }
@@ -99,6 +101,8 @@ pub struct Mount {
     pub pitch: f32,
     /// Seconds till it fires on its own again.
     pub cool: f32,
+    /// Where on the main body it was put (z, angle round), to slide it.
+    seed: Vec2,
 }
 
 /// Lowest and highest a turret's gun can be laid, off its mount's plane.
@@ -110,7 +114,7 @@ impl Mount {
         let n = up.normalize_or(Vec3::Y);
         let f = (Vec3::NEG_Z - n * n.dot(Vec3::NEG_Z)).try_normalize().unwrap_or(Vec3::Y);
         let rot = Quat::from_mat3(&Mat3::from_cols(n.cross(-f), n, -f));
-        Self { at, up: n, fixed, rot, pivot: Vec3::ZERO, muzzle: Vec3::ZERO, head: None, gun: None, yaw: 0.0, pitch: 0.0, cool: 0.0 }
+        Self { at, up: n, fixed, rot, pivot: Vec3::ZERO, muzzle: Vec3::ZERO, head: None, gun: None, yaw: 0.0, pitch: 0.0, cool: 0.0, seed: Vec2::NAN }
     }
 
     /// The muzzle (ship space), as the gun is laid now.
@@ -124,15 +128,38 @@ impl Mount {
         (f32::atan2(-d.x, -d.z), f32::atan2(d.y, Vec2::new(d.x, d.z).length()))
     }
 
-    /// Swings toward `l` (ship space) at `slew` rad/s. True if it's on it,
-    /// can bear on it at all, and its own hull isn't in the way.
-    fn train(&mut self, l: Vec3, slew: f32, dt: f32, hull: &Hull, reach: f32) -> bool {
+    /// Swings toward `l` (ship space) at `slew` rad/s, never laying its
+    /// gun into the hull or anything on it (`floor`: the lowest it can be
+    /// laid at each heading). True if it's on it, can bear on it at all,
+    /// and nothing of its own ship is in the way (`near`: what's on the
+    /// hull round it).
+    fn train(&mut self, l: Vec3, slew: f32, dt: f32, hull: &Hull, reach: f32, floor: &[f32], near: &[[Vec3; 3]], occ: &std::collections::HashSet<IVec3>) -> bool {
         let (y, p) = self.lay(l);
         let wrap = |a: f32| (a + PI).rem_euclid(TAU) - PI;
         let step = slew * dt;
-        self.yaw = wrap(self.yaw + wrap(y - self.yaw).clamp(-step, step));
-        self.pitch += (p.clamp(DEPRESS, ELEVATE) - self.pitch).clamp(-step, step);
-        on_line(y, p, self.yaw, self.pitch) && p >= DEPRESS && clear_shot(hull, self.muzzle_at(), l, reach)
+        let low = |yaw: f32| floor_at(floor, yaw);
+        // Which way round: the short way, unless something it can't lift
+        // over is in the way, then the long way (or not at all).
+        let short = wrap(y - self.yaw);
+        let walled = |dir: f32, span: f32| {
+            let n = (span / 0.1).ceil() as i32;
+            (1..=n).any(|k| low(self.yaw + dir * span * k as f32 / n as f32) >= ELEVATE - 0.01)
+        };
+        let turn = if !walled(short.signum(), short.abs()) {
+            short
+        } else if !walled(-short.signum(), TAU - short.abs()) {
+            -short.signum() * (TAU - short.abs())
+        } else {
+            0.0
+        };
+        let yaw = wrap(self.yaw + turn.clamp(-step, step));
+        if low(yaw) <= self.pitch + 0.01 {
+            // (Turning, it lifts first over anything in its way.)
+            self.yaw = yaw;
+        }
+        let want = p.clamp(DEPRESS, ELEVATE).max(low(self.yaw)).max(low(yaw));
+        self.pitch += (want - self.pitch).clamp(-step, step);
+        on_line(y, p, self.yaw, self.pitch) && p >= DEPRESS && p >= low(y) - 0.01 && clear_shot(hull, self.muzzle_at(), l, reach) && clear_of(near, self.muzzle_at(), l) && clear_far(occ, self.muzzle_at(), l, reach, 26.0)
     }
 }
 
@@ -141,6 +168,90 @@ impl Mount {
 fn on_line(want_yaw: f32, want_pitch: f32, yaw: f32, pitch: f32) -> bool {
     let d = |y: f32, p: f32| Quat::from_rotation_y(y) * Quat::from_rotation_x(p) * Vec3::NEG_Z;
     d(want_yaw, want_pitch).dot(d(yaw, pitch)) > 0.9995
+}
+
+/// Headings in a turret's floor table.
+const FLOOR_N: usize = 48;
+
+/// The lowest a gun can be laid at heading `yaw`, from its floor table.
+fn floor_at(floor: &[f32], yaw: f32) -> f32 {
+    if floor.is_empty() {
+        return DEPRESS;
+    }
+    let f = (yaw.rem_euclid(TAU) / TAU) * floor.len() as f32;
+    let (i, t) = (f.floor() as usize % floor.len(), f.fract());
+    // (The higher of the two headings either side: never into anything.)
+    let _ = t;
+    floor[i].max(floor[(i + 1) % floor.len()])
+}
+
+/// Where a segment crosses a triangle, if it does (0..1 along it).
+fn seg_tri(a: Vec3, b: Vec3, t: &[Vec3; 3]) -> bool {
+    let d = b - a;
+    let (e1, e2) = (t[1] - t[0], t[2] - t[0]);
+    let p = d.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() < 1e-8 {
+        return false;
+    }
+    let inv = 1.0 / det;
+    let s = a - t[0];
+    let u = s.dot(p) * inv;
+    if !(0.0..=1.0).contains(&u) {
+        return false;
+    }
+    let q = s.cross(e1);
+    let v = d.dot(q) * inv;
+    if v < 0.0 || u + v > 1.0 {
+        return false;
+    }
+    let k = e2.dot(q) * inv;
+    (0.0..=1.0).contains(&k)
+}
+
+/// Whether anything on the hull round a turret is between its muzzle and
+/// the mark (only so far as `near` reaches).
+fn clear_of(near: &[[Vec3; 3]], from: Vec3, to: Vec3) -> bool {
+    let to = from + (to - from).clamp_length_max(60.0);
+    !near.iter().any(|t| seg_tri(from, to, t))
+}
+
+/// A turret's floor table: at each of FLOOR_N headings, the lowest its gun
+/// can be laid with its barrel clear of the hull and of `tris` (what's on
+/// the hull, ship space).
+fn floors(m: &Mount, hull: &Hull, tris: &[[Vec3; 3]], s: f32) -> Vec<f32> {
+    let len = m.muzzle.length();
+    let r = len + 1.5 * s + 1.0;
+    let o = m.at + m.rot * m.pivot;
+    let close: Vec<[Vec3; 3]> = tris
+        .iter()
+        .filter(|t| {
+            let (lo, hi) = (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]));
+            o.clamp(lo, hi).distance(o) < r
+        })
+        .copied()
+        .collect();
+    let thick = 0.2 * s;
+    (0..FLOOR_N)
+        .map(|i| {
+            let yaw = i as f32 / FLOOR_N as f32 * TAU;
+            let mut p = DEPRESS;
+            while p < ELEVATE {
+                let q = m.rot * Quat::from_rotation_y(yaw) * Quat::from_rotation_x(p);
+                let (a, b) = (o + q * (m.muzzle * 0.25), o + q * (m.muzzle * 1.1));
+                let down = q * Vec3::NEG_Y * thick;
+                let side = q * Vec3::X * thick;
+                let _ = side;
+                let hit = [Vec3::ZERO, down].iter().any(|off| close.iter().any(|t| seg_tri(a + *off, b + *off, t)))
+                    || (0..=6).any(|k| hull.inside(a.lerp(b, k as f32 / 6.0) + down, 0.05));
+                if !hit {
+                    break;
+                }
+                p += 0.05;
+            }
+            p.min(ELEVATE)
+        })
+        .collect()
 }
 
 /// Nothing of the ship's own hull between the muzzle and the mark.
@@ -178,6 +289,34 @@ pub struct Arms {
     /// Its hull, for what a gun can't see past, and how far across it is.
     hull: Hull,
     reach: f32,
+    /// Each turret's floor table, and what's on the hull round it (the
+    /// launcher's last).
+    floor: Vec<Vec<f32>>,
+    near: Vec<Vec<[Vec3; 3]>>,
+    /// Everything on the hull, roughly: the OCC-metre cells it fills.
+    occ: std::collections::HashSet<IVec3>,
+}
+
+/// Cell size of a ship's rough occupancy (m).
+const OCC: f32 = 2.0;
+
+/// Nothing on the hull far out along the shot (past `skip` metres, where
+/// the close check has already looked).
+fn clear_far(occ: &std::collections::HashSet<IVec3>, from: Vec3, to: Vec3, reach: f32, skip: f32) -> bool {
+    let d = to - from;
+    let len = d.length().min(reach);
+    if len <= skip {
+        return true;
+    }
+    let dir = d.normalize_or_zero();
+    let mut t = skip;
+    while t < len {
+        if occ.contains(&(from + dir * t / OCC).floor().as_ivec3()) {
+            return false;
+        }
+        t += OCC * 0.5;
+    }
+    true
 }
 
 impl Arms {
@@ -197,7 +336,8 @@ fn timing(race: Race) -> (f32, f32) {
         Race::Ixil => (0.22, 2.0),
         Race::Oruun => (0.16, 3.0),
         Race::Ancient => (0.7, 6.0),
-        Race::Silent => (0.14, 3.5),
+        // (A Silent beam is held about half a second.)
+        Race::Silent => (0.45, 3.5),
     }
 }
 
@@ -235,6 +375,7 @@ struct ArmsAssets {
     heavy: [Handle<StandardMaterial>; 7],
     veil: Handle<StandardMaterial>,
     ball: Handle<Mesh>,
+    beam: Handle<Mesh>,
 }
 
 fn idx(r: Race) -> usize {
@@ -262,7 +403,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
         cull_mode: None,
         ..default()
     });
-    commands.insert_resource(ArmsAssets { round, heavy, veil, ball: meshes.add(Sphere::new(1.0).mesh().ico(3).unwrap()) });
+    commands.insert_resource(ArmsAssets { round, heavy, veil, ball: meshes.add(Sphere::new(1.0).mesh().ico(3).unwrap()), beam: meshes.add(Cuboid::new(1.0, 1.0, 1.0)) });
 }
 
 /// Hits smaller than this don't get through a Silent shell at all.
@@ -290,6 +431,25 @@ fn toughness(class: Class) -> f32 {
 pub(crate) fn arm(cx: &mut Ctx, built: &Built, race: Race, class: Class) {
     let kit = cx.fa.kit(race).clone();
     let (mut mounts, launcher) = place(built, class);
+    // (What the ship has on its hull, ship space.)
+    let skin: Vec<[Vec3; 3]> = cx.skins.iter().filter(|(r, _)| *r == built.root).flat_map(|(_, t)| t.iter().copied()).collect();
+    cx.skins.retain(|(r, _)| *r != built.root);
+    let boxes: Vec<(Vec3, Vec3)> = skin.iter().map(|t| (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]))).collect();
+    let mut occ = std::collections::HashSet::new();
+    for (lo, hi) in &boxes {
+        let (a, b) = ((*lo / OCC).floor().as_ivec3(), (*hi / OCC).floor().as_ivec3());
+        if (b - a).max_element() > 12 {
+            continue; // (a huge sheet: the hull's own skin, which the hull covers)
+        }
+        for x in a.x..=b.x {
+            for y in a.y..=b.y {
+                for z in a.z..=b.z {
+                    occ.insert(IVec3::new(x, y, z));
+                }
+            }
+        }
+    }
+    let (mut floor, mut near) = (Vec::new(), Vec::new());
     let mut x = Ext::new(&kit, built);
     x.auto = false;
     let s = match class {
@@ -299,6 +459,163 @@ pub(crate) fn arm(cx: &mut Ctx, built: &Built, race: Race, class: Class) {
         Class::Big => 3.0,
         Class::Station => 4.2,
     } * if race == Race::Ancient { 2.0 } else { 1.0 };
+    // Every turret stands in the clear: nothing of the ship (a room, the
+    // hull, anything built on it, a docking collar, another turret)
+    // anywhere its head and gun can swing. One that isn't slides along the
+    // hull till it is, or isn't fitted. (A builder's perches come first.)
+    let swing = |second: bool| -> (Vec3, f32) {
+        let mut p = Parts { s, ..default() };
+        model(&mut p, &kit, race, false, second);
+        let piv = p.pivot * s;
+        let mut r = 0.0f32;
+        for (_, _, mesh, _, t) in &p.list {
+            let Some(b) = bevy::camera::primitives::MeshAabb::compute_aabb(mesh) else { continue };
+            let (c, h) = (Vec3::from(b.center), Vec3::from(b.half_extents));
+            for k in 0..8 {
+                let sg = Vec3::new(if k & 1 == 0 { -1.0 } else { 1.0 }, if k & 2 == 0 { -1.0 } else { 1.0 }, if k & 4 == 0 { -1.0 } else { 1.0 });
+                r = r.max(t.transform_point(c + h * sg).distance(piv));
+            }
+        }
+        (piv, r + 0.3)
+    };
+    let (gun_sw, launch_sw) = (swing(false), swing(true));
+    // (What's on the hull, by 2 m cell, to look along a line quickly.)
+    let cell = |p: Vec3| (p / 2.0).floor().as_ivec3();
+    let mut grid: std::collections::HashMap<IVec3, Vec<usize>> = std::collections::HashMap::new();
+    let mut big = Vec::new();
+    for (i, (lo, hi)) in boxes.iter().enumerate() {
+        let (a, b) = (cell(*lo), cell(*hi));
+        if (b - a).max_element() > 16 {
+            big.push(i);
+            continue;
+        }
+        for x in a.x..=b.x {
+            for y in a.y..=b.y {
+                for z in a.z..=b.z {
+                    grid.entry(IVec3::new(x, y, z)).or_default().push(i);
+                }
+            }
+        }
+    }
+    let crosses = |a: Vec3, b: Vec3| -> bool {
+        let n = ((b - a).length() / 1.0).ceil().max(1.0) as i32;
+        let mut seen = std::collections::HashSet::new();
+        for k in 0..=n {
+            let c = cell(a.lerp(b, k as f32 / n as f32));
+            if !seen.insert(c) {
+                continue;
+            }
+            if grid.get(&c).is_some_and(|l| l.iter().any(|&i| seg_tri(a, b, &skin[i]))) {
+                return true;
+            }
+        }
+        big.iter().any(|&i| seg_tri(a, b, &skin[i]))
+    };
+    let in_room = |p: Vec3, pad: f32| built.cuts.iter().any(|(lo, hi)| p.cmpgt(*lo - pad).all() && p.cmplt(*hi + pad).all());
+    let fits = |m: &Mount, (piv, r): (Vec3, f32), taken: &[(Vec3, f32)]| -> bool {
+        let o = m.at + m.rot * piv;
+        if built.hull.inside(o, 0.0) || taken.iter().any(|(q, rq)| q.distance(o) < r + rq + 0.5) {
+            return false;
+        }
+        // (Clear of the docking collars and what lies alongside them.)
+        if built.locks.iter().any(|(_, face, out)| out.x * m.up.x > 0.1 && (o.z - face.z).abs() < r + 10.0 && (o - *face).dot(*out) > -r - 3.0) {
+            return false;
+        }
+        // Its base and the foot of its head, round it.
+        let rb = (0.9 * s).min(r);
+        for k in 0..12 {
+            let a = k as f32 * TAU / 12.0;
+            for (h, f) in [(-0.2, 1.0), (0.05, 1.0), (piv.y * 0.5, 1.0), (piv.y * 0.5, 0.5)] {
+                if in_room(m.at + m.rot * Vec3::new(a.cos() * rb * f, h, a.sin() * rb * f), 0.3) {
+                    return false;
+                }
+            }
+        }
+        // Everywhere its gun can reach.
+        for k in 0..16 {
+            let yaw = k as f32 * TAU / 16.0;
+            for e in [DEPRESS, 0.2, 0.5, 0.9, 1.3, FRAC_PI_2] {
+                let d = Vec3::new(e.cos() * yaw.sin(), e.sin(), -e.cos() * yaw.cos());
+                for f in [0.4, 0.75, 1.0] {
+                    let p = o + m.rot * (d * r * f);
+                    if in_room(p, 0.4) || (e >= 0.3 && built.hull.inside(p, 0.0)) {
+                        return false;
+                    }
+                }
+                if crosses(o, o + m.rot * (d * r)) {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+    let body = body_of(built);
+    let settle = |m: Mount, sw: (Vec3, f32), taken: &[(Vec3, f32)], slide: bool| -> Option<Mount> {
+        if m.fixed || fits(&m, sw, taken) {
+            return Some(m);
+        }
+        let body = body.filter(|_| slide && m.seed.is_finite())?;
+        let (z0, z1) = body.z_range();
+        let len = z1 - z0;
+        let (z, th) = (m.seed.x, m.seed.y);
+        // (Near where it was meant to be first; then further round.)
+        for (span, turns) in [(0.25f32, &[0.0f32, 0.15, -0.15, 0.3, -0.3][..]), (0.4, &[0.5, -0.5, 0.75, -0.75, 1.0, -1.0][..])] {
+        for k in 0..((len * span / 1.5) as i32).max(4) {
+            for sgn in [1.0f32, -1.0] {
+                for &dth in turns {
+                    let zz = z + sgn * k as f32 * 1.5;
+                    if zz < z0 + len * 0.06 || zz > z1 - len * 0.06 {
+                        continue;
+                    }
+                    let (p, n) = body.surface(zz, th + dth);
+                    let c = Mount { seed: Vec2::new(zz, th + dth), ..Mount::new(p, n, false) };
+                    if fits(&c, sw, taken) {
+                        return Some(c);
+                    }
+                }
+            }
+        }
+        }
+        None
+    };
+    let mut taken: Vec<(Vec3, f32)> = Vec::new();
+    let mut kept = Vec::new();
+    let perched = !built.perches.is_empty();
+    let (asked, dropped) = (mounts.len() + built.perches.len(), std::cell::Cell::new(0));
+    for &(p, n) in &built.perches {
+        let m = Mount::new(p, n, false);
+        if fits(&m, gun_sw, &taken) {
+            taken.push((m.at + m.rot * gun_sw.0, gun_sw.1));
+            kept.push(m);
+        } else {
+            dropped.set(dropped.get() + 1);
+        }
+    }
+    for m in mounts.drain(..) {
+        // (Where the builder kept perches, a turret in the way on its back
+        // isn't moved elsewhere: the perches are its place.)
+        let slide = !(perched && m.up.y > 0.7);
+        let span = built.perches.iter().fold((f32::MAX, f32::MIN), |(a, b), (p, _)| (a.min(p.z - 20.0), b.max(p.z + 20.0)));
+        if !slide && !m.fixed && m.at.z > span.0 && m.at.z < span.1 {
+            dropped.set(dropped.get() + 1);
+            continue;
+        }
+        match settle(m, gun_sw, &taken, slide) {
+            Some(m) => {
+                if !m.fixed {
+                    taken.push((m.at + m.rot * gun_sw.0, gun_sw.1));
+                }
+                kept.push(m);
+            }
+            None => dropped.set(dropped.get() + 1),
+        }
+    }
+    mounts = kept;
+    let launcher = launcher.and_then(|m| settle(m, launch_sw, &taken, true));
+    if std::env::var_os("BTF_HELMCHECK").is_some() || std::env::var_os("BTF_TURRETS").is_some() {
+        eprintln!("TURRETFIT {}: {} of {} turrets fit, launcher {}", built.name, mounts.len(), asked, if launcher.is_some() { "fits" } else { "NONE" });
+    }
+    let _ = dropped;
     let mut launcher = launcher;
     for (m, second) in mounts.iter_mut().map(|m| (m, false)).chain(launcher.iter_mut().map(|m| (m, true))) {
         let mut p = Parts { s, ..default() };
@@ -323,13 +640,24 @@ pub(crate) fn arm(cx: &mut Ctx, built: &Built, race: Race, class: Class) {
             }
         }
         if !m.fixed {
+            // Where its gun can go without touching the ship, and what's
+            // round it that it mustn't shoot through.
+            let o = m.at + m.rot * m.pivot;
+            let round: Vec<[Vec3; 3]> = skin.iter().zip(&boxes).filter(|(_, (lo, hi))| o.clamp(*lo, *hi).distance(o) < 30.0).map(|(t, _)| *t).collect();
+            let f = floors(m, &built.hull, &round, s);
+            m.pitch = floor_at(&f, 0.0);
+            near.push(round);
+            floor.push(f);
             let h = cx.c.spawn((Transform::from_translation(m.at).with_rotation(m.rot), Visibility::default(), crate::ship::HullPart, ChildOf(built.root))).id();
-            let g = cx.c.spawn((Transform::from_translation(m.pivot), Visibility::default(), crate::ship::HullPart, ChildOf(h))).id();
+            let g = cx.c.spawn((Transform::from_translation(m.pivot).with_rotation(Quat::from_rotation_x(m.pitch)), Visibility::default(), crate::ship::HullPart, ChildOf(h))).id();
             finish(cx, h, head, true);
             finish(cx, h, head_lit, false);
             finish(cx, g, gun, true);
             finish(cx, g, gun_lit, false);
             (m.head, m.gun) = (Some(h), Some(g));
+        } else {
+            floor.push(Vec::new());
+            near.push(Vec::new());
         }
     }
     x.finish(cx, false);
@@ -360,7 +688,7 @@ pub(crate) fn arm(cx: &mut Ctx, built: &Built, race: Race, class: Class) {
     cx.c.entity(built.root).insert((
         Health::new(hp),
         Defence { race, shield, shield_max: shield, since_hit: 99.0, radius: longest * 0.55, disabled: false },
-        Arms { race, mounts, launcher, cool: 0.0, cool2: 0.0, next: 0, auto: false, slew, hull: built.hull.clone(), reach: (hi - lo).length() },
+        Arms { race, mounts, launcher, cool: 0.0, cool2: 0.0, next: 0, auto: false, slew, hull: built.hull.clone(), reach: (hi - lo).length(), floor, near, occ },
     ));
 }
 
@@ -368,19 +696,23 @@ pub(crate) fn arm(cx: &mut Ctx, built: &Built, race: Race, class: Class) {
 /// along the spine, belly and flanks of anything bigger, clear of the
 /// docking collars; and the secondary's launcher, a fixed tube on a small
 /// craft's belly or a turret on a bigger one's back.
-fn place(built: &Built, class: Class) -> (Vec<Mount>, Option<Mount>) {
-    let Some(body) = built.hull.vols.iter().filter(|v| v.cx == 0.0).max_by(|a, b| {
+fn body_of(built: &Built) -> Option<&super::hull::Volume> {
+    built.hull.vols.iter().filter(|v| v.cx == 0.0).max_by(|a, b| {
         let (a0, a1) = a.z_range();
         let (b0, b1) = b.z_range();
         (a1 - a0).total_cmp(&(b1 - b0))
-    }) else {
+    })
+}
+
+fn place(built: &Built, class: Class) -> (Vec<Mount>, Option<Mount>) {
+    let Some(body) = body_of(built) else {
         return (Vec::new(), None);
     };
     let (z0, z1) = body.z_range();
     let len = z1 - z0;
     let at = |z: f32, th: f32, fixed: bool| {
         let (p, n) = body.surface(z, th);
-        Mount::new(p, n, fixed)
+        Mount { seed: Vec2::new(z, th), ..Mount::new(p, n, fixed) }
     };
     let on = |f: f32, th: f32, fixed: bool| at(z0 + len * f, th, fixed);
     // Flank mounts slide along the hull, clear of every collar on that side.
@@ -491,6 +823,14 @@ impl Parts {
     fn glow(&mut self, k: Part, mesh: impl Into<Mesh>, mat: &Handle<StandardMaterial>, p: Vec3, r: Quat) {
         self.put(k, true, mesh, mat, p, r, Vec3::ONE);
     }
+    /// The open end of a barrel of radius `r` whose mouth is at `p` (both
+    /// in units), facing -Z: a black bore sunk into it, a thin lip round it.
+    fn bore(&mut self, k: Part, kit: &Kit, p: Vec3, r: f32) {
+        let s = self.s;
+        let deep = (r * 3.0).min(0.4);
+        self.add(k, Cylinder::new(r * 0.72 * s, deep * s), &kit.bore, p + Vec3::new(0.0, 0.0, deep * 0.5 - 0.004), along());
+        self.add(k, Circle::new(r * 0.72 * s), &kit.bore, p + Vec3::new(0.0, 0.0, -0.006), Quat::from_rotation_y(PI));
+    }
 }
 
 /// The race's gun (or, `second`, its launcher for the secondary).
@@ -512,6 +852,7 @@ fn model(p: &mut Parts, kit: &Kit, race: Race, fixed: bool, second: bool) {
                 p.add(Gun, Cuboid::new(1.3 * s, 0.7 * s, 1.5 * s), &kit.accent, v(0.0, 0.75, 0.0), id);
                 for (i, j) in [(-1.0f32, 0.0f32), (1.0, 0.0), (-1.0, 1.0), (1.0, 1.0), (0.0, 0.0), (0.0, 1.0)] {
                     p.add(Gun, Cylinder::new(0.14 * s, 0.1 * s), &kit.metal, v(i * 0.38, 0.6 + j * 0.3, -0.76), fwd);
+                    p.bore(Gun, kit, v(i * 0.38, 0.6 + j * 0.3, -0.81), 0.14);
                 }
                 p.muzzle = v(0.0, 0.75, -0.9);
             }
@@ -527,6 +868,7 @@ fn model(p: &mut Parts, kit: &Kit, race: Race, fixed: bool, second: bool) {
                 p.add(Gun, Cuboid::new(1.2 * s, 0.8 * s, 1.2 * s), &kit.hull_dark, v(0.0, 0.7, 0.2), id);
                 p.add(Gun, Cylinder::new(0.42 * s, 1.4 * s), &kit.metal, v(0.0, 0.8, -0.9), fwd);
                 p.add(Gun, Cylinder::new(0.55 * s, 0.3 * s), &kit.accent, v(0.0, 0.8, -1.5), fwd);
+                p.bore(Gun, kit, v(0.0, 0.8, -1.65), 0.42);
                 p.muzzle = v(0.0, 0.8, -1.7);
             }
             Race::Ixil => {
@@ -567,6 +909,7 @@ fn model(p: &mut Parts, kit: &Kit, race: Race, fixed: bool, second: bool) {
             if fixed {
                 p.add(Base, Cuboid::new(0.5 * s, 0.4 * s, 1.6 * s), &kit.hull_dark, v(0.0, 0.1, 0.0), id);
                 p.add(Base, Cylinder::new(0.09 * s, 2.2 * s), &kit.metal, v(0.0, 0.1, -1.6), fwd);
+                p.bore(Base, kit, v(0.0, 0.1, -2.7), 0.09);
                 p.muzzle = v(0.0, 0.1, -2.7);
             } else {
                 p.add(Base, Cylinder::new(0.75 * s, 0.3 * s), &kit.hull_dark, v(0.0, 0.1, 0.0), id);
@@ -577,18 +920,22 @@ fn model(p: &mut Parts, kit: &Kit, race: Race, fixed: bool, second: bool) {
                 p.add(Gun, Cuboid::new(0.8 * s, 0.32 * s, 0.4 * s), &kit.hull_dark, v(0.0, 0.55, -0.6), id);
                 for o in [-0.25f32, 0.25] {
                     p.add(Gun, Cylinder::new(0.08 * s, 1.8 * s), &kit.metal, v(o, 0.55, -1.5), fwd);
+                    p.bore(Gun, kit, v(o, 0.55, -2.4), 0.08);
                 }
                 p.muzzle = v(0.0, 0.55, -2.4);
             }
         }
         Race::Tessari => {
-            // A slender gold lance on a pearl dome, a glowing ring at its tip.
+            // A pearl dome on a gold collar, and in it a pearl cradle
+            // holding up a gold ring, its light filling it: the lance
+            // leaves through the ring.
             p.add(Base, Torus::new(0.45 * s, 0.6 * s), &kit.accent, v(0.0, 0.05, 0.0), id);
             p.add(if fixed { Base } else { Head }, Sphere::new(0.55 * s).mesh().uv(16, 8), &kit.hull, Vec3::ZERO, id);
-            p.pivot = v(0.0, 0.4, 0.0);
-            p.add(Gun, Cylinder::new(0.06 * s, 3.0 * s), &kit.accent, v(0.0, 0.4, -1.5), fwd);
-            p.glow(Gun, Torus::new(0.1 * s, 0.17 * s), &kit.glow, v(0.0, 0.4, -3.0), fwd);
-            p.muzzle = v(0.0, 0.4, -3.1);
+            p.pivot = v(0.0, 0.55, 0.0);
+            p.add(Gun, Sphere::new(0.38 * s).mesh().uv(16, 8), &kit.hull, v(0.0, 0.55, 0.05), id);
+            p.add(Gun, Torus::new(0.3 * s, 0.4 * s), &kit.accent, v(0.0, 0.62, -0.45), fwd);
+            p.glow(Gun, Circle::new(0.3 * s), &kit.glow, v(0.0, 0.62, -0.47), Quat::from_rotation_y(PI));
+            p.muzzle = v(0.0, 0.62, -0.6);
         }
         Race::Vorr => {
             // A heavy slab of a turret, one fat barrel and a blast collar.
@@ -598,6 +945,7 @@ fn model(p: &mut Parts, kit: &Kit, race: Race, fixed: bool, second: bool) {
             p.pivot = v(0.0, 0.5, 0.0);
             p.add(Gun, Cylinder::new(0.22 * s, 2.2 * s), &kit.metal, v(0.0, 0.5, -1.7), fwd);
             p.add(Gun, Cylinder::new(0.32 * s, 0.4 * s), &kit.hull_dark, v(0.0, 0.5, -2.7), fwd);
+            p.bore(Gun, kit, v(0.0, 0.5, -2.9), 0.3);
             p.muzzle = v(0.0, 0.5, -2.95);
         }
         Race::Ixil => {
@@ -658,7 +1006,7 @@ fn fire_control(
     time: Res<Time>,
     (keys, mouse): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
     controls: Res<Controls>,
-    (bullets, aa, threats): (Option<Res<BulletAssets>>, Option<Res<ArmsAssets>>, Res<Threats>),
+    (bullets, aa, threats, drone_marks): (Option<Res<BulletAssets>>, Option<Res<ArmsAssets>>, Res<Threats>, Res<DroneMarks>),
     mut sfx: ResMut<SfxQueue>,
     player: Single<(&Player, &ChildOf)>,
     camera: Single<&GlobalTransform, With<PlayerCamera>>,
@@ -678,236 +1026,272 @@ fn fire_control(
         }
     }
     let (p, parent) = *player;
-    if p.mode != Mode::Piloting || controls.scripted || !controls.grabbed {
-        return;
-    }
     let (Some(bullets), Some(aa)) = (bullets, aa) else { return };
-    let Some(vessel) = vessel_of(parent.parent(), &is_ship, &parents) else { return };
-    let Ok((e, mut arms, ship, gt, def)) = armed.get_mut(vessel) else { return };
-    if ship.docked || arms.mounts.is_empty() || def.is_some_and(|d| d.disabled) {
-        return;
-    }
-    if keys.just_pressed(KeyCode::KeyT) {
-        arms.auto = !arms.auto;
-    }
-    let lag = ship.vel * dt;
-    let (eye, ahead) = (camera.translation(), camera.forward().as_vec3());
-    let shown = if controls.external {
-        None
-    } else {
-        feed.iter().find(|(_, c, _)| c.is_active).and_then(|(cg, _, proj)| {
-            let fov = if let Projection::Perspective(p) = proj { p.fov } else { 0.73 };
-            super::plan::through_screen(eye, ahead, screens.iter().map(|(s, g)| (*s, *g)), cg, fov)
-        })
-    };
-    let look = shown.unwrap_or(eye + ahead * 1500.0) + lag;
-    let bore = gt.translation() + gt.forward().as_vec3() * 1500.0 + lag;
-    let nose = gt.forward().as_vec3();
-    let inv = gt.affine().inverse();
-    let to_ship = |w: Vec3| inv.transform_point3(w);
-    let look_l = to_ship(look);
-    // A fixed gun turns in its mount a little; past that, it fires down the nose.
-    let fixed_aim = |m: &Mount| -> Vec3 {
-        let from = gt.transform_point(m.muzzle_at());
-        if (look - from).normalize_or_zero().dot(nose) > 0.978 {
-            look
-        } else {
-            bore
-        }
-    };
-    let race = arms.race;
-    let (pt, st) = timing(race);
-    let speed = match race {
-        Race::Human => 900.0,
-        Race::Tessari => 2600.0,
-        Race::Vorr => 600.0,
-        Race::Ixil => 420.0,
-        Race::Oruun => 1400.0,
-        Race::Silent => 2400.0,
-        Race::Ancient => 3200.0,
-    };
-    // (How far a turret looks for something to shoot on its own.)
-    let range = (speed * 2.0f32).clamp(900.0, 2400.0);
-    let arms = &mut *arms;
-    let (slew, reach, auto, n) = (arms.slew, arms.reach, arms.auto, arms.mounts.len());
-    let pose_of = |pose: &mut Query<&mut Transform, Without<Ship>>, m: &Mount| {
-        if let Some(mut t) = m.head.and_then(|h| pose.get_mut(h).ok()) {
-            t.rotation = m.rot * Quat::from_rotation_y(m.yaw);
-        }
-        if let Some(mut t) = m.gun.and_then(|g| pose.get_mut(g).ok()) {
-            t.rotation = Quat::from_rotation_x(m.pitch);
-        }
-    };
-    // Lay every turret: on its own mark if it's choosing them, on your
-    // sight if not. Which of them could fire at your sight now, and which
-    // fire on their own (at what).
-    let mut ready = vec![false; n];
-    let mut loose: Vec<(usize, Vec3)> = Vec::new();
-    for (j, m) in arms.mounts.iter_mut().enumerate() {
-        if m.fixed {
-            ready[j] = true;
+    // The ship you're flying, and any ship whose turrets you've set loose
+    // (they keep at it when you leave the seat).
+    let at_helm = p.mode == Mode::Piloting && !controls.scripted && controls.grabbed;
+    let piloted = if at_helm { vessel_of(parent.parent(), &is_ship, &parents) } else { None };
+    let busy: Vec<Entity> = armed.iter().filter(|(e, a, ..)| a.auto || Some(*e) == piloted).map(|(e, ..)| e).collect();
+    for vessel in busy {
+        let Ok((e, mut arms, ship, gt, def)) = armed.get_mut(vessel) else { continue };
+        if ship.docked || arms.mounts.is_empty() || def.is_some_and(|d| d.disabled) {
             continue;
         }
-        let mark = if auto {
-            let from = gt.transform_point(m.muzzle_at());
-            threats
-                .0
-                .iter()
-                .filter_map(|&(at, vel, size)| {
-                    let d = at.distance(from);
-                    if d > range + size {
-                        return None;
-                    }
-                    let lead = at + (vel - ship.vel) * (d / speed);
-                    let l = to_ship(lead);
-                    let (_, pitch) = m.lay(l);
-                    (pitch >= DEPRESS && clear_shot(&arms.hull, m.muzzle_at(), l, reach)).then_some((d, lead))
-                })
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-                .map(|(_, w)| w)
-        } else {
+        let yours = Some(e) == piloted;
+        if yours && keys.just_pressed(KeyCode::KeyT) {
+            arms.auto = !arms.auto;
+        }
+        let lag = ship.vel * dt;
+        let (eye, ahead) = (camera.translation(), camera.forward().as_vec3());
+        let shown = if controls.external || !yours {
             None
+        } else {
+            feed.iter().find(|(_, c, _)| c.is_active).and_then(|(cg, _, proj)| {
+                let fov = if let Projection::Perspective(p) = proj { p.fov } else { 0.73 };
+                super::plan::through_screen(eye, ahead, screens.iter().map(|(s, g)| (*s, *g)), cg, fov)
+            })
         };
-        let on = m.train(mark.map_or(look_l, to_ship), slew, dt, &arms.hull, reach);
-        pose_of(&mut pose, m);
-        match mark {
-            Some(w) => {
-                if on && m.cool <= 0.0 {
-                    m.cool = pt * n as f32;
-                    loose.push((j, w));
-                }
+        let bore = gt.translation() + gt.forward().as_vec3() * 1500.0 + lag;
+        // (Nobody at the sight: turrets with nothing to shoot face front.)
+        let sight = yours.then(|| shown.unwrap_or(eye + ahead * 1500.0) + lag);
+        let look = sight.unwrap_or(bore);
+        let nose = gt.forward().as_vec3();
+        let inv = gt.affine().inverse();
+        let to_ship = |w: Vec3| inv.transform_point3(w);
+        let look_l = to_ship(look);
+        let rest = |m: &Mount| m.at + m.rot * (m.pivot + Vec3::new(0.0, 0.0, -200.0));
+        // A fixed gun turns in its mount a little; past that, it fires down the nose.
+        let fixed_aim = |m: &Mount| -> Vec3 {
+            let from = gt.transform_point(m.muzzle_at());
+            if (look - from).normalize_or_zero().dot(nose) > 0.978 {
+                look
+            } else {
+                bore
             }
-            None => ready[j] = on,
-        }
-    }
-    // The launcher lays itself on your sight too.
-    let launcher_on = match arms.launcher.as_mut() {
-        Some(m) if !m.fixed => {
-            let on = m.train(look_l, slew, dt, &arms.hull, reach);
+        };
+        let race = arms.race;
+        let (pt, st) = timing(race);
+        let speed = match race {
+            Race::Human => 1100.0,
+            Race::Tessari => 3000.0,
+            Race::Vorr => 520.0,
+            Race::Ixil => 380.0,
+            Race::Oruun => 1600.0,
+            // (A beam is there at once: no lead.)
+            Race::Silent => 50000.0,
+            Race::Ancient => 850.0,
+        };
+        // How much its shots draw out into lines (lasers) or stay short
+        // dashes and blobs (slugs, shells, plasma).
+        let streak = match race {
+            Race::Human => 0.22,
+            Race::Tessari => 1.6,
+            Race::Vorr => 0.12,
+            Race::Ixil => 0.0,
+            Race::Oruun => 1.0,
+            Race::Silent => 1.3,
+            Race::Ancient => 0.3,
+        };
+        // (How far a turret looks for something to shoot on its own.)
+        let range = (speed * 2.0f32).clamp(900.0, 2400.0);
+        let marks: Vec<(Vec3, Vec3, f32)> = threats.0.iter().chain(drone_marks.0.iter()).copied().collect();
+        let arms = &mut *arms;
+        let (slew, reach, auto, n) = (arms.slew, arms.reach, arms.auto, arms.mounts.len());
+        let pose_of = |pose: &mut Query<&mut Transform, Without<Ship>>, m: &Mount| {
+            if let Some(mut t) = m.head.and_then(|h| pose.get_mut(h).ok()) {
+                t.rotation = m.rot * Quat::from_rotation_y(m.yaw);
+            }
+            if let Some(mut t) = m.gun.and_then(|g| pose.get_mut(g).ok()) {
+                t.rotation = Quat::from_rotation_x(m.pitch);
+            }
+        };
+        // Lay every turret: on its own mark if it's choosing them, on your
+        // sight if not. Which of them could fire at your sight now, and which
+        // fire on their own (at what).
+        let mut ready = vec![false; n];
+        let mut loose: Vec<(usize, Vec3)> = Vec::new();
+        for (j, m) in arms.mounts.iter_mut().enumerate() {
+            if m.fixed {
+                ready[j] = yours;
+                continue;
+            }
+            let mark = if auto {
+                let from = gt.transform_point(m.muzzle_at());
+                marks
+                    .iter()
+                    .filter_map(|&(at, vel, size)| {
+                        let d = at.distance(from);
+                        if d > range + size {
+                            return None;
+                        }
+                        let lead = at + (vel - ship.vel) * (d / speed);
+                        let l = to_ship(lead);
+                        let (_, pitch) = m.lay(l);
+                        (pitch >= DEPRESS && clear_shot(&arms.hull, m.muzzle_at(), l, reach)).then_some((d, lead))
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, w)| w)
+            } else {
+                None
+            };
+            let to = mark.map(to_ship).unwrap_or(if yours { look_l } else { rest(m) });
+            let on = m.train(to, slew, dt, &arms.hull, reach, &arms.floor[j], &arms.near[j], &arms.occ);
             pose_of(&mut pose, m);
-            on
-        }
-        Some(_) => true,
-        None => false,
-    };
-    let shoot = |commands: &mut Commands, from: Vec3, dir: Vec3, speed: f32, dmg: f32, heavy: bool, blast: f32, scale: Vec3, mat: &Handle<StandardMaterial>| {
-        let b = fire_carried(commands, &bullets, None, from, dir * speed, ship.vel, dmg, Some(e), heavy);
-        let mut ec = commands.entity(b);
-        ec.insert((MeshMaterial3d(mat.clone()), Transform::from_translation(from).looking_to(dir, if dir.y.abs() > 0.9 { Vec3::X } else { Vec3::Y }).with_scale(scale), Tracer(scale)));
-        if blast > 0.0 {
-            ec.insert(Blast(blast));
-        }
-    };
-    let i = idx(race);
-    let primary = |commands: &mut Commands, sfx: &mut SfxQueue, from: Vec3, dir: Vec3| match race {
-        Race::Human => {
-            shoot(commands, from, dir, speed, 3.0, false, 0.0, Vec3::new(0.05, 0.05, 1.4), &aa.round[i]);
-            sfx.play(Sfx::Carbine, from, 1.0);
-        }
-        Race::Tessari => {
-            shoot(commands, from, dir, speed, 7.0, false, 0.0, Vec3::new(0.06, 0.06, 18.0), &aa.round[i]);
-            sfx.play(Sfx::Beep, from, 1.2);
-        }
-        Race::Vorr => {
-            shoot(commands, from, dir, speed, 10.0, true, 6.0, Vec3::new(0.25, 0.25, 2.5), &aa.round[i]);
-            sfx.play(Sfx::Cannon, from, 1.4);
-        }
-        Race::Ixil => {
-            shoot(commands, from, dir, speed, 7.0, true, 4.0, Vec3::new(0.45, 0.45, 1.2), &aa.round[i]);
-            sfx.play(Sfx::Hiss, from, 1.2);
-        }
-        Race::Oruun => {
-            // An arc: a jagged bolt, two forks off it.
-            for k in 0..3 {
-                let j = Vec3::new((k as f32 * 2.1).sin(), (k as f32 * 3.7).cos(), 0.0) * 0.006 * k as f32;
-                shoot(commands, from, (dir + gt.rotation() * j).normalize(), speed, if k == 0 { 4.0 } else { 1.5 }, false, 0.0, Vec3::new(0.07, 0.07, 7.0), &aa.round[i]);
-            }
-            sfx.play(Sfx::Beep, from, 0.8);
-        }
-        Race::Silent => {
-            // The stare: a needle of green, there and gone.
-            shoot(commands, from, dir, speed, 6.0, false, 0.0, Vec3::new(0.09, 0.09, 14.0), &aa.round[i]);
-            sfx.play(Sfx::Beep, from, 0.5);
-        }
-        Race::Ancient => {
-            // The keening: one long, slow, terrible note of light.
-            shoot(commands, from, dir, speed, 22.0, true, 3.0, Vec3::new(0.12, 0.12, 30.0), &aa.round[i]);
-            sfx.play(Sfx::Gate, from, 0.6);
-        }
-    };
-    // Turrets on their own marks.
-    for (j, w) in loose {
-        let from = gt.transform_point(arms.mounts[j].muzzle_at()) + lag;
-        primary(&mut commands, &mut sfx, from, (w - from).normalize_or(nose));
-    }
-    // Yours: the guns that can fire take turns. (A turret that can't bear
-    // on where you look, or can't see it past the hull, holds its fire.)
-    if mouse.pressed(MouseButton::Left) && arms.cool <= 0.0 {
-        if let Some(k) = (0..n).map(|j| (arms.next + j) % n).find(|&j| ready[j]) {
-            arms.cool = pt;
-            arms.next = k + 1;
-            let m = arms.mounts[k];
-            let from = gt.transform_point(m.muzzle_at()) + lag;
-            let to = if m.fixed { fixed_aim(&m) } else { look };
-            primary(&mut commands, &mut sfx, from, (to - from).normalize_or(nose));
-        }
-    }
-    let Some(lm) = arms.launcher else { return };
-    if keys.just_pressed(KeyCode::KeyB) && arms.cool2 <= 0.0 && launcher_on {
-        arms.cool2 = st;
-        let fwd = gt.forward().as_vec3();
-        let up = gt.up().as_vec3();
-        let right = gt.right().as_vec3();
-        let from = gt.transform_point(lm.muzzle_at()) + lag;
-        let to = if lm.fixed { fixed_aim(&lm) } else { look };
-        let dir = (to - from).normalize_or(fwd);
-        match race {
-            Race::Human => {
-                // A pair of Hammers out of the tubes.
-                for o in [-1.0f32, 1.0] {
-                    shoot(&mut commands, from + right * o * 0.3, (dir + right * o * 0.01).normalize(), 280.0, 45.0, true, 10.0, Vec3::new(0.3, 0.3, 2.2), &aa.heavy[i]);
+            match mark {
+                Some(w) => {
+                    if on && m.cool <= 0.0 {
+                        m.cool = pt * n as f32;
+                        loose.push((j, w));
+                    }
                 }
-                sfx.play(Sfx::Hiss, from, 2.0);
+                None => ready[j] = on && yours,
+            }
+        }
+        // The launcher lays itself on your sight too.
+        let launcher_on = match arms.launcher.as_mut() {
+            Some(m) if !m.fixed => {
+                let to = if yours { look_l } else { rest(m) };
+                let on = m.train(to, slew, dt, &arms.hull, reach, &arms.floor[n], &arms.near[n], &arms.occ);
+                pose_of(&mut pose, m);
+                on
+            }
+            Some(_) => true,
+            None => false,
+        };
+        let shoot = |commands: &mut Commands, from: Vec3, dir: Vec3, speed: f32, dmg: f32, heavy: bool, blast: f32, scale: Vec3, mat: &Handle<StandardMaterial>| {
+            let b = fire_carried(commands, &bullets, None, from, dir * speed, ship.vel, dmg, Some(e), heavy);
+            let mut ec = commands.entity(b);
+            ec.insert((MeshMaterial3d(mat.clone()), Transform::from_translation(from).looking_to(dir, if dir.y.abs() > 0.9 { Vec3::X } else { Vec3::Y }).with_scale(scale), Tracer(scale, streak)));
+            if blast > 0.0 {
+                ec.insert(Blast(blast));
+            }
+        };
+        let i = idx(race);
+        let primary = |commands: &mut Commands, sfx: &mut SfxQueue, from: Vec3, dir: Vec3| match race {
+            Race::Human => {
+                // Mass-driver slugs: short hot dashes, a lot of them.
+                shoot(commands, from, dir, speed, 3.0, false, 0.0, Vec3::new(0.09, 0.09, 1.0), &aa.round[i]);
+                sfx.play_on(Sfx::Driver, from, 1.0, e);
             }
             Race::Tessari => {
-                shoot(&mut commands, from, dir, 320.0, 70.0, true, 16.0, Vec3::splat(1.4), &aa.heavy[i]);
-                sfx.play(Sfx::Gate, from, 1.0);
+                // A laser: a long thin line of gold, there almost at once.
+                shoot(commands, from, dir, speed, 7.0, false, 0.0, Vec3::new(0.06, 0.06, 45.0), &aa.round[i]);
+                sfx.play_on(Sfx::Laser, from, 1.0, e);
             }
             Race::Vorr => {
-                // Nine chunks of scrap in a cone.
-                for k in 0..9 {
-                    let a = k as f32 * 2.4;
-                    let spread = (right * a.cos() + up * a.sin()) * 0.07 * (k as f32 / 8.0).sqrt();
-                    shoot(&mut commands, from, (dir + spread).normalize(), 520.0, 6.0, true, 5.0, Vec3::new(0.3, 0.3, 1.2), &aa.heavy[i]);
-                }
-                sfx.play(Sfx::Cannon, from, 3.0);
+                // Shells: fat, slow, glowing red-hot.
+                shoot(commands, from, dir, speed, 10.0, true, 6.0, Vec3::new(0.4, 0.4, 1.3), &aa.round[i]);
+                sfx.play_on(Sfx::Cannon, from, 1.4, e);
             }
             Race::Ixil => {
-                for k in 0..6 {
-                    let a = k as f32 * 1.05;
-                    let spread = (right * a.cos() + up * a.sin()) * 0.18;
-                    shoot(&mut commands, from, (dir + spread).normalize(), 160.0, 16.0, true, 8.0, Vec3::splat(0.8), &aa.heavy[i]);
-                }
-                sfx.play(Sfx::Flesh, from, 2.0);
+                // Plasma: a slow round blob of green fire.
+                shoot(commands, from, dir, speed, 7.0, true, 4.0, Vec3::splat(0.9), &aa.round[i]);
+                sfx.play_on(Sfx::Plasma, from, 0.75, e);
             }
             Race::Oruun => {
-                // Three tether mines: slow, heavy, a wide blast.
-                for o in [-1.0f32, 0.0, 1.0] {
-                    shoot(&mut commands, from, (dir + right * o * 0.04).normalize(), 110.0, 90.0, true, 22.0, Vec3::splat(1.1), &aa.heavy[i]);
+                // An arc: a jagged bolt, two forks off it.
+                for k in 0..3 {
+                    let j = Vec3::new((k as f32 * 2.1).sin(), (k as f32 * 3.7).cos(), 0.0) * 0.006 * k as f32;
+                    shoot(commands, from, (dir + gt.rotation() * j).normalize(), speed, if k == 0 { 4.0 } else { 1.5 }, false, 0.0, Vec3::new(0.07, 0.07, 7.0), &aa.round[i]);
                 }
-                sfx.play(Sfx::Cannon, from, 1.5);
+                sfx.play_on(Sfx::Arc, from, 1.0, e);
             }
             Race::Silent => {
-                // The cut: what the sphere does to ships, on a smaller scale.
-                for k in 0..4 {
-                    shoot(&mut commands, from + dir * k as f32 * 10.0, dir, 3000.0, 30.0, true, 6.0, Vec3::new(0.4, 0.4, 40.0), &aa.heavy[i]);
-                }
-                sfx.play(Sfx::Gate, from, 1.2);
+                // The stare: a solid line of green from the eye to whatever
+                // it rests on, held a moment.
+                let inv = gt.affine().inverse();
+                commands.spawn((
+                    Mesh3d(aa.beam.clone()),
+                    MeshMaterial3d(aa.round[i].clone()),
+                    Transform::from_translation(from).with_scale(Vec3::ZERO),
+                    NotShadowCaster,
+                    Beam { ship: e, muzzle: inv.transform_point3(from - lag), dir: gt.rotation().inverse() * dir, t: 0.0, life: 0.55, tick: 0.0, spot: None },
+                ));
+                sfx.play_on(Sfx::Needle, from, 0.8, e);
             }
             Race::Ancient => {
-                // The hush: a slow sphere of their light, and then nothing.
-                shoot(&mut commands, from, dir, 90.0, 140.0, true, 30.0, Vec3::splat(2.2), &aa.heavy[i]);
-                sfx.play(Sfx::Gate, from, 1.6);
+                // The keening: a slow, heavy dart of their light.
+                shoot(commands, from, dir, speed, 22.0, true, 3.0, Vec3::new(0.55, 0.55, 7.0), &aa.round[i]);
+                sfx.play_on(Sfx::Keen, from, 0.9, e);
+            }
+        };
+        if std::env::var_os("BTF_AUTO").is_some() && !loose.is_empty() {
+            eprintln!("AUTOFIRE t={:.1} {:?} {} shots, {} marks", time.elapsed_secs(), e, loose.len(), marks.len());
+        }
+        // Turrets on their own marks.
+        for (j, w) in loose {
+            let from = gt.transform_point(arms.mounts[j].muzzle_at()) + lag;
+            primary(&mut commands, &mut sfx, from, (w - from).normalize_or(nose));
+        }
+        // Yours: the guns that can fire take turns. (A turret that can't bear
+        // on where you look, or can't see it past the hull, holds its fire.)
+        if yours && mouse.pressed(MouseButton::Left) && arms.cool <= 0.0 {
+            if let Some(k) = (0..n).map(|j| (arms.next + j) % n).find(|&j| ready[j]) {
+                arms.cool = pt;
+                arms.next = k + 1;
+                let m = arms.mounts[k];
+                let from = gt.transform_point(m.muzzle_at()) + lag;
+                let to = if m.fixed { fixed_aim(&m) } else { look };
+                primary(&mut commands, &mut sfx, from, (to - from).normalize_or(nose));
+            }
+        }
+        let Some(lm) = arms.launcher else { continue };
+        if yours && keys.just_pressed(KeyCode::KeyB) && arms.cool2 <= 0.0 && launcher_on {
+            arms.cool2 = st;
+            let fwd = gt.forward().as_vec3();
+            let up = gt.up().as_vec3();
+            let right = gt.right().as_vec3();
+            let from = gt.transform_point(lm.muzzle_at()) + lag;
+            let to = if lm.fixed { fixed_aim(&lm) } else { look };
+            let dir = (to - from).normalize_or(fwd);
+            match race {
+                Race::Human => {
+                    // A pair of Hammers out of the tubes.
+                    for o in [-1.0f32, 1.0] {
+                        shoot(&mut commands, from + right * o * 0.3, (dir + right * o * 0.01).normalize(), 280.0, 45.0, true, 10.0, Vec3::new(0.3, 0.3, 2.2), &aa.heavy[i]);
+                    }
+                    sfx.play_on(Sfx::Missile, from, 2.0, e);
+                }
+                Race::Tessari => {
+                    shoot(&mut commands, from, dir, 320.0, 70.0, true, 16.0, Vec3::splat(1.4), &aa.heavy[i]);
+                    sfx.play_on(Sfx::Burst, from, 1.6, e);
+                }
+                Race::Vorr => {
+                    // Nine chunks of scrap in a cone.
+                    for k in 0..9 {
+                        let a = k as f32 * 2.4;
+                        let spread = (right * a.cos() + up * a.sin()) * 0.07 * (k as f32 / 8.0).sqrt();
+                        shoot(&mut commands, from, (dir + spread).normalize(), 520.0, 6.0, true, 5.0, Vec3::new(0.3, 0.3, 1.2), &aa.heavy[i]);
+                    }
+                    sfx.play_on(Sfx::Cannon, from, 3.0, e);
+                }
+                Race::Ixil => {
+                    for k in 0..6 {
+                        let a = k as f32 * 1.05;
+                        let spread = (right * a.cos() + up * a.sin()) * 0.18;
+                        shoot(&mut commands, from, (dir + spread).normalize(), 160.0, 16.0, true, 8.0, Vec3::splat(0.8), &aa.heavy[i]);
+                    }
+                    sfx.play_on(Sfx::Plasma, from, 1.5, e);
+                }
+                Race::Oruun => {
+                    // Three tether mines: slow, heavy, a wide blast.
+                    for o in [-1.0f32, 0.0, 1.0] {
+                        shoot(&mut commands, from, (dir + right * o * 0.04).normalize(), 110.0, 90.0, true, 22.0, Vec3::splat(1.1), &aa.heavy[i]);
+                    }
+                    sfx.play_on(Sfx::Mine, from, 1.8, e);
+                }
+                Race::Silent => {
+                    // The cut: what the sphere does to ships, on a smaller scale.
+                    for k in 0..4 {
+                        shoot(&mut commands, from + dir * k as f32 * 10.0, dir, 3000.0, 30.0, true, 6.0, Vec3::new(0.4, 0.4, 40.0), &aa.heavy[i]);
+                    }
+                    sfx.play_on(Sfx::Cut, from, 1.4, e);
+                }
+                Race::Ancient => {
+                    // The hush: a slow sphere of their light, and then nothing.
+                    shoot(&mut commands, from, dir, 90.0, 140.0, true, 30.0, Vec3::splat(2.2), &aa.heavy[i]);
+                    sfx.play_on(Sfx::Hush, from, 1.8, e);
+                }
             }
         }
     }
@@ -917,6 +1301,14 @@ fn fire_control(
 /// 1.5 km off that way (ship space, yaw 0 dead ahead, + to port), and says
 /// at 12 s which of them could fire.
 fn debug_turrets(time: Res<Time>, mut done: Local<bool>, mut ships: Query<(&super::plan::FleetShip, &mut Arms, &GlobalTransform)>, mut pose: Query<&mut Transform, Without<Ship>>) {
+    // (BTF_AUTO=NAME: that ship's turrets set loose from the start.)
+    if let Ok(n) = std::env::var("BTF_AUTO") {
+        for (fs, mut a, _) in &mut ships {
+            if fs.name.contains(n.to_uppercase().as_str()) && !a.auto {
+                a.auto = true;
+            }
+        }
+    }
     let Ok(v) = std::env::var("BTF_TURRETS") else { return };
     let mut it = v.split(',');
     let name = it.next().unwrap_or_default().to_uppercase();
@@ -928,8 +1320,8 @@ fn debug_turrets(time: Res<Time>, mut done: Local<bool>, mut ships: Query<(&supe
     let arms = &mut *arms;
     let (slew, reach, dt) = (arms.slew, arms.reach, time.delta_secs());
     let mut report = Vec::new();
-    for m in arms.mounts.iter_mut().chain(arms.launcher.iter_mut()).filter(|m| !m.fixed) {
-        let on = m.train(l, slew, dt, &arms.hull, reach);
+    for (j, m) in arms.mounts.iter_mut().chain(arms.launcher.iter_mut()).enumerate().filter(|(_, m)| !m.fixed) {
+        let on = m.train(l, slew, dt, &arms.hull, reach, &arms.floor[j], &arms.near[j], &arms.occ);
         if let Some(mut t) = m.head.and_then(|h| pose.get_mut(h).ok()) {
             t.rotation = m.rot * Quat::from_rotation_y(m.yaw);
         }
@@ -937,7 +1329,7 @@ fn debug_turrets(time: Res<Time>, mut done: Local<bool>, mut ships: Query<(&supe
             t.rotation = Quat::from_rotation_x(m.pitch);
         }
         let (_, p) = m.lay(l);
-        report.push(format!("{:.0},{:.0},{:.0} {}", m.at.x, m.at.y, m.at.z, if on { "FIRE" } else if p < DEPRESS { "no-arc" } else if !on_line(m.lay(l).0, p, m.yaw, m.pitch) { "turning" } else { "blocked" }));
+        report.push(format!("{:.0},{:.0},{:.0} {}", m.at.x, m.at.y, m.at.z, if on { "FIRE" } else if p < DEPRESS || p < floor_at(&arms.floor[j], m.lay(l).0) - 0.01 { "no-arc" } else if !on_line(m.lay(l).0, p, m.yaw, m.pitch) { "turning" } else { "blocked" }));
     }
     if time.elapsed_secs() > 12.0 && !*done {
         *done = true;
@@ -945,9 +1337,268 @@ fn debug_turrets(time: Res<Time>, mut done: Local<bool>, mut ships: Query<(&supe
     }
 }
 
+/// The ship test range (the explorer): turrets set loose get target drones
+/// to shoot at.
+#[derive(Resource)]
+pub struct TestRange;
+
+/// A target drone, circling the ship that set its turrets loose (ship
+/// space): radius, height, angle, speed (rad/s).
+#[derive(Component)]
+pub struct Drone {
+    home: Entity,
+    r: f32,
+    y: f32,
+    a: f32,
+    w: f32,
+}
+
+/// A ship's drones still to come back, and when (s).
+#[derive(Component)]
+struct DroneWait(Vec<f32>);
+
+/// The drones, as marks for turrets: (position, velocity, size), world.
+#[derive(Resource, Default)]
+pub struct DroneMarks(pub Vec<(Vec3, Vec3, f32)>);
+
+/// How many drones a ship on the range gets.
+const DRONES: usize = 6;
+
+/// On the test range (or with BTF_DRONES), a ship whose turrets are set
+/// loose gets a ring of target drones round it at all heights, circling
+/// slowly; each one shot down comes back a few seconds later somewhere
+/// else. They go when the turrets are called back.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn drones(
+    mut commands: Commands,
+    time: Res<Time>,
+    range: Option<Res<TestRange>>,
+    mut marks: ResMut<DroneMarks>,
+    (mut meshes, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<StandardMaterial>>),
+    mut look: Local<Option<(Handle<Mesh>, Handle<Mesh>, Handle<StandardMaterial>, Handle<StandardMaterial>)>>,
+    mut ships: Query<(Entity, &Arms, &Ship, &GlobalTransform, Option<&mut DroneWait>)>,
+    mut drones: Query<(Entity, &mut Drone, &mut Transform, &Health)>,
+    mut booms: ResMut<crate::ordnance::Explosions>,
+) {
+    marks.0.clear();
+    if range.is_none() && std::env::var_os("BTF_DRONES").is_none() {
+        return;
+    }
+    let dt = time.delta_secs();
+    let t = time.elapsed_secs();
+    let (ball, ring, body, lamp) = look
+        .get_or_insert_with(|| {
+            (
+                meshes.add(Sphere::new(1.0).mesh().ico(2).unwrap()),
+                meshes.add(Torus::new(1.15, 1.45)),
+                materials.add(StandardMaterial { base_color: Color::srgb(0.85, 0.35, 0.1), metallic: 0.6, perceptual_roughness: 0.4, ..default() }),
+                materials.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::rgb(8.0, 2.0, 0.5), ..default() }),
+            )
+        })
+        .clone();
+    // Fly them and list them; take down the dead (and send them back later).
+    let mut down: Vec<(Entity, f32)> = Vec::new();
+    for (e, mut d, mut tf, hp) in &mut drones {
+        let Ok((_, arms, ship, gt, _)) = ships.get(d.home) else {
+            commands.entity(e).despawn();
+            continue;
+        };
+        if !arms.auto {
+            commands.entity(e).despawn();
+            continue;
+        }
+        if !hp.alive() {
+            if std::env::var_os("BTF_AUTO").is_some() {
+                eprintln!("DRONE DOWN t={t:.1}");
+            }
+            booms.0.push((gt.transform_point(tf.translation), 6.0, 0.0, Some(d.home)));
+            commands.entity(e).despawn();
+            down.push((d.home, t + 4.0));
+            continue;
+        }
+        d.a += d.w * dt;
+        let p = Vec3::new(d.a.cos() * d.r, d.y + (t * 0.3 + d.a).sin() * d.r * 0.08, d.a.sin() * d.r);
+        let v = Vec3::new(-d.a.sin(), 0.0, d.a.cos()) * d.r * d.w;
+        tf.translation = p;
+        tf.rotate_y(dt * 0.8);
+        marks.0.push((gt.transform_point(p), ship.vel + gt.rotation() * v, 2.5));
+    }
+    // Ships newly set loose get their drones; ones shot down come back.
+    let mut k = 0u32;
+    for (home, arms, _, _, wait) in &mut ships {
+        if !arms.auto {
+            if wait.is_some() {
+                commands.entity(home).remove::<DroneWait>();
+            }
+            continue;
+        }
+        let due = match wait {
+            None => {
+                commands.entity(home).insert(DroneWait(Vec::new()));
+                DRONES
+            }
+            Some(mut w) => {
+                w.0.extend(down.iter().filter(|(h, _)| *h == home).map(|(_, at)| *at));
+                let n = w.0.iter().filter(|&&at| at <= t).count();
+                w.0.retain(|&at| at > t);
+                n
+            }
+        };
+        let size = arms.reach * 0.5;
+        for _ in 0..due {
+            k += 1;
+            let h = |x: u32| ((x.wrapping_mul(2654435761) ^ (t * 1000.0) as u32).wrapping_mul(2246822519) % 10000) as f32 / 10000.0;
+            let r = size + 60.0 + h(k * 3) * (size + 200.0);
+            let y = (h(k * 3 + 1) - 0.5) * r * 0.9;
+            let a = h(k * 3 + 2) * TAU;
+            let w = (if h(k * 7) > 0.5 { 1.0 } else { -1.0 }) * 18.0 / r;
+            let e = commands
+                .spawn((
+                    Drone { home, r, y, a, w },
+                    Health::new(25.0),
+                    Name::new("TARGET DRONE"),
+                    Mesh3d(ball.clone()),
+                    MeshMaterial3d(body.clone()),
+                    Transform::from_xyz(a.cos() * r, y, a.sin() * r).with_scale(Vec3::splat(2.0)),
+                    Visibility::default(),
+                    ChildOf(home),
+                ))
+                .id();
+            commands.spawn((Mesh3d(ring.clone()), MeshMaterial3d(lamp.clone()), Transform::default(), NotShadowCaster, ChildOf(e)));
+            commands.spawn((HitSphere { radius: 2.4, owner: e }, HullSphere, Transform::default(), Visibility::default(), ChildOf(e)));
+        }
+    }
+}
+
+/// A held beam (the Silent's stare): solid from the gun to the first thing
+/// in its way, for `life` seconds, following its ship. Its muzzle and
+/// direction are ship-local.
+#[derive(Component)]
+pub struct Beam {
+    ship: Entity,
+    muzzle: Vec3,
+    dir: Vec3,
+    t: f32,
+    life: f32,
+    /// Time to the next bite of damage (dealt in bites, so shields that
+    /// shrug off scratches still feel it).
+    tick: f32,
+    /// The glow where it lands.
+    spot: Option<Entity>,
+}
+
+/// How far a beam reaches, and what a bite of it does.
+const BEAM_RANGE: f32 = 2400.0;
+const BEAM_BITE: (f32, f32) = (0.275, 11.0);
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn beams(
+    mut commands: Commands,
+    time: Res<Time>,
+    aa: Option<Res<ArmsAssets>>,
+    camera: Query<&GlobalTransform, With<PlayerCamera>>,
+    ships: Query<&GlobalTransform, With<Ship>>,
+    colliders: Query<(&crate::physics::Collider, &GlobalTransform)>,
+    spheres: Query<(&HitSphere, &GlobalTransform, Has<HullSphere>)>,
+    mut q: Query<(Entity, &mut Beam, &mut Transform, &MeshMaterial3d<StandardMaterial>)>,
+    mut tfs: Query<&mut Transform, Without<Beam>>,
+    mut damage: ResMut<DamageQueue>,
+    mut attacks: ResMut<crate::combat::Attacks>,
+) {
+    let Some(aa) = aa else { return };
+    let dt = time.delta_secs();
+    let eye = camera.iter().next().map(|g| g.translation()).unwrap_or_default();
+    for (e, mut b, mut tf, mat) in &mut q {
+        b.t += dt;
+        let Ok(sgt) = ships.get(b.ship).copied() else {
+            commands.entity(e).despawn();
+            continue;
+        };
+        if b.t >= b.life {
+            if let Some(s) = b.spot {
+                commands.entity(s).despawn();
+            }
+            commands.entity(e).despawn();
+            continue;
+        }
+        let from = sgt.transform_point(b.muzzle);
+        let dir = (sgt.rotation() * b.dir).normalize_or(Vec3::NEG_Z);
+        // What it lands on: the nearest hull (its hit spheres, or anything
+        // solid out here).
+        let mut end = BEAM_RANGE;
+        let mut victim: Option<Entity> = None;
+        if let Some((o, t)) = crate::combat::ray_spheres(from, dir, end, spheres.iter().map(|s| (s.0, s.1)), Some(b.ship)) {
+            end = t;
+            victim = Some(o);
+        }
+        for (c, cg) in &colliders {
+            if c.owner == b.ship {
+                continue;
+            }
+            let r = crate::physics::bound(c, cg);
+            let along = (cg.translation() - from).dot(dir);
+            if along < -r || along - r > end || (cg.translation() - from - dir * along).length() > r {
+                continue;
+            }
+            let (t0, t1) = ((along - r).max(0.0), (along + r).min(end));
+            let step = (r / 80.0).clamp(0.4, 4.0);
+            let mut t = t0;
+            while t <= t1 {
+                if crate::physics::penetrate_world(c, cg, from + dir * t, 0.0).is_some() {
+                    if t < end {
+                        end = t;
+                        victim = None;
+                    }
+                    break;
+                }
+                t += step;
+            }
+        }
+        b.tick -= dt;
+        if b.tick <= 0.0 {
+            b.tick = BEAM_BITE.0;
+            if let Some(v) = victim {
+                damage.0.push((v, BEAM_BITE.1));
+                attacks.0.push((v, b.ship, BEAM_BITE.1));
+            }
+        }
+        // Drawn no thinner than a couple of pixels where you are; it swells
+        // on, and thins away at the end.
+        let k = (b.t / 0.05).min(1.0) * ((b.life - b.t) / 0.12).min(1.0);
+        let near = from + dir * (eye - from).dot(dir).clamp(0.0, end);
+        let w = (0.09f32).max(near.distance(eye) * 0.003) * k.max(0.05);
+        tf.translation = from + dir * end * 0.5;
+        tf.rotation = Transform::IDENTITY.looking_to(dir, if dir.y.abs() > 0.9 { Vec3::X } else { Vec3::Y }).rotation;
+        tf.scale = Vec3::new(w, w, end.max(0.01));
+        // A hot glow where it lands, pulsing.
+        let hit = end < BEAM_RANGE - 1.0;
+        let at = from + dir * end;
+        let size = (1.2 + 0.4 * (b.t * 40.0).sin()) * k.max(0.05) * (1.0f32).max(at.distance(eye) * 0.004);
+        match (b.spot, hit) {
+            (None, true) => {
+                let s = commands
+                    .spawn((Mesh3d(aa.ball.clone()), MeshMaterial3d(mat.0.clone()), Transform::from_translation(at).with_scale(Vec3::splat(size)), NotShadowCaster, PointLight { color: Color::srgb(0.4, 1.0, 0.5), intensity: 1.5e6, range: 50.0, ..default() }))
+                    .id();
+                b.spot = Some(s);
+            }
+            (Some(s), true) => {
+                if let Ok(mut st) = tfs.get_mut(s) {
+                    st.translation = at;
+                    st.scale = Vec3::splat(size);
+                }
+            }
+            (Some(s), false) => {
+                commands.entity(s).despawn();
+                b.spot = None;
+            }
+            (None, false) => {}
+        }
+    }
+}
+
 /// A fleet gun's shot, and its true size (width, width, length).
 #[derive(Component)]
-pub struct Tracer(pub Vec3);
+pub struct Tracer(pub Vec3, pub f32);
 
 /// Shots are drawn no smaller than a couple of pixels across and a short
 /// streak long, however far off they are: a 5 cm slug half a kilometre
@@ -972,7 +1623,9 @@ fn tracers(
         let w = t.0.x.max(d * 0.008);
         // A streak at least as long as one frame's travel, so a fast shot
         // reads as a line, not a dot hopping thirty metres at a time.
-        let len = if round { w } else { t.0.z.max(d * 0.1).max(b.vel.length() * dt * 3.0) };
+        // (`t.1`: how much it stretches with distance and speed: a laser
+        // draws out into a line, a slug stays a short dash.)
+        let len = if round { w } else { t.0.z.max(d * 0.1 * t.1).max(b.vel.length() * dt * 3.0 * t.1) };
         // (Never trailing back past the muzzle: the streak is centred.)
         let flown = (if b.heavy { 6.0 } else { 1.5 } - b.life).max(0.0) * b.vel.length();
         // (Nor reaching back to the eye: a streak through the camera is a wedge.)

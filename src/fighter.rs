@@ -116,7 +116,7 @@ fn laser_arms(
     let dir = (aim + lag - from).normalize_or(fwd);
     let shell = crate::projectile::fire_carried(&mut commands, &bullets, None, from, dir * 700.0, ship.vel, 3.0, Some(fighter_e), true);
     commands.entity(shell).insert(crate::projectile::Blast(4.0));
-    sfx.play(crate::audio::Sfx::Cannon, from, 1.2);
+    sfx.play_on(crate::audio::Sfx::Driver, from, 1.2, fighter_e);
 }
 
 #[derive(Component)]

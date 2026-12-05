@@ -1073,7 +1073,7 @@ pub fn spawn_ship(
                 max_speed: 10.0,
                 accepts: vec![HullClass::Fighter],
                 occupant: None,
-                extra: 0.0,
+                extra: 0.0, theirs: 0.0,
             },
             Transform::from_xyz(0.0, 0.0, 0.0),
             Visibility::default(),

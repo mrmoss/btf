@@ -94,9 +94,9 @@ fn spawn_derelict(
                 // Anywhere near: the clamps pull you round to the breach collar.
                 zone: (Vec3::new(-450.0, -250.0, -450.0), Vec3::new(550.0, 300.0, 450.0)),
                 max_speed: 15.0,
-                accepts: vec![HullClass::Freighter, HullClass::Fighter],
+                accepts: vec![HullClass::Freighter],
                 occupant: None,
-                extra: 0.0,
+                extra: 0.0, theirs: 0.0,
             },
         ))
         .id();

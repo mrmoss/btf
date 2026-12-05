@@ -43,7 +43,7 @@ pub struct Collider {
 pub struct HullSamples(pub Vec<(Vec3, f32)>);
 
 /// Roughly how far a collider reaches from its centre (for quick rejection).
-fn bound(c: &Collider, gt: &GlobalTransform) -> f32 {
+pub fn bound(c: &Collider, gt: &GlobalTransform) -> f32 {
     let k = gt.scale().max_element();
     k * match c.shape {
         Shape::Sphere(r) => r,
@@ -188,7 +188,10 @@ fn collide_ships(
     mut ships: Query<(Entity, &mut Ship, &mut Transform, &HullRadius, Option<&HullSamples>)>,
     colliders: Query<(&Collider, &GlobalTransform)>,
     parents: Query<&ChildOf>,
+    (time, mut sfx, mut quiet): (Res<Time>, ResMut<crate::audio::SfxQueue>, Local<std::collections::HashMap<Entity, f32>>),
 ) {
+    // (Each ship's last crash, so a scrape isn't a hundred crashes.)
+    let now = time.elapsed_secs();
     // Docked ships ride along with whatever holds them: don't collide with them.
     let docked: Vec<Entity> = ships.iter().filter(|s| s.1.docked).map(|s| s.0).collect();
     let dump = std::env::var_os("BTF_DUMP_COL").is_some();
@@ -256,6 +259,13 @@ fn collide_ships(
                 }
                 tf.translation += n * depth;
                 let vn = ship.vel.dot(n);
+                if vn < -1.5 && now - quiet.get(&e).copied().unwrap_or(-9.0) > 0.6 {
+                    quiet.insert(e, now);
+                    // Heard aboard both of them.
+                    let at = tf.translation - n * hull.0 * 0.5;
+                    sfx.play_on(crate::audio::Sfx::Crash, at, (-vn * 0.1).min(1.8), e);
+                    sfx.play_on(crate::audio::Sfx::Crash, at, (-vn * 0.1).min(1.8), owner);
+                }
                 if vn < 0.0 {
                     ship.vel -= n * vn * 1.15;
                     // A bit of scraping friction.

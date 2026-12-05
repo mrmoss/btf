@@ -86,6 +86,8 @@ pub(crate) struct Kit {
     /// The same glass over a window's well on the hull: seen only from
     /// outside (from in the room you look straight through it).
     pub outer_pane: Handle<StandardMaterial>,
+    /// The black inside of a gun's barrel.
+    pub bore: Handle<StandardMaterial>,
     pub flesh: Handle<StandardMaterial>,
     pub bone: Handle<StandardMaterial>,
     pub hazard: Handle<StandardMaterial>,
@@ -130,6 +132,9 @@ pub(crate) struct FleetAssets {
     /// windows; and the screen material showing it.
     pub feed_image: Handle<Image>,
     pub feed: Handle<StandardMaterial>,
+    /// A station's ops band: six views round it (see `plan::OPS_TILES`).
+    pub ops_image: Handle<Image>,
+    pub ops: Handle<StandardMaterial>,
     /// Work-light beams, faint and additive: warm, the Ancients' teal, the
     /// Silent's green.
     pub beams: [[Handle<StandardMaterial>; 4]; 3],
@@ -282,6 +287,7 @@ pub(crate) fn load(assets: &AssetServer, materials: &mut Assets<StandardMaterial
         glass: mats.glass.clone(),
         hull_glass: hull_glass(materials, Color::srgba(0.1, 0.14, 0.18, 0.3)),
         outer_pane: outer_pane(materials, Color::srgba(0.1, 0.14, 0.18, 0.3)),
+        bore: materials.add(StandardMaterial { base_color: Color::srgb(0.012, 0.012, 0.014), perceptual_roughness: 1.0, reflectance: 0.0, ..default() }),
         flesh: plain(materials, Color::srgb(0.5, 0.42, 0.38), 0.0, 0.7),
         bone: plain(materials, Color::srgb(0.7, 0.66, 0.56), 0.0, 0.5),
         hazard: mats.hazard.clone(),
@@ -320,6 +326,7 @@ pub(crate) fn load(assets: &AssetServer, materials: &mut Assets<StandardMaterial
         glass: glass(materials, Color::srgba(0.7, 0.95, 1.0, 0.15), LinearRgba::rgb(0.0, 0.05, 0.06)),
         hull_glass: hull_glass(materials, Color::srgba(0.3, 0.32, 0.22, 0.3)),
         outer_pane: outer_pane(materials, Color::srgba(0.3, 0.32, 0.22, 0.3)),
+        bore: materials.add(StandardMaterial { base_color: Color::srgb(0.012, 0.012, 0.014), perceptual_roughness: 1.0, reflectance: 0.0, ..default() }),
         flesh: plain(materials, Color::srgb(0.6, 0.55, 0.5), 0.0, 0.6),
         bone: plain(materials, Color::srgb(0.8, 0.76, 0.66), 0.1, 0.4),
         hazard: plain(materials, Color::srgb(0.75, 0.62, 0.32), 0.9, 0.22),
@@ -358,6 +365,7 @@ pub(crate) fn load(assets: &AssetServer, materials: &mut Assets<StandardMaterial
         glass: mats.glass.clone(),
         hull_glass: hull_glass(materials, Color::srgba(0.16, 0.08, 0.05, 0.3)),
         outer_pane: outer_pane(materials, Color::srgba(0.16, 0.08, 0.05, 0.3)),
+        bore: materials.add(StandardMaterial { base_color: Color::srgb(0.012, 0.012, 0.014), perceptual_roughness: 1.0, reflectance: 0.0, ..default() }),
         flesh: plain(materials, Color::srgb(0.45, 0.3, 0.28), 0.0, 0.7),
         bone: plain(materials, Color::srgb(0.75, 0.7, 0.6), 0.0, 0.5),
         hazard: mats.hazard.clone(),
@@ -405,6 +413,7 @@ pub(crate) fn load(assets: &AssetServer, materials: &mut Assets<StandardMaterial
         glass: glass(materials, Color::srgba(0.6, 0.85, 0.5, 0.3), LinearRgba::rgb(0.02, 0.3, 0.08)),
         hull_glass: hull_glass(materials, Color::srgba(0.06, 0.16, 0.07, 0.3)),
         outer_pane: outer_pane(materials, Color::srgba(0.06, 0.16, 0.07, 0.3)),
+        bore: materials.add(StandardMaterial { base_color: Color::srgb(0.012, 0.012, 0.014), perceptual_roughness: 1.0, reflectance: 0.0, ..default() }),
         flesh: plain(materials, Color::srgb(0.55, 0.5, 0.42), 0.0, 0.6),
         bone: organic(materials, Color::srgb(0.75, 0.72, 0.6), 0.1, 0.4, LinearRgba::BLACK),
         hazard: organic(materials, Color::srgb(0.3, 0.5, 0.25), 0.2, 0.4, LinearRgba::rgb(0.0, 0.3, 0.05)),
@@ -446,6 +455,7 @@ pub(crate) fn load(assets: &AssetServer, materials: &mut Assets<StandardMaterial
         glass: mats.glass.clone(),
         hull_glass: hull_glass(materials, Color::srgba(0.18, 0.13, 0.08, 0.3)),
         outer_pane: outer_pane(materials, Color::srgba(0.18, 0.13, 0.08, 0.3)),
+        bore: materials.add(StandardMaterial { base_color: Color::srgb(0.012, 0.012, 0.014), perceptual_roughness: 1.0, reflectance: 0.0, ..default() }),
         flesh: plain(materials, Color::srgb(0.5, 0.45, 0.4), 0.0, 0.7),
         bone: plain(materials, Color::srgb(0.7, 0.66, 0.56), 0.0, 0.5),
         hazard: mats.hazard.clone(),
@@ -492,6 +502,7 @@ pub(crate) fn load(assets: &AssetServer, materials: &mut Assets<StandardMaterial
         glass: glass(materials, Color::srgba(0.4, 0.6, 0.55, 0.2), LinearRgba::rgb(0.0, 0.08, 0.07)),
         hull_glass: hull_glass(materials, Color::srgba(0.06, 0.14, 0.13, 0.3)),
         outer_pane: outer_pane(materials, Color::srgba(0.06, 0.14, 0.13, 0.3)),
+        bore: materials.add(StandardMaterial { base_color: Color::srgb(0.012, 0.012, 0.014), perceptual_roughness: 1.0, reflectance: 0.0, ..default() }),
         flesh: organic(materials, Color::srgb(0.42, 0.44, 0.38), 0.0, 0.55, LinearRgba::BLACK),
         bone: organic(materials, Color::srgb(0.7, 0.66, 0.56), 0.1, 0.3, LinearRgba::BLACK),
         hazard: organic(materials, Color::srgb(0.38, 0.36, 0.33), 0.4, 0.3, LinearRgba::BLACK),
@@ -501,6 +512,7 @@ pub(crate) fn load(assets: &AssetServer, materials: &mut Assets<StandardMaterial
         ceiling: 9.0,
         corridor: 3.0,
     };
+    let ops_image = images.add(Image::new_target_texture(super::plan::OPS_TILE.x * 3, super::plan::OPS_TILE.y * 2, bevy::render::render_resource::TextureFormat::Rgba8Unorm, Some(bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb)));
     let feed_image = images.add(Image::new_target_texture(2048, 512, bevy::render::render_resource::TextureFormat::Rgba8Unorm, Some(bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb)));
     // The Silent: the green sphere's makers. Outside, near-black green,
     // glossy, banded; seams of green light. Inside, dim green rooms ribbed
@@ -539,6 +551,7 @@ pub(crate) fn load(assets: &AssetServer, materials: &mut Assets<StandardMaterial
         glass: glass(materials, Color::srgba(0.3, 0.9, 0.45, 0.25), LinearRgba::rgb(0.1, 0.9, 0.25)),
         hull_glass: hull_glass(materials, Color::srgba(0.04, 0.16, 0.07, 0.3)),
         outer_pane: outer_pane(materials, Color::srgba(0.04, 0.16, 0.07, 0.3)),
+        bore: materials.add(StandardMaterial { base_color: Color::srgb(0.012, 0.012, 0.014), perceptual_roughness: 1.0, reflectance: 0.0, ..default() }),
         flesh: plain(materials, Color::srgb(0.4, 0.45, 0.38), 0.0, 0.6),
         bone: organic(materials, Color::srgb(0.6, 0.66, 0.58), 0.1, 0.3, LinearRgba::BLACK),
         hazard: s_rib.clone(),
@@ -574,6 +587,8 @@ pub(crate) fn load(assets: &AssetServer, materials: &mut Assets<StandardMaterial
         dish: scene("models/props/radio_dish.glb"),
         specimens: ["models/aliens/Alien_Oculichrysalis.gltf", "models/aliens/Alien_Cyclop.gltf", "models/aliens/Alien_Scolitex.gltf"].map(|f| scene(f)),
         feed_image: feed_image.clone(),
+        ops_image: ops_image.clone(),
+        ops: materials.add(StandardMaterial { base_color: Color::WHITE, base_color_texture: Some(ops_image), unlit: true, ..default() }),
         feed: materials.add(StandardMaterial { base_color: Color::WHITE, base_color_texture: Some(feed_image.clone()), unlit: true, ..default() }),
         beams: [Color::srgb(1.0, 0.92, 0.78), Color::srgb(0.55, 1.0, 0.95), Color::srgb(0.6, 1.0, 0.65)].map(|c| {
             // (Additive: the colour is the brightness; black adds nothing.)

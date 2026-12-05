@@ -42,7 +42,8 @@ bomber, runabout, small craft, cargo, warship, capital, station), bows level.
 - `F1`: overview (camera over the lineup) / walk (you, aboard).
 - `F2`: blueprint of the selected ship, or the one you're on: every deck, rooms named, you marked. Click a deck to walk there.
 - Overview: arrows or `[` `]` pick a ship, `PgUp`/`PgDn` a race, `Home` the whole lineup, drag to orbit, wheel to zoom, `Enter` to board.
-- Walking: `F3`/`F4` board the previous / next ship; `F5` takes you to its helm seat (then `F` to sit and fly).
+- Walking: `F3`/`F4` board the previous / next ship; `F5` takes you to its helm seat (then `F` to sit and fly). Boarding always puts you on the bridge, just behind the helm, facing forward (or in the collar, for anything without a helm).
+- The range: set a ship's turrets loose (`T` at the helm) and six target drones (orange, a glowing ring round each) start circling it at all heights, near and far; each one shot down comes back a few seconds later somewhere else, and they go when you call the turrets back.
 
 ## Controls
 
@@ -80,6 +81,8 @@ At the helm (freighter, fighter, or the station's ops room)
 | Tab | inertial dampers (off = pure Newtonian) |
 | G | dock / land (slowly, inside a port's zone) / release |
 | V | chase camera |
+| Mouse wheel | in the chase camera: pull it in or out (0.35x to 8x), to see more of a big ship (not in the seat's own view) |
+| T | fleet craft: turrets on their own (they pick their own targets, and keep at it if you leave the seat) / back on your sight |
 | F | leave the helm (the ship keeps coasting, attitude held) |
 
 Anywhere: **M** cycles minimap range, **F11** toggles fullscreen, **F10** toggles frame pacing, **Esc** releases the mouse.
@@ -157,10 +160,20 @@ under it.
   switches the work lights and N the marker lights. Warships, fighters and
   bombers run dark (marker lights off until you switch them on, shuttered
   windows, dimmed glow); the Ancients and the Silent show no running lights
-  at all. Docking collars telescope: each one draws
-  into the hull when nothing's alongside and runs out to meet a ship that
-  docks (and stays out while you're standing in it). Crew at desks, helms and
+  at all. Docking collars telescope: each one stays drawn
+  into the hull until a ship is clamped on, then runs out to meet it (and
+  stays out while you're standing in it); ships just passing don't stir it. When two ships dock,
+  both collars run out and meet halfway between them, the bigger ship's
+  doing most of the reaching. Crew at desks, helms and
   couches sit in their chairs.
+
+  **Stations' ops band.** A station's helm (bridge or ops room) has a band
+  of screens across its forward wall, fed by six cameras well out from its
+  hull: the view up; a full ring level with the station (half of astern,
+  port, forward in the middle, starboard, the other half of astern) as one
+  unbroken strip; and the view down. In a narrow room the ring takes the
+  forward wall and the views up and down go on the side walls by it; over
+  bow glass it's a slim strip along the top of the window.
 
   Each race builds its own way:
   - **Concord**: grey plated working hardware, blue stripes, drive bells.
@@ -180,7 +193,10 @@ under it.
     their backs, stepped terraces, one great lens that slowly brightens and
     dims, glyphs cut along the hull, a gate of pylons and lintel at the
     stern. No air. Their seats are cut from the same stone, sized for
-    someone about your height.
+    someone about your height. Their small craft (the SHARD, SPLINTER and PAIRED)
+    look out through round glass ports set flush in the stone of the prow
+    (the PAIRED's two run together, so the helm between them sees straight
+    out).
   - **The Silent**: globes, or globes strung on a neck. Near-black green,
     glossy, banded with dark armour seamed with green light, and on every
     one an eye: a flat bow face ringed like an iris round a lens. Nothing
@@ -224,7 +240,7 @@ under it.
   | Ixil | bile bolts (green plasma) | spore cluster (a spread of slow bolts) | living hull: heals itself between hits |
   | Oruun | arc caster (forked lightning) | tether mines (three slow, huge blasts) | gyre field: turns aside the first 6 of every hit |
   | Ancients | the keening (a long, near-instant needle) | the hush (one slow, enormous blast) | stone: hits do 40% less |
-  | Silent | stare (fast needles of green) | cut (a burst of long, heavy beams) | shell: hits under 10 do nothing |
+  | Silent | stare (a held beam of green) | cut (a burst of long, heavy beams) | shell: hits under 10 do nothing |
 
   Every shot is drawn as a glowing tracer, never thinner than a couple of
   pixels and stretched along its flight, so even the fastest beams read as
@@ -246,9 +262,55 @@ under it.
   you that it can see (the sphere, unless it's yours; patrol cutters while
   you're wanted), leads it, and fires on it alone, so they can all be
   shooting different ways at once. Press T again to bring them back onto
-  your sight. The cockpit readout shows which mode they're in.
+  your sight. The cockpit readout shows which mode they're in. Set loose,
+  they keep fighting when you get up from the seat, as if you were still
+  in it, and swing back to face front when there's nothing to shoot.
+
+  Every turret stands in the clear: nothing of the ship (a room, the hull,
+  anything built on it, a docking collar or what docks there, another
+  turret) anywhere its head and gun can swing. A spot that isn't clear
+  slides the turret along and round the hull until one is (a few ships
+  have a turret or two fewer for it). The Ossuary's topside guns stand on
+  stone plinths on the crowns of its arches, the whole sky round them.
+  Barrels have a dark bore at the muzzle.
+
+  Turrets never lay their guns into their own ship: each one knows, for
+  every heading, how low its barrel can go before it touches the hull or
+  anything on it, lifts over whatever is in the way as it swings (or goes
+  the long way round), and holds its fire when its own ship (hull,
+  superstructure, a tower right across the ship) is between it and the mark.
+
+  **Sound in space.** There's no air out there: you hear your own ship
+  (its guns, hits on its hull, collisions, its drive and manoeuvring jets,
+  carried through the frame, so a turret at the far end is still heard),
+  and nothing of anyone else's. Every weapon has its own voice, all of them
+  beams, bolts or ordnance: a mass driver's deep, clipped thump (Concord),
+  a warm energy growl (Tessari), a heavy cannon (Vorr), a wet, throaty,
+  gurgling spit (Ixil), a crackling arc (Oruun), a swirling,
+  whooshing whine (the Ancients), a thin needle (the Silent); missiles,
+  mines, sunbursts and the spinal railgun have theirs too. The manoeuvring
+  jets give a short, quiet puff as a turn starts, stops or changes, not a
+  constant hiss through a held turn. Each race's drive has its own
+  signature on the same deep rumble: a faint turbine whine (Concord), a
+  smoother, higher purr (Tessari), a rough heavy throb (Vorr), a slow wet
+  breathing swell (Ixil), an electric buzz (Oruun), a far-off chord
+  (the Ancients), hardly any roar, a clean tone (the Silent). All are
+  synthesised in `src/audio.rs` (`BTF_DUMP_SFX=<dir>` writes them all out as
+  WAVs).
+
+  The shots differ as much: Concord mass-driver slugs are short hot dashes,
+  quick and many; the Tessari laser a long thin line of gold, there almost
+  at once; Vorr shells fat, slow and red-hot; Ixil plasma slow round blobs
+  of green fire; Oruun arcs forking lines; the Silent stare a solid beam
+  held from the eye to whatever it rests on for half a second, a glow
+  where it lands; the Ancients a slow heavy dart of their light. Out in
+  space every hit flares where it lands in the shot's own colour, with a
+  spray of sparks, drawn big enough to see from far off (shells burst on
+  their own).
   (Debug: `BTF_TURRETS=NAME,yaw,pitch` lays a ship's turrets that way and
-  prints which could fire.)
+  prints which could fire; `BTF_AUTO=NAME` sets a ship's turrets loose from
+  the start, and `BTF_DRONES=1` brings the target drones outside the
+  explorer.)
 
   Every station can be flown too, from a seat at its ops table (THE
   LISTENING POST: from its bridge, behind the great glass lens in its
@@ -276,11 +338,17 @@ under it.
   craft the HUD takes their colours, frame and voice (`src/fleet/cockpit.rs`).
   Bigger ships have several docking collars; a collar is busy while
   something is docked at it, or while its own ship is docked elsewhere
-  through it.
+  through it. G docks at the nearest port whose approach you're in (if
+  it's busy, another free collar on the same ship), never at a ship that's
+  docked to you; and G lets go of a ship docked at one of yours as well as
+  releasing you from a ship you're docked to. Collars and airlocks take
+  freighters and anything bigger: fighters land only in hangars (on a pad)
+  or on the freighter's spine. Taking a helm centres the view and puts the
+  chase camera back where it's built.
 
 - **The fighter** rides on your freighter's spine. Climb the ladder in the
   corridor, take the seat, G to release. It docks back on the freighter, and
-  can land or dock anywhere the freighter can.
+  can land on worlds, or on a free pad in a hangar.
 - **The station**: fly into the lit hangar mouth slowly and press G, then
   walk out of the starboard airlock in the crew hold. There's a concourse, ops
   (whose helm moves the whole station, very slowly), crew quarters, a mess
@@ -384,7 +452,7 @@ upgrade (vest, trauma implant, bright lamp, boot jets), to try everything.
 - `BTF_AT_SITE=<m>` (with `BTF_HOVER` / `BTF_LAND`): start that far from the world's set piece. `BTF_SITEVIEW=world,dist,height,angle`: the camera frames a set piece. `BTF_HOVER_ALT=<m>`, `BTF_HOVER_LAND=1`, `BTF_HOVER_DIR=x,y,z`, `BTF_ORBIT=yaw,pitch`, `BTF_CHASE=<scale>`: hover-test placement, landing and chase camera.
 - `BTF_DUMP_MODELANIMS=1` / `BTF_DUMP_FEET=1` / `BTF_DUMP_STAND=1` / `BTF_DUMP_CROSS=1` / `BTF_DUMP_AIRLOCK=1` / `BTF_DUMP_DECK=1`: creature animation, creature ground contact, camera steadiness on foot, ground-cell handovers, airlocks after landing, your ship's floor plan.
 - `BTF_DOCKTEST=<n>`: clamps your freighter to traffic ship n's docking collar and reports the airlocks and doors; `BTF_DOCKCAM=x,y,z` looks at the junction from there (freighter-local).
-- `BTF_FLEET=<name>[,deck,x,z,yaw]`: start aboard a fleet ship (any part of its name), logging its stairs and lifts and where you are every 2 s; `BTF_FLEET_USE=1` presses F at 5 s (`=2`: and again at 9 s), `BTF_FLEET_LIGHTS=1` L at 7 s, `BTF_FLEET_LAUNCH=1` G at 8 s then W from 9 s. `BTF_HELMCHECK=1` lists every fleet ship with how many helm seats it has and where (deck, x, z), and every bow too deep in the hull for a window (`DEEPBOW`), and exits. `BTF_COLLARCHECK=1` reports any docking collar that runs into another body of its own hull. `BTF_PADS=1` lists every hangar pad, and where you step off beside it. `BTF_FLEETVIEW=<name>[,dist,yaw,pitch]` frames one from outside; `BTF_FLEETEYE=<name>,ex,ey,ez,tx,ty,tz` looks from one point to another, both in the ship's own space. `BTF_FLEETDOCK=<name>` docks your freighter at its first collar and reports what opened. `BTF_FLEETPLAN=<dir>` writes every deck's floor plan as an image and exits. `BTF_NOFLEET=1` leaves the fleet out. `BTF_NOCARVE=1` stops ships' outsides being cut away where they'd show inside. With the explorer: `BTF_EXPLORE_SCRIPT="3:F2,5:Right,6:Enter,..."` presses keys at those seconds (also `Grab` and `LMB`, to fire; `W` holds thrust for 3 s; `L` work lights, `N` marker lights, `V` view). `BTF_SHIPLIGHTS=1` turns every ship's work lights on. `BTF_SHOTLOG=1` reports anything that stops a shot just after it's fired. `BTF_FEEDSHOT=<png>` saves the bow camera's picture once while you fly a screen-cockpit ship. `BTF_NOVSYNC=1` turns vsync off (screenshot runs in an unfocused window otherwise crawl at a few frames a second). F5 in the explorer puts you beside the helm seat. `BTF_POSTS=<ship name>` lists its crew posts. `BTF_ITEM=2` (pistol) or `4` (carbine) starts you holding one.
+- `BTF_FLEET=<name>[,deck,x,z,yaw]`: start aboard a fleet ship (any part of its name), logging its stairs and lifts and where you are every 2 s; `BTF_FLEET_USE=1` presses F at 5 s (`=2`: and again at 9 s), `BTF_FLEET_LIGHTS=1` L at 7 s, `BTF_FLEET_LAUNCH=1` G at 8 s then W from 9 s. `BTF_HELMCHECK=1` lists every fleet ship with how many helm seats it has and where (deck, x, z), and every bow too deep in the hull for a window (`DEEPBOW`), and exits. `BTF_COLLARCHECK=1` reports any docking collar that runs into another body of its own hull. `BTF_PADS=1` lists every hangar pad, and where you step off beside it. `BTF_FLEETVIEW=<name>[,dist,yaw,pitch]` frames one from outside; `BTF_FLEETEYE=<name>,ex,ey,ez,tx,ty,tz` looks from one point to another, both in the ship's own space. `BTF_FLEETDOCK=<name>` docks your freighter at its first collar and reports what opened. `BTF_FLEETPLAN=<dir>` writes every deck's floor plan as an image and exits. `BTF_NOFLEET=1` leaves the fleet out. `BTF_NOCARVE=1` stops ships' outsides being cut away where they'd show inside. With the explorer: `BTF_EXPLORE_SCRIPT="3:F2,5:Right,6:Enter,..."` presses keys at those seconds (also `Grab` and `LMB`, to fire; `W` holds thrust for 3 s; `L` work lights, `N` marker lights, `V` view). `BTF_SHIPLIGHTS=1` turns every ship's work lights on. `BTF_SHOTLOG=1` reports anything that stops a shot just after it's fired. `BTF_FEEDSHOT=<png>` saves the bow camera's picture once while you fly a screen-cockpit ship; `BTF_OPSSHOT=<png>` saves a station's ops band picture (all six views) once, 13 s in, while you're aboard one. `BTF_HELMCHECK=1` also lists each ship's turret fit (`TURRETFIT`) and each station's ops band (`OPSBAND`). `BTF_NOVSYNC=1` turns vsync off (screenshot runs in an unfocused window otherwise crawl at a few frames a second). F5 in the explorer puts you beside the helm seat. `BTF_POSTS=<ship name>` lists its crew posts. `BTF_ITEM=2` (pistol) or `4` (carbine) starts you holding one.
 - `BTF_WANTED=1`: security and patrols stay hostile. `BTF_SLICE=<s>`: cut your ship in two at that time.
 
 ## Credits

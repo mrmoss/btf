@@ -128,9 +128,9 @@ pub fn spawn_station(
                 entry: Some((Vec3::new(2.0, DECK_ORIGIN.y, 245.8), Vec3::X)),
                 zone: (Vec3::new(-14.0, -14.0, 160.0), Vec3::new(22.0, 14.0, 380.0)),
                 max_speed: 12.0,
-                accepts: vec![HullClass::Freighter, HullClass::Fighter],
+                accepts: vec![HullClass::Freighter],
                 occupant: None,
-                extra: 0.0,
+                extra: 0.0, theirs: 0.0,
             },
         ))
         .id();

@@ -478,9 +478,10 @@ pub(crate) fn spawn_wreck(mut commands: Commands, mut meshes: ResMut<Assets<Mesh
                 entry: Some((Vec3::new(0.0, 0.0, cut + out.z * 1.0), out)),
                 zone: (Vec3::new(-60.0, -50.0, cut.min(zone_far)), Vec3::new(60.0, 50.0, cut.max(zone_far))),
                 max_speed: 15.0,
-                accepts: vec![crate::ship::HullClass::Freighter, crate::ship::HullClass::Fighter],
+                accepts: vec![crate::ship::HullClass::Freighter],
                 occupant: None,
                 extra: 0.0,
+                theirs: 0.0,
             },
         ));
         commands.entity(decks[1]).insert(Name::new("Liner Astraea, upper deck"));
@@ -779,7 +780,10 @@ fn sphere_ray(
                 scar.insert(Transform::from_translation(target));
             }
         }
-        sfx.play(crate::audio::Sfx::Hiss, target, 3.0);
+        // (Heard only by whoever's aboard what it's cutting.)
+        if let Some(v) = victim {
+            sfx.play_on(crate::audio::Sfx::Hull, target, 3.0, v);
+        }
     }
 }
 
@@ -883,7 +887,7 @@ fn traffic_guns(
             let shell = crate::projectile::fire_carried(&mut commands, &bullets, None, from, dir * 900.0, t.vel, 6.0, Some(e), true);
             commands.entity(shell).insert(crate::projectile::Blast(6.0));
         }
-        sfx.play(crate::audio::Sfx::Cannon, tf.translation, 1.5);
+        sfx.play_on(crate::audio::Sfx::Driver, tf.translation, 1.5, e);
     }
 }
 

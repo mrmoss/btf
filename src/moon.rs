@@ -87,7 +87,7 @@ pub fn landing_port(half: f32, ceiling: f32) -> DockingPort {
         max_speed: 15.0,
         accepts: vec![HullClass::Fighter, HullClass::Freighter],
         occupant: None,
-        extra: 0.0,
+        extra: 0.0, theirs: 0.0,
     }
 }
 

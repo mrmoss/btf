@@ -579,10 +579,18 @@ fn ops(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built) {
     b.mesh(Cylinder::new(r, 0.95), &k.panel, Transform::from_translation(t + Vec3::Y * 0.475));
     let e = b.mesh(Cylinder::new(r * 0.92, 0.02), &k.screen, Transform::from_translation(t + Vec3::Y * 0.96));
     glow(b, e);
-    let e = b.mesh(Sphere::new(r * 0.4).mesh().ico(1).unwrap(), &k.screen2, Transform::from_translation(t + Vec3::Y * 1.7));
-    b.c.entity(e).insert((NotShadowCaster, crate::ship::Spin(Vec3::Y * 0.3)));
+    // (A station's helm room: the ops band takes the forward wall, and
+    // nothing stands between the helm and it.)
+    let helm = env.station && env.helm && b.deck.chairs.is_empty();
+    if !helm {
+        let e = b.mesh(Sphere::new(r * 0.4).mesh().ico(1).unwrap(), &k.screen2, Transform::from_translation(t + Vec3::Y * 1.7));
+        b.c.entity(e).insert((NotShadowCaster, crate::ship::Spin(Vec3::Y * 0.3)));
+    }
     b.deck.circles.push((c, r + 0.1));
     for wall in [Wall::X0, Wall::X1, Wall::Z0, Wall::Z1] {
+        if helm && wall == Wall::Z0 {
+            continue;
+        }
         for (p, inward) in along(g, wall, 0.7, 1.8, 0.6) {
             console(b, env, p, yaw_to(inward), 1.2);
         }

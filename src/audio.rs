@@ -41,23 +41,66 @@ pub enum Sfx {
     Pickup,
     Hurt,
     Hiss,
+    /// Ship weapons: a laser bolt (Tessari lance).
+    Laser,
+    /// A thin, high needle of a beam (Silent stare).
+    Needle,
+    /// A long, held beam (the Ancient keening).
+    Keen,
+    /// A wet bolt of plasma (Ixil bile, spore clusters).
+    Plasma,
+    /// A crackling arc of lightning (Oruun caster).
+    Arc,
+    /// A mass driver: a kinetic crack with a coil's whine (Concord).
+    Driver,
+    /// A missile off its rail: a thump and a rocket's roar.
+    Missile,
+    /// A heavy charge let go: a deep, swelling boom (sunburst).
+    Burst,
+    /// A mine or canister thrown out of a tube: a thunk and a hum.
+    Mine,
+    /// A burst of heavy beams (the Silent cut).
+    Cut,
+    /// The Ancient hush: a slow, falling drone.
+    Hush,
+    /// A spinal railgun: a rising whine, then the crack.
+    Rail,
+    /// Something hitting your hull: a deep boom through the frame, ringing.
+    Hull,
+    /// Your hull striking something: a crunch and a long groan of metal.
+    Crash,
 }
 
 /// Fire-and-forget sound requests: (kind, world position, volume).
 #[derive(Resource, Default)]
-pub struct SfxQueue(pub Vec<(Sfx, Vec3, f32)>);
+///
+/// The second list is sounds made by a ship (or anything on one) out in
+/// space: no air carries them, so they're only heard by someone aboard,
+/// through the hull.
+pub struct SfxQueue(pub Vec<(Sfx, Vec3, f32)>, pub Vec<(Sfx, Vec3, f32, Entity)>);
 
 impl SfxQueue {
     pub fn play(&mut self, s: Sfx, at: Vec3, volume: f32) {
         self.0.push((s, at, volume));
+    }
+
+    /// A sound made on `ship` (or on anything of it) out in space: heard
+    /// only aboard it.
+    pub fn play_on(&mut self, s: Sfx, at: Vec3, volume: f32, ship: Entity) {
+        self.1.push((s, at, volume, ship));
     }
 }
 
 #[derive(Resource)]
 struct Sounds(Vec<(Sfx, Handle<AudioSource>)>);
 
+/// An engine loop, by race (None: everything else).
 #[derive(Component)]
-struct EngineHum;
+struct EngineHum(Option<crate::fleet::kit::Race>);
+
+/// The manoeuvring jets' hiss, while they fire.
+#[derive(Component)]
+struct JetHiss;
 
 const RATE: u32 = 44_100;
 
@@ -138,7 +181,15 @@ fn gunshot(seed: u32, boom: f32, len: f32, bright: f32) -> Vec<f32> {
 fn build_sounds(mut commands: Commands, mut assets: ResMut<Assets<AudioSource>>) {
     let tau = std::f32::consts::TAU;
     let mut list = Vec::new();
-    let mut add = |s: Sfx, samples: Vec<f32>| list.push((s, assets.add(wav(&samples))));
+    // (BTF_DUMP_SFX=dir: every sound written there as a WAV, to check.)
+    let dump = std::env::var("BTF_DUMP_SFX").ok();
+    let mut add = |s: Sfx, samples: Vec<f32>| {
+        let src = wav(&samples);
+        if let Some(d) = &dump {
+            let _ = std::fs::write(format!("{d}/{s:?}.wav"), &*src.bytes);
+        }
+        list.push((s, assets.add(src)));
+    };
 
     add(Sfx::Pistol, gunshot(1, 90.0, 0.45, 0.35));
     add(Sfx::Carbine, gunshot(2, 70.0, 0.35, 0.5));
@@ -235,22 +286,248 @@ fn build_sounds(mut commands: Commands, mut assets: ResMut<Assets<AudioSource>>)
             hp * env * (0.75 + 0.25 * (t * 37.0 * std::f32::consts::TAU).sin())
         }));
     }
+    // Ship weapons. Beams are swept tones, bolts are swept noise, and
+    // anything with mass in it has a crack and a thump.
+    let sweep = |f0: f32, f1: f32, t: f32, len: f32| f0 * (f1 / f0).powf((t / len).min(1.0));
+    {
+        // Laser (Tessari): a warm energy blast, not a "pew": a short, low,
+        // chorused growl that drops away fast, a zap of sparkle swept down
+        // over the top of it, and a soft air tail. No bare sine tones.
+        let mut n = Noise(29);
+        let (mut bp, mut lp, mut lp2) = (Bp { low: 0.0, band: 0.0 }, Lp(0.0), Lp(0.0));
+        let mut ph = [0.0f32; 3];
+        add(Sfx::Laser, synth(0.42, |t, _| {
+            let f = sweep(260.0, 95.0, t, 0.16);
+            let mut saw = 0.0;
+            for (k, d) in [0.995f32, 1.0, 1.007].iter().enumerate() {
+                ph[k] = (ph[k] + f * d / RATE as f32).fract();
+                saw += ph[k] * 2.0 - 1.0;
+            }
+            let body = (lp.run(saw, 0.12) * 2.4).tanh() * (t * 500.0).min(1.0) * (-t * 13.0).exp();
+            let zap = bp.run(n.next(), sweep(3200.0, 500.0, t, 0.13), 0.35) * (-t * 22.0).exp() * 0.9;
+            let air = lp2.run(n.next(), 0.05) * (-t * 7.0).exp() * 1.6;
+            body * 0.9 + zap + air
+        }));
+    }
+    {
+        // Needle: thin, high, quick, with a ring on it.
+        let mut a = 0.0f32;
+        add(Sfx::Needle, synth(0.2, |t, _| {
+            let f = sweep(3000.0, 1300.0, t, 0.2);
+            a = (a + f / RATE as f32).fract();
+            (a * tau).sin() * (1.0 + 0.4 * (t * 90.0 * tau).sin()) * (t * 400.0).min(1.0) * (-t * 18.0).exp() * 0.5
+        }));
+    }
+    {
+        // Keen: an Ancient bolt. A swirling, whooshing whine (noise through
+        // a resonance sweeping up and back down, a fast swirl in it) over a
+        // pure tone that climbs and falls away.
+        let mut n = Noise(31);
+        let (mut bp, mut bp2) = (Bp { low: 0.0, band: 0.0 }, Bp { low: 0.0, band: 0.0 });
+        let mut a = 0.0f32;
+        add(Sfx::Keen, synth(1.1, |t, _| {
+            let arc = (t / 1.1 * std::f32::consts::PI).sin();
+            let f = 700.0 + 1300.0 * arc.powf(0.6) * (1.0 - t / 1.1 * 0.5);
+            a = (a + f / RATE as f32).fract();
+            let swirl = 0.65 + 0.35 * (t * 17.0 * tau).sin();
+            let x = n.next();
+            let whoosh = bp.run(x, 400.0 + 2400.0 * arc, 0.25) + bp2.run(x, 600.0 + 3600.0 * arc, 0.3) * 0.6;
+            let env = (t * 30.0).min(1.0) * (1.0 - t / 1.1).powf(1.3);
+            ((a * tau).sin() * 0.35 + whoosh * 0.9 * swirl) * env
+        }));
+    }
+    {
+        // Plasma (the Ixil): something living spat across space. A wet,
+        // throaty gulp: a train of glottal clicks dropping in pitch through
+        // a formant that wobbles like a bubbling throat, a squelch on the
+        // front, and a low gurgle trailing after.
+        let mut n = Noise(57);
+        let (mut bp, mut bp2, mut bp3) = (Bp { low: 0.0, band: 0.0 }, Bp { low: 0.0, band: 0.0 }, Bp { low: 0.0, band: 0.0 });
+        let mut lp = Lp(0.0);
+        let mut a = 0.0f32;
+        add(Sfx::Plasma, synth(0.6, |t, _| {
+            let f = sweep(150.0, 48.0, t, 0.4);
+            a = (a + f / RATE as f32).fract();
+            let click = (-a * 12.0).exp() * 2.0 - 0.33;
+            let throat = bp.run(click, 620.0 + 380.0 * (t * 31.0 * tau).sin() - 300.0 * t, 0.16);
+            let x = n.next();
+            let squelch = bp2.run(x, sweep(2400.0, 500.0, t, 0.08), 0.35) * (-t * 22.0).exp();
+            let gurgle = bp3.run(lp.run(x, 0.2), 260.0 + 90.0 * (t * 23.0 * tau).sin(), 0.12) * (t * 6.0).min(1.0) * (-t * 5.0).exp();
+            let env = (t * 250.0).min(1.0) * (-t * 5.5).exp();
+            ((throat * 1.6 * env + squelch * 0.9 + gurgle * 1.4) * 1.3).tanh() * 0.85
+        }));
+    }
+    {
+        // Arc: a buzz under a crackle of sparks.
+        let mut n = Noise(35);
+        let mut bp = Bp { low: 0.0, band: 0.0 };
+        let mut spark = 0.0f32;
+        add(Sfx::Arc, synth(0.4, |t, i| {
+            if i % 260 == 0 {
+                spark = if n.next() > 0.2 { 1.0 } else { 0.25 };
+            }
+            spark *= 0.9993;
+            let buzz = ((t * 120.0).fract() * 2.0 - 1.0) * 0.25;
+            (bp.run(n.next(), 2400.0, 0.3) * spark * 1.4 + buzz) * (-t * 8.0).exp()
+        }));
+    }
+    {
+        // Driver: a rail cannon round. A tight, deep, mechanical thump:
+        // a low punch, the click of the breech, a short metal ring, done.
+        let mut n = Noise(41);
+        let (mut lp, mut lp2) = (Lp(0.0), Lp(0.0));
+        add(Sfx::Driver, synth(0.32, |t, _| {
+            let thump = (t * sweep(160.0, 55.0, t, 0.08) * tau).sin() * (-t * 18.0).exp();
+            let click = n.next() * (-t * 260.0).exp();
+            let ring = ((t * 1180.0 * tau).sin() * 0.5 + (t * 1730.0 * tau).sin() * 0.3) * (-t * 28.0).exp() * 0.3;
+            let air = lp.run(n.next(), 0.2) * (-t * 22.0).exp();
+            let low = lp2.run(n.next(), 0.03) * (-t * 10.0).exp() * 2.0;
+            thump * 1.5 + click * 0.5 + ring + air + low
+        }));
+    }
+    {
+        // Missile: off the rail with a thump, then the motor's roar fading out.
+        let mut n = Noise(43);
+        let (mut bp, mut lp) = (Bp { low: 0.0, band: 0.0 }, Lp(0.0));
+        add(Sfx::Missile, synth(1.3, |t, _| {
+            let thump = (t * 70.0 * tau).sin() * (-t * 22.0).exp();
+            let roar = bp.run(n.next(), 500.0 + t * 400.0, 0.7) * (t * 12.0).min(1.0) * (1.0 - t / 1.3).powf(1.3);
+            thump * 1.2 + roar * 1.3 + lp.run(n.next(), 0.03) * (-t * 4.0).exp() * 2.0
+        }));
+    }
+    {
+        // Burst: a deep swell, a shimmer rising over it.
+        let mut n = Noise(45);
+        let mut bp = Bp { low: 0.0, band: 0.0 };
+        let mut a = 0.0f32;
+        add(Sfx::Burst, synth(1.3, |t, _| {
+            let f = sweep(140.0, 55.0, t, 1.3);
+            a = (a + f / RATE as f32).fract();
+            let env = (t * 10.0).min(1.0) * (1.0 - t / 1.3).powf(1.6);
+            ((a * tau).sin() * 0.9 + bp.run(n.next(), 1200.0 + t * 1500.0, 0.3) * 0.4) * env
+        }));
+    }
+    {
+        // Mine: a hollow thunk out of a tube, a small electric hum after.
+        let mut n = Noise(47);
+        let mut lp = Lp(0.0);
+        add(Sfx::Mine, synth(0.7, |t, _| {
+            lp.run(n.next(), 0.06) * (-t * 14.0).exp() * 2.0 + (t * 85.0 * tau).sin() * (-t * 12.0).exp() + (t * 240.0 * tau).sin() * (t * 10.0).min(1.0) * (-t * 5.0).exp() * 0.25
+        }));
+    }
+    {
+        // Cut: a harsh, heavy beam, falling.
+        let mut a = 0.0f32;
+        let mut lp = Lp(0.0);
+        add(Sfx::Cut, synth(0.7, |t, _| {
+            let f = sweep(900.0, 200.0, t, 0.7);
+            a = (a + f / RATE as f32).fract();
+            lp.run(a * 2.0 - 1.0, 0.25) * (t * 200.0).min(1.0) * (-t * 4.5).exp() * 0.9
+        }));
+    }
+    {
+        // Hush: a drone falling away to nothing.
+        let mut n = Noise(49);
+        let mut lp = Lp(0.0);
+        let mut a = 0.0f32;
+        add(Sfx::Hush, synth(1.8, |t, _| {
+            let f = sweep(110.0, 38.0, t, 1.8);
+            a = (a + f / RATE as f32).fract();
+            ((a * tau).sin() + (a * 2.0 * tau).sin() * 0.3 + lp.run(n.next(), 0.02) * 2.0) * (t * 4.0).min(1.0) * (1.0 - t / 1.8).powf(1.2) * 0.9
+        }));
+    }
+    {
+        // Rail: a coil charging up through a rising whine, then the crack.
+        let crack = gunshot(51, 38.0, 1.0, 0.2);
+        let mut a = 0.0f32;
+        add(Sfx::Rail, synth(1.25, |t, i| {
+            let pre = 0.25;
+            let f = sweep(200.0, 2400.0, t, pre);
+            a = (a + f / RATE as f32).fract();
+            let whine = if t < pre { (a * tau).sin() * (t / pre) * 0.4 } else { 0.0 };
+            let k = i as i64 - (pre * RATE as f32) as i64;
+            whine + if k >= 0 { crack.get(k as usize).copied().unwrap_or(0.0) * 1.2 } else { 0.0 }
+        }));
+    }
+
+    {
+        // Hull: a deep boom through the frame, then the frame ringing.
+        let mut n = Noise(53);
+        let (mut lp, mut lp2) = (Lp(0.0), Lp(0.0));
+        add(Sfx::Hull, synth(1.4, |t, _| {
+            let boom = (t * 46.0 * tau * (1.0 - t * 0.3)).sin() * (-t * 5.0).exp();
+            let body = lp.run(n.next(), 0.04) * (-t * 7.0).exp() * 3.0;
+            let ring = ((t * 310.0 * tau).sin() * 0.5 + (t * 487.0 * tau).sin() * 0.35 + (t * 731.0 * tau).sin() * 0.2) * (-t * 3.2).exp() * 0.35;
+            let grit = lp2.run(n.next(), 0.3) * (-t * 30.0).exp();
+            boom * 1.2 + body + ring + grit
+        }));
+    }
+    {
+        // Crash: a crunch, then the hull groaning as it scrapes.
+        let mut n = Noise(55);
+        let (mut lp, mut bp) = (Lp(0.0), Bp { low: 0.0, band: 0.0 });
+        let mut a = 0.0f32;
+        add(Sfx::Crash, synth(2.0, |t, _| {
+            let crunch = lp.run(n.next(), 0.12) * (-t * 9.0).exp() * 2.5;
+            let thud = (t * 38.0 * tau).sin() * (-t * 6.0).exp();
+            let f = 95.0 + 25.0 * (t * 1.7 * tau).sin() + n.next() * 6.0;
+            a = (a + f / RATE as f32).fract();
+            let groan = (bp.run(a * 2.0 - 1.0, 220.0 + 80.0 * (t * 0.9 * tau).sin(), 0.2) * 1.5) * (t * 6.0).min(1.0) * (1.0 - t / 2.0).powf(1.5);
+            crunch + thud * 1.2 + groan
+        }));
+    }
+
     // Hurt: two heavy heartbeat thumps.
     add(Sfx::Hurt, synth(0.7, |t, _| {
         let beat = |t0: f32| if t >= t0 { (((t - t0) * 55.0 * tau).sin()) * (-(t - t0) * 18.0).exp() } else { 0.0 };
         beat(0.0) + beat(0.28) * 0.8
     }));
 
-    // Engine rumble loop (seamless: integer cycles of the base tone).
-    let mut n = Noise(21);
-    let mut lp = Lp(0.0);
-    let hum = synth(2.0, |t, _| lp.run(n.next(), 0.01) * 4.0 + (t * 55.0 * tau).sin() * 0.5 + (t * 110.0 * tau).sin() * 0.25);
-    let hum_handle = assets.add(wav(&hum));
-    commands.spawn((
-        EngineHum,
-        AudioPlayer::new(hum_handle),
-        PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0)),
-    ));
+    // Engine rumble loops, one per race (and one for everything else): the
+    // same deep rumble, each with its own signature. Seamless: every tone
+    // and throb a whole number of cycles in the 2 s loop.
+    use crate::fleet::kit::Race;
+    for (k, race) in [None, Some(Race::Human), Some(Race::Tessari), Some(Race::Vorr), Some(Race::Ixil), Some(Race::Oruun), Some(Race::Ancient), Some(Race::Silent)].into_iter().enumerate() {
+        let mut n = Noise(21 + k as u32 * 7);
+        let (mut lp, mut lp2) = (Lp(0.0), Lp(0.0));
+        let sin = |f: f32, t: f32| (t * f * tau).sin();
+        let hum = synth(2.0, |t, _| {
+            let rumble = lp.run(n.next(), 0.01) * 4.0;
+            match race {
+                // The Concord: the old rumble, with a faint turbine whine.
+                Some(Race::Human) => rumble + sin(55.0, t) * 0.5 + sin(110.0, t) * 0.25 + sin(880.0, t) * 0.035,
+                // The Tessari: a smoother, higher purr, its harmonics singing.
+                Some(Race::Tessari) => rumble * 0.7 + sin(62.0, t) * 0.45 + sin(124.0, t) * 0.3 + sin(186.0, t) * 0.12,
+                // The Vorr: lower, rougher, a heavy throb in it.
+                Some(Race::Vorr) => (rumble * 1.3 + (sin(46.0, t) + sin(92.0, t) * 0.5 + sin(138.0, t) * 0.3).clamp(-0.8, 0.8)) * (0.75 + 0.25 * sin(4.0, t)),
+                // The Ixil: a slow breathing swell, a wet low churn.
+                Some(Race::Ixil) => (rumble + lp2.run(n.next(), 0.03) * 2.0 + sin(50.0, t) * 0.5 + sin(75.0, t) * 0.15) * (0.8 + 0.2 * sin(1.5, t)),
+                // The Oruun: an electric buzz on top of the hum.
+                Some(Race::Oruun) => rumble + sin(58.0, t) * 0.45 + sin(174.0, t) * 0.18 + ((t * 120.0).fract() * 2.0 - 1.0) * 0.05,
+                // The Ancients: deeper, with a far-off chord above.
+                Some(Race::Ancient) => rumble * 0.8 + sin(41.0, t) * 0.55 + sin(82.0, t) * 0.2 + (sin(330.0, t) + sin(495.0, t)) * 0.04 * (0.7 + 0.3 * sin(0.5, t)),
+                // The Silent: hardly any roar at all, a clean tone and a high hum.
+                Some(Race::Silent) => rumble * 0.35 + sin(72.0, t) * 0.55 + sin(144.0, t) * 0.12 + sin(1440.0, t) * 0.02,
+                None => rumble + sin(55.0, t) * 0.5 + sin(110.0, t) * 0.25,
+            }
+        });
+        let hum_handle = assets.add(wav(&hum));
+        if let Some(d) = &dump {
+            let _ = std::fs::write(format!("{d}/Engine{}.wav", race.map_or("".into(), |r| format!("{r:?}"))), &*wav(&hum).bytes);
+        }
+        commands.spawn((EngineHum(race), AudioPlayer::new(hum_handle), PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0))));
+    }
+    // Manoeuvring jets: a dry, gusty hiss (a seamless loop).
+    let mut n = Noise(27);
+    let (mut lp, mut slow) = (Lp(0.0), Lp(0.0));
+    let jets = synth(1.5, |t, _| {
+        let x = n.next();
+        let hp = x - lp.run(x, 0.08);
+        let gust = 0.7 + 0.3 * slow.run(n.next(), 0.0005) * 30.0;
+        hp * gust * (1.0 - ((t / 1.5) * 2.0 - 1.0).powi(16))
+    });
+    let jets_handle = assets.add(wav(&jets));
+    commands.spawn((JetHiss, AudioPlayer::new(jets_handle), PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0))));
     commands.insert_resource(Sounds(list));
 }
 
@@ -259,9 +536,29 @@ fn play_queue(
     mut queue: ResMut<SfxQueue>,
     sounds: Option<Res<Sounds>>,
     camera: Single<&GlobalTransform, With<crate::player::PlayerCamera>>,
+    player: Single<&ChildOf, With<crate::player::Player>>,
+    is_ship: Query<(), With<crate::ship::Ship>>,
+    parents: Query<&ChildOf>,
 ) {
-    let Some(sounds) = sounds else { return };
+    let Some(sounds) = sounds else {
+        queue.1.clear();
+        return;
+    };
     let ear = camera.translation();
+    // Ship sounds: only the ship you're aboard, carried through its frame
+    // (so they fall away slowly with distance).
+    let aboard = crate::player::vessel_of(player.parent(), &is_ship, &parents);
+    for (kind, at, vol, ship) in std::mem::take(&mut queue.1) {
+        if aboard.is_none() || crate::player::vessel_of(ship, &is_ship, &parents) != aboard {
+            continue;
+        }
+        let Some((_, h)) = sounds.0.iter().find(|(k, _)| *k == kind) else { continue };
+        let v = vol * 0.7 / (1.0 + at.distance(ear) / 60.0);
+        if v < 0.01 {
+            continue;
+        }
+        commands.spawn((AudioPlayer::new(h.clone()), PlaybackSettings::DESPAWN.with_volume(Volume::Linear(v))));
+    }
     for (kind, at, vol) in queue.0.drain(..) {
         let Some((_, h)) = sounds.0.iter().find(|(k, _)| *k == kind) else { continue };
         let d = at.distance(ear);
@@ -280,7 +577,11 @@ fn engine_hum(
     is_ship: Query<(), With<crate::ship::Ship>>,
     parents: Query<&ChildOf>,
     ships: Query<&crate::ship::Ship>,
-    mut sink: Query<&mut AudioSink, With<EngineHum>>,
+    mut sink: Query<(&mut AudioSink, &EngineHum), Without<JetHiss>>,
+    races: Query<&crate::fleet::FleetEntry>,
+    mut jets: Query<&mut AudioSink, With<JetHiss>>,
+    time: Res<Time>,
+    mut puff: Local<(Vec3, f32)>,
 ) {
     let (p, parent) = *player;
     let vessel = crate::player::vessel_of(parent.parent(), &is_ship, &parents);
@@ -290,9 +591,25 @@ fn engine_hum(
         .map(|s| s.thrust.length().min(1.0) * 0.8 + s.rot_cmd.length().min(1.0) * 0.2 + 0.08)
         .unwrap_or(0.0);
     let aboard = if p.mode == crate::player::Mode::Piloting { 1.0 } else { 0.6 };
-    for mut s in &mut sink {
+    // The jets: sideways and vertical thrust; turning only puffs them as a
+    // turn starts, stops or changes (a held turn coasts quietly).
+    let ship = vessel.and_then(|v| ships.get(v).ok()).filter(|s| !s.docked);
+    let rot = ship.map(|s| s.rot_cmd).unwrap_or(Vec3::ZERO);
+    let dt = time.delta_secs();
+    puff.1 = (puff.1 - dt * 2.5).max(0.0).max((rot - puff.0).length().min(1.0));
+    puff.0 = rot;
+    let jet = ship
+        .map(|s| (Vec2::new(s.thrust.x, s.thrust.y).length() * 0.7 + rot.length().min(1.0) * 0.03 + puff.1 * 0.35).min(1.0))
+        .unwrap_or(0.0);
+    for mut s in &mut jets {
         let cur = s.volume().to_linear();
-        let want = thrust * aboard * 0.6;
+        let want = jet * aboard * 0.05;
+        s.set_volume(Volume::Linear(cur + (want - cur) * 0.25));
+    }
+    let race = vessel.and_then(|v| races.get(v).ok()).map(|f| f.race);
+    for (mut s, hum) in &mut sink {
+        let cur = s.volume().to_linear();
+        let want = if hum.0 == race { thrust * aboard * 0.38 } else { 0.0 };
         s.set_volume(Volume::Linear(cur + (want - cur) * 0.1));
     }
 }

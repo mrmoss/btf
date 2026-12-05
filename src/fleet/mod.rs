@@ -47,7 +47,7 @@ impl Plugin for FleetPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((arms::ArmsPlugin, cockpit::CockpitPlugin)).add_systems(Startup, spawn_fleet.after(crate::ship::spawn_ship).after(crate::station::spawn_station))
             .add_systems(PostStartup, interiors_unshadowed)
-            .add_systems(Update, (cull, debug_board, debug_dock, dump_plans, trace, ancient::watch, lamps, bow_feed, jet::pad_blocks))
+            .add_systems(Update, (cull, debug_board, debug_dock, dump_plans, trace, ancient::watch, lamps, bow_feed, ops_feed, jet::pad_blocks))
             .add_systems(PostUpdate, debug_view.before(bevy::transform::TransformSystems::Propagate));
     }
 }
@@ -181,7 +181,7 @@ pub(crate) fn spawn_fleet(
     let only = std::env::var("BTF_FLEET_ONLY").ok();
     let t0 = std::time::Instant::now();
     {
-        let mut cx = Ctx { c: &mut commands, meshes: &mut meshes, materials: &mut materials, mats: &mats, fa: &fa, helm: false, station: false, dark: false };
+        let mut cx = Ctx { c: &mut commands, meshes: &mut meshes, materials: &mut materials, mats: &mats, fa: &fa, helm: false, station: false, dark: false, skins: Vec::new() };
         for (design, at, yaw, race, class) in roster() {
             let mut tf = Transform::from_translation(at).with_rotation(Quat::from_rotation_y(yaw));
             // (BTF_FLEET_ONLY=name: just that one, parked right ahead of you.)
@@ -316,6 +316,70 @@ fn bow_feed(
     if let Some((v, at)) = point {
         if on.map(|o| o.parent()) != Some(v) {
             commands.entity(e).insert((ChildOf(v), Transform::from_translation(at)));
+        }
+    }
+}
+
+/// One of a station's six ops cameras (its index in `plan::OpsEyes`).
+#[derive(Component)]
+pub(crate) struct OpsCam(usize);
+
+/// While you're aboard a station, its six ops cameras ride its hull and
+/// render into the ops band's picture, each into its own tile; otherwise
+/// they're off.
+#[allow(clippy::too_many_arguments)]
+fn ops_feed(
+    mut commands: Commands,
+    fa: Option<Res<kit::FleetAssets>>,
+    sky: Res<crate::world::SkyboxImage>,
+    player: Single<&ChildOf, With<crate::player::Player>>,
+    is_ship: Query<(), With<Ship>>,
+    parents: Query<&ChildOf>,
+    eyes: Query<&plan::OpsEyes>,
+    mut cams: Query<(Entity, &OpsCam, &mut Camera, Option<&ChildOf>)>,
+    time: Res<Time>,
+    mut shot: Local<bool>,
+) {
+    let Some(fa) = fa else { return };
+    if cams.is_empty() {
+        let t = plan::OPS_TILE;
+        for i in 0..6usize {
+            let (col, row) = ((i % 3) as u32, (i / 3) as u32);
+            commands.spawn((
+                OpsCam(i),
+                Camera3d::default(),
+                Camera {
+                    order: -10 + i as isize,
+                    is_active: false,
+                    viewport: Some(bevy::camera::Viewport { physical_position: UVec2::new(col * t.x, row * t.y), physical_size: t, ..default() }),
+                    ..default()
+                },
+                bevy::camera::RenderTarget::Image(fa.ops_image.clone().into()),
+                // (90 degrees across a 4:3 tile, so the ring joins up.)
+                Projection::Perspective(PerspectiveProjection { fov: 2.0 * 0.75f32.atan(), near: 0.5, far: 3.0e6, ..default() }),
+                bevy::core_pipeline::tonemapping::Tonemapping::TonyMcMapface,
+                bevy::core_pipeline::Skybox { image: sky.0.clone(), brightness: 900.0, rotation: Quat::IDENTITY },
+                Transform::default(),
+            ));
+        }
+        return;
+    }
+    let aboard = crate::player::vessel_of(player.parent(), &is_ship, &parents);
+    let point = aboard.and_then(|v| eyes.get(v).ok().map(|e| (v, *e)));
+    // (Debug: BTF_OPSSHOT=<png> saves the ops picture once, 13 s in.)
+    if let (Ok(path), true) = (std::env::var("BTF_OPSSHOT"), point.is_some()) {
+        if !*shot && time.elapsed_secs() > 13.0 {
+            *shot = true;
+            commands.spawn(bevy::render::view::screenshot::Screenshot::image(fa.ops_image.clone())).observe(bevy::render::view::screenshot::save_to_disk(path));
+        }
+    }
+    for (e, OpsCam(i), mut c, on) in &mut cams {
+        c.is_active = point.is_some();
+        if let Some((v, eyes)) = point {
+            if on.map(|o| o.parent()) != Some(v) {
+                let (at, look, up) = eyes.0[*i];
+                commands.entity(e).insert((ChildOf(v), Transform::from_translation(at).looking_to(look, up)));
+            }
         }
     }
 }
@@ -534,14 +598,14 @@ fn debug_dock(
         list.sort_by_key(|(e, ..)| *e);
         let Some((pe, port, _, reach)) = list.get_mut(which - 1) else { println!("FLEETDOCK no collar {which} on {name}"); return };
         if let Some(r) = reach {
-            port.extra = r.fit(&airlock, size);
+            (port.extra, port.theirs) = crate::docking::split_reach(r.fit(&airlock, size), r.nz as f32, crate::docking::span_len(size));
         }
         let to = port.clamp_for(&airlock);
         port.occupant = Some(fe);
         s.docked = true;
         s.vel = Vec3::ZERO;
         commands.entity(fe).insert((ChildOf(*pe), to));
-        println!("FLEETDOCK {} -> {name} collar {which} at {:?} (collar runs out {:.1} m more)", guest.as_deref().unwrap_or("freighter"), to.translation, port.extra);
+        println!("FLEETDOCK {} -> {name} collar {which} at {:?} (collar runs out {:.1} m more, the craft's {:.1} m)", guest.as_deref().unwrap_or("freighter"), to.translation, port.extra, port.theirs);
     }
     if *stage == 1 && t > 9.0 {
         *stage = 2;

@@ -42,8 +42,25 @@ pub struct DockingPort {
     pub accepts: Vec<HullClass>,
     pub occupant: Option<Entity>,
     /// How much further than `entry` its collar runs out, to clear the
-    /// ship it takes (see [`CollarReach`]).
+    /// ship it takes (see [`CollarReach`]): its share of the gap...
     pub extra: f32,
+    /// ...and the docked craft's collar's share: the two sleeves meet
+    /// between them, the bigger ship's running out the further.
+    pub theirs: f32,
+}
+
+/// Splits the run-out a docking needs between the two collars by the
+/// ships' sizes (their lengths): the bigger runs out the more, by far.
+pub fn split_reach(total: f32, host: f32, craft: f32) -> (f32, f32) {
+    let (h, c) = (host.max(1.0).powf(1.5), craft.max(1.0).powf(1.5));
+    let mine = total * h / (h + c);
+    (mine, total - mine)
+}
+
+/// A craft's length, for `split_reach`.
+pub fn span_len(span: (Vec3, Vec3)) -> f32 {
+    let d = span.1 - span.0;
+    d.x.max(d.z)
 }
 
 /// How far a ship reaches out sideways round one of its collars, hull and
@@ -122,9 +139,10 @@ fn fit_collars(
             continue;
         }
         if let Some((a, span)) = who.and_then(size) {
-            let x = reach.fit(&a, span);
-            if (x - port.extra).abs() > 0.05 {
+            let (x, y) = split_reach(reach.fit(&a, span), reach.nz as f32, span_len(span));
+            if (x - port.extra).abs() > 0.05 || (y - port.theirs).abs() > 0.05 {
                 port.extra = x;
+                port.theirs = y;
             }
         }
     }
@@ -137,7 +155,8 @@ impl DockingPort {
             return t;
         }
         let (point, out) = self.entry.unwrap_or((Vec3::ZERO, Vec3::X));
-        let point = point + out * self.extra;
+        // (Its airlock's face where its own sleeve, run out, meets ours.)
+        let point = point + out * (self.extra + self.theirs);
         // Yaw the ship so its airlock faces back into the port.
         let want = -out;
         let have = airlock.outward;
@@ -207,6 +226,8 @@ pub struct DockInfo {
     pub cycling: bool,
     /// Why docking here is refused (a collar already in use).
     pub busy: Option<&'static str>,
+    /// A ship docked at one of yours (G lets it go).
+    pub guest: Option<String>,
 }
 
 /// World-space velocity of an entity, following docking chains upward.
@@ -240,6 +261,7 @@ fn dock_control(
     traffic: Query<&crate::universe::Traffic>,
     mut index: ResMut<crate::moon::PatchIndex>,
     lanes: Query<&LaunchLane>,
+    names: Query<&Name>,
 ) {
     *info = DockInfo::default();
     let (player, pparent) = *player;
@@ -304,16 +326,76 @@ fn dock_control(
         }
     }
 
+    // Whose is a port: the ship it's built into (on the hull itself, or on
+    // one of its decks).
+    let vessel_at = |pe: Entity| vessel_of(pe, &is_ship, &parents).or_else(|| parents.get(pe).ok().and_then(|c| vessel_of(c.parent(), &is_ship, &parents)));
+    // Is this ship hanging off mine (docked at me, or at something that is)?
+    let on_me = |mut e: Entity| {
+        for _ in 0..8 {
+            if e == vessel {
+                return true;
+            }
+            match parents.get(e) {
+                Ok(c) => e = c.parent(),
+                Err(_) => return false,
+            }
+        }
+        false
+    };
+
+    // Something docked at one of my collars: G lets it go.
+    let visitor = ports
+        .iter()
+        .filter(|(pe, p, ..)| p.entry.is_some() && !lanes.contains(*pe) && vessel_at(*pe) == Some(vessel))
+        .find_map(|(pe, p, ..)| p.occupant.filter(|o| ships.get(*o).is_ok_and(|(s, _)| s.docked)).map(|o| (pe, o)));
+    if let Some((pe, guest)) = visitor {
+        info.in_zone = true;
+        info.guest = Some(names.get(guest).map(|n| n.as_str().to_uppercase()).unwrap_or_else(|_| "VISITOR".into()));
+        if !pressed || flown.get(guest).is_ok_and(|f| f.3) {
+            return;
+        }
+        let Ok((_, mut port, pgt, _, _)) = ports.get_mut(pe) else { return };
+        port.occupant = None;
+        let push = pgt.rotation() * port.entry.map_or(Vec3::Y, |(_, o)| o) * 3.0;
+        let world = flown.get(guest).map(|f| f.2.compute_transform());
+        if let Ok(world) = world {
+            sfx.play(crate::audio::Sfx::Clamp, world.translation, 1.0);
+            commands.entity(guest).remove::<ChildOf>().insert(world);
+        }
+        if std::env::var_os("BTF_FLEETDOCK").is_some() {
+            println!("DOCK released guest {guest:?} from {vessel:?}");
+        }
+        if let Ok((mut g, _)) = ships.get_mut(guest) {
+            g.docked = false;
+            g.vel = my_vel + push;
+            g.ang_vel = Vec3::ZERO;
+        }
+        return;
+    }
+
+    // Every port whose approach you're in, nearest first: you dock at the
+    // one you're beside, not one off across the way.
     let pos = gt.translation();
-    let mut refused: Option<(Option<String>, &'static str)> = None;
-    for (owner, mut port, owner_gt, name, owner_deck) in &mut ports {
+    let mut near: Vec<(Entity, f32, Option<&'static str>, Option<Entity>)> = Vec::new();
+    for (owner, port, owner_gt, _, _) in &ports {
         if owner == vessel || !port.accepts.contains(&class) {
+            continue;
+        }
+        let host = vessel_at(owner);
+        if host.is_some_and(|h| h == vessel || on_me(h)) {
             continue;
         }
         let local = owner_gt.affine().inverse().transform_point3(pos);
         if !(local.cmpge(port.zone.0).all() && local.cmple(port.zone.1).all()) {
             continue;
         }
+        let d = if let Some((f, _)) = port.entry {
+            owner_gt.transform_point(f).distance(my_lock)
+        } else if let Some(t) = port.fixed {
+            owner_gt.transform_point(t.translation).distance(pos)
+        } else {
+            1.0e5
+        };
         let why = if mine_busy {
             Some("YOUR AIRLOCK IS IN USE")
         } else if !port.landing && (port.occupant.is_some_and(|o| o != vessel) || held.contains(&owner)) {
@@ -321,11 +403,24 @@ fn dock_control(
         } else {
             None
         };
-        if let Some(why) = why {
-            // (A free collar nearby may still take you.)
-            refused.get_or_insert((name.map(|n| n.as_str().to_uppercase()), why));
-            continue;
-        }
+        near.push((owner, d, why, host));
+    }
+    near.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut refused: Option<(Option<String>, &'static str)> = None;
+    let pick = match near.first() {
+        None => None,
+        Some(&(e, _, None, _)) => Some(e),
+        // (The nearest is taken: another free collar on the same ship will do.)
+        Some(&(e, _, Some(why), host)) => match near.iter().find(|n| n.2.is_none() && n.3 == host && host.is_some()) {
+            Some(n) => Some(n.0),
+            None => {
+                refused = Some((ports.get(e).ok().and_then(|p| p.3).map(|n| n.as_str().to_uppercase()), why));
+                None
+            }
+        },
+    };
+    if let Some(owner) = pick {
+        let Ok((owner, mut port, owner_gt, name, owner_deck)) = ports.get_mut(owner) else { return };
         info.in_zone = true;
         info.port_name = name.map(|n| n.as_str().to_uppercase());
         info.rel_speed = (my_vel - world_velocity(owner, &ships) - traffic.get(owner).map(|t| t.vel).unwrap_or_default()).length();
@@ -451,8 +546,8 @@ pub fn dock_now(commands: &mut Commands, ship: Entity, owner: Entity, port: &mut
     commands.entity(ship).insert((ChildOf(owner), port.clamp_for(airlock)));
 }
 
-/// Telescoping collars run out to meet a ship in their approach zone (or
-/// docked) and draw back in when there's none. Their seal goes with them:
+/// Telescoping collars stay drawn in until a ship is clamped on (or theirs
+/// is docked through them), then run out to meet it. Their seal goes with them:
 /// the airlock only opens once the sleeve is all the way out.
 #[allow(clippy::type_complexity)]
 pub(crate) fn telescopes(
@@ -460,7 +555,6 @@ pub(crate) fn telescopes(
     mut scopes: Query<(&mut crate::ship::Telescope, &ChildOf)>,
     mut decks: Query<&mut Deck>,
     ports: Query<(&DockingPort, &ChildOf)>,
-    ships: Query<&GlobalTransform, (With<HullClass>, With<Ship>)>,
     frames: Query<&GlobalTransform, Without<Ship>>,
     mut tfs: Query<&mut Transform>,
     mut doors: Query<&mut crate::ship::Door>,
@@ -483,21 +577,32 @@ pub(crate) fn telescopes(
             s.parts.retain(|(_, b)| b.is_finite());
         }
         let mine = ports.iter().filter(|(_, p)| p.parent() == level).find(|(port, _)| port.entry.is_some_and(|(e, _)| e.distance(s.face) < 0.6));
-        let extra = mine.map_or(0.0, |(p, _)| p.extra);
+        let mut extra = mine.map_or(0.0, |(p, _)| p.extra);
+        // Its own ship docked at another's collar: this one runs out only
+        // if it's the one mated there, and only its share, to meet that
+        // collar's sleeve.
+        let ship = up.get(level).ok().map(|p| p.parent());
+        let docked_here = ship.filter(|sh| flown.get(*sh).is_ok_and(|f| f.docked)).and_then(|sh| ports.iter().find(|(p, _)| p.occupant == Some(sh)));
+        let mut mated = true;
+        if let (Some((host, hl)), Some(m), true) = (docked_here, mine, mine.is_some_and(|(p, _)| p.occupant.is_none())) {
+            let _ = m;
+            extra = host.theirs;
+            let here = frames.get(level).map(|g| g.transform_point(s.face));
+            let there = frames.get(hl.parent()).ok().zip(host.entry).map(|(g, (e, o))| g.transform_point(e + o * host.extra));
+            mated = matches!((here, there), (Ok(a), Some(b)) if a.distance(b) < host.theirs + 4.0);
+        }
         let want = mine.is_some_and(|(port, _)| {
             if port.occupant.is_some() {
                 return true;
             }
-            // (Its own ship docked somewhere: out to meet the other collar.)
+            // (Its own ship docked somewhere: out to meet the other collar,
+            // if it's the one mated there.)
             if up.get(level).ok().and_then(|p| flown.get(p.parent()).ok()).is_some_and(|sh| sh.docked) {
-                return true;
+                return mated;
             }
-            let Ok(gt) = frames.get(level) else { return false };
-            let inv = gt.affine().inverse();
-            ships.iter().any(|g| {
-                let l = inv.transform_point3(g.translation());
-                l.cmpge(port.zone.0).all() && l.cmple(port.zone.1).all()
-            })
+            // (Otherwise stowed: nothing runs out for a ship just passing,
+            // only once the clamps have one.)
+            false
         });
         // (Nor does it draw in round someone standing in it.)
         let inside = me.zip(frames.get(level).ok()).is_some_and(|(m, gt)| {

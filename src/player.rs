@@ -98,6 +98,8 @@ pub struct Controls {
     pub tilt: f32,
     /// Outfitter camera distance (0 = default).
     pub zoom: f32,
+    /// How far out the chase camera sits at the helm (the wheel; 0 = as built).
+    pub chase_zoom: f32,
 }
 
 pub const EYE_STANDING: f32 = 1.65;
@@ -462,6 +464,8 @@ fn interact(
             p.pitch = 0.0;
             tf.translation = so.seat;
             controls.aim = Vec2::ZERO;
+            controls.orbit = Vec2::ZERO;
+            controls.chase_zoom = 0.0;
             controls.near_hatch = None;
             return;
         }
@@ -480,7 +484,10 @@ fn interact(
             p.body_yaw = 0.0;
             p.pitch = 0.0;
             tf.translation = chair;
+            // (A fresh seat: view centred, chase camera back where it's built.)
             controls.aim = Vec2::ZERO;
+            controls.orbit = Vec2::ZERO;
+            controls.chase_zoom = 0.0;
         }
         (Mode::Piloting, _) if seat_only.contains(deck_e) => {
             // Out of a hangar fighter only onto the pad it's parked on.
@@ -731,7 +738,7 @@ pub fn vessel_of(deck: Entity, is_ship: &Query<(), With<Ship>>, parents: &Query<
 fn helm(
     keys: Res<ButtonInput<KeyCode>>,
     buttons: Res<ButtonInput<MouseButton>>,
-    mouse: Res<AccumulatedMouseMotion>,
+    (mouse, scroll): (Res<AccumulatedMouseMotion>, Res<bevy::input::mouse::AccumulatedMouseScroll>),
     mut controls: ResMut<Controls>,
     player: Single<(&Player, &ChildOf)>,
     is_ship: Query<(), With<Ship>>,
@@ -763,6 +770,12 @@ fn helm(
             controls.orbit.y = controls.orbit.y.clamp(-1.3, 1.3);
         } else {
             controls.aim += Vec2::new(mouse.delta.x, mouse.delta.y) / AIM_PIXELS;
+        }
+        // The wheel pulls the chase camera in or out (not in the seat's own view).
+        if controls.external && scroll.delta.y != 0.0 {
+            let k = if scroll.unit == bevy::input::mouse::MouseScrollUnit::Pixel { 0.004 } else { 0.12 };
+            let z = if controls.chase_zoom > 0.0 { controls.chase_zoom } else { 1.0 };
+            controls.chase_zoom = (z * (1.0 - scroll.delta.y.clamp(-3.0, 3.0) * k)).clamp(0.35, 8.0);
         }
     }
     controls.aim = controls.aim.clamp_length_max(1.0);
@@ -902,7 +915,9 @@ fn camera_rig(
                 .map(|v| v.chase)
                 .unwrap_or(Vec3::new(0.0, 7.5, 36.0))
                 // (Debug: BTF_CHASE=<scale> pulls the chase camera in or out.)
-                * std::env::var("BTF_CHASE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
+                * std::env::var("BTF_CHASE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0)
+                // (The wheel.)
+                * if controls.chase_zoom > 0.0 { controls.chase_zoom } else { 1.0 };
             // Look at the vessel's origin, expressed relative to the seat.
             let origin_in_deck = if deck_is_vessel { Vec3::ZERO } else { -deck_tf.translation };
             let target = origin_in_deck - ptf.translation + Vec3::Y * chase.y * 0.3;

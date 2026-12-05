@@ -393,8 +393,19 @@ impl<'k> Ext<'k> {
         // the belly, and one astern, for backing up to things.
         if helm {
             let reach = (size * 25.0).clamp(150.0, 600.0);
-            let k = body.at(z0 + (z1 - z0) * 0.04).unwrap_or(body.keys[0]);
-            let at = Vec3::new(body.cx, k.cy - k.ry * 0.45, k.z - 0.2);
+            // (On a blunt prow, on its face; on a pointed one, a little
+            // back from the tip. Never over a window: below it.)
+            let k = if body.keys[0].rx > 1.5 { body.keys[0] } else { body.at(z0 + (z1 - z0) * 0.04).unwrap_or(body.keys[0]) };
+            let mut at = Vec3::new(body.cx, k.cy - k.ry * 0.45, k.z - 0.25);
+            let over = |p: Vec3| self.windows.iter().any(|(c, o, half)| o.z < -0.7 && (p.x - c.x).abs() < half.x + 0.6 && (p.y - c.y).abs() < half.y + 0.6);
+            if over(at) {
+                at.y = k.cy - k.ry * 0.85;
+                if over(at) {
+                    // (The glass fills the prow: under the chin, then.)
+                    let (p, n) = body.surface(k.z + 1.5, -std::f32::consts::FRAC_PI_2);
+                    at = p + n * 0.3;
+                }
+            }
             self.flood(cx, at, at + Vec3::NEG_Z * 100.0 + Vec3::NEG_Y * 4.0, reach * reach * 600.0, reach, 0.25, true, true);
             // Landing lights: wide, forward and down, either side of the chin.
             let zl = z0 + (z1 - z0) * 0.12;
@@ -599,6 +610,11 @@ impl<'k> Ext<'k> {
                     }
                 }
             }
+        }
+        // (What's on the hull, for its turrets to keep their guns off.)
+        if self.auto {
+            let tris: Vec<[Vec3; 3]> = solid.list.iter().flat_map(|(_, b)| b.tris()).collect();
+            cx.skins.push((root, tris));
         }
         finish(cx, root, solid, true);
         finish(cx, root, lit, false);
