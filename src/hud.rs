@@ -442,14 +442,14 @@ fn update_hud(
          G  dock / land / undock   V  chase camera (RMB drag: orbit)\n\
          F  leave helm   LMB  fire guns   B  bombs / spinal / secondary weapon\n\
          L  work lights (search, landing, floods)   N  marker lights\n\
-         M  map range   F11  fullscreen   ESC  release mouse   H  hide"
+         M  map range   F11  fullscreen   ESC  menu   H  hide"
             .into()
     } else {
         format!("WASD  walk    SHIFT  run    MOUSE  look\n\
          F  use helm / ladder   V  third person\n\
          1-5  hands / pistol / scanner / carbine / relic   LMB  fire / scan\n\
          L  light   Q  medkit   B  body ({})   K  new look ({})   O  outfit ({})\n\
-         J  helmet   I  outfitter   M  map range   F11  fullscreen   ESC  release mouse   H  hide",
+         J  helmet   I  outfitter   M  map range   F11  fullscreen   ESC  menu   H  hide",
             body_type.label(),
             look.as_ref().map(|l| l.species_name()).unwrap_or("HUMAN"),
             crate::clothes::player_outfit(look.as_ref().map(|l| l.outfit).unwrap_or(0)).0

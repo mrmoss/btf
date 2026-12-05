@@ -85,7 +85,9 @@ At the helm (freighter, fighter, or the station's ops room)
 | T | fleet craft: turrets on their own (they pick their own targets, and keep at it if you leave the seat) / back on your sight |
 | F | leave the helm (the ship keeps coasting, attitude held) |
 
-Anywhere: **M** cycles minimap range, **F11** toggles fullscreen, **F10** toggles frame pacing, **Esc** releases the mouse.
+Anywhere: **M** cycles minimap range, **F11** toggles fullscreen, **F10** toggles frame pacing, **Esc** opens the settings menu (and frees the mouse; Esc again resumes).
+
+Settings (Esc): display mode (windowed / borderless / exclusive fullscreen), resolution, vsync, frame rate limit, frame pacing, anti-aliasing (off / FXAA / SMAA / MSAA 2x / 4x), shadows (off / low / medium / high / ultra), bloom, field of view, brightness and HUD scale. The defaults are the game's normal look. They apply at once and are saved to `~/.config/btf/settings.txt` (`%APPDATA%\btf` on Windows). For a slow machine: shadows LOW or OFF, FXAA, a lower resolution, and a 30 or 60 fps limit.
 
 Frame pacing (F10, off by default): when the game can't hold 60 fps it holds
 an even 30 instead (the HUD says PACED), which some find steadier on a 60 Hz
@@ -446,7 +448,7 @@ upgrade (vest, trauma implant, bright lamp, boot jets), to try everything.
 - `BTF_OUTFIT=<0-12>`: start in a given outfit.
 - `BTF_HOVER=<1-3>` parks your freighter 600 m over a world (watch the ground populate); `BTF_SHIPVIEW=<n>` / `BTF_GLOBEVIEW=1` frame a traffic ship / the green sphere.
 - `BTF_LOOK=<0-3>`: start as human / Tessari / Vorr / unknown species. `BTF_BIOME=<0-3>` forces a biome; `BTF_CAVE=1` drops you into the first cavern. `BTF_RAM=1` flings your freighter at a traffic ship (collision test).
-- `BTF_DUMP_FPS=1` / `BTF_DUMP_FRAMES=1` / `BTF_DUMP_JITTER=1` / `BTF_DUMP_COUNTS=1` / `BTF_DUMP_MESHOWNERS=1` / `BTF_DUMP_DIRTY=1`: frame rate, frame-time spread, on-screen ship wobble, entity/mesh/light counts, which objects own the visible meshes, and which moved this frame. `BTF_NOSHADOW=1` / `BTF_CASCADES=<n>`: sun shadows off / cascade count. `BTF_PACE=1|30`: pacing on at launch / always capped. `BTF_NOVSYNC=1`: no vsync. `BTF_NO_MIPS=1`: textures without mipmaps.
+- `BTF_DUMP_FPS=1` / `BTF_DUMP_FRAMES=1` / `BTF_DUMP_JITTER=1` / `BTF_DUMP_COUNTS=1` / `BTF_DUMP_MESHOWNERS=1` / `BTF_DUMP_DIRTY=1`: frame rate, frame-time spread, on-screen ship wobble, entity/mesh/light counts, which objects own the visible meshes, and which moved this frame. `BTF_NOSHADOW=1` / `BTF_CASCADES=<n>`: sun shadows off / cascade count. `BTF_PACE=1|30`: pacing on at launch / always capped. `BTF_NOVSYNC=1`: no vsync. `BTF_SETTINGS=<file>`: use that settings file (test runs otherwise ignore the saved one and never write it). `BTF_LIVE_MENU=1`: the settings menu open from 3 s of a `BTF_LIVE` run. `BTF_NO_MIPS=1`: textures without mipmaps.
 - `BTF_HOVER_DROP=1`: with `BTF_HOVER`, the ship is let go to fall onto the ground (terrain collision test).
 - `BTF_SHIPVIEW_MOVE=1`: the `BTF_SHIPVIEW` ship keeps flying. `BTF_AT=x,z,yaw`: where you start aboard (with `BTF_BOARD`). `BTF_STOW_TEST=1`: everyone counts as far for 6 s (tests far-character culling).
 - `BTF_AT_SITE=<m>` (with `BTF_HOVER` / `BTF_LAND`): start that far from the world's set piece. `BTF_SITEVIEW=world,dist,height,angle`: the camera frames a set piece. `BTF_HOVER_ALT=<m>`, `BTF_HOVER_LAND=1`, `BTF_HOVER_DIR=x,y,z`, `BTF_ORBIT=yaw,pitch`, `BTF_CHASE=<scale>`: hover-test placement, landing and chase camera.

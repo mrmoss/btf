@@ -44,6 +44,7 @@ mod meshes;
 mod player;
 mod ship;
 mod shipgen;
+mod settings;
 mod shipyard;
 mod skins;
 mod rig;
@@ -77,6 +78,8 @@ fn main() {
     if cfg!(not(feature = "explorer")) && std::env::args().any(|a| a == "--explore") {
         eprintln!("--explore needs the ship explorer: cargo run --release --features explorer -- --explore");
     }
+    // The saved graphics settings (ESC in game), so the window opens as they say.
+    let settings = settings::Settings::load();
     let mut app = App::new();
     app
         // A command on something already gone (eaten, blown up) is a warning, not a crash.
@@ -86,18 +89,25 @@ fn main() {
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: "BTF".into(),
-                        present_mode: if std::env::var_os("BTF_NOVSYNC").is_some() { bevy::window::PresentMode::AutoNoVsync } else { bevy::window::PresentMode::AutoVsync },
-                        resolution: (1600u32, 900u32).into(),
+                        // (BTF_NOVSYNC turns vsync off: see settings.rs.)
+                        present_mode: if settings.vsync { bevy::window::PresentMode::AutoVsync } else { bevy::window::PresentMode::AutoNoVsync },
+                        resolution: match (settings.display, settings.resolution) {
+                            (settings::Display::Windowed, Some(r)) => (r.x, r.y).into(),
+                            _ => (1600u32, 900u32).into(),
+                        },
                         // Fullscreen by default (F11 toggles); the debug screenshot modes stay windowed.
-                        mode: if std::env::var_os("BTF_SHOTS").is_some() || std::env::var_os("BTF_LIVE").is_some() {
-                            bevy::window::WindowMode::Windowed
-                        } else {
-                            bevy::window::WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Primary)
+                        mode: match settings.display {
+                            settings::Display::Windowed => bevy::window::WindowMode::Windowed,
+                            settings::Display::Borderless => bevy::window::WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Primary),
+                            settings::Display::Fullscreen => bevy::window::WindowMode::Fullscreen(bevy::window::MonitorSelection::Primary, bevy::window::VideoModeSelection::Current),
                         },
                         ..default()
                     }),
                     ..default()
                 })
+                // (sctk_adwaita: winit's Wayland title bar warns about GNOME's
+                // button layout setting, which it can't parse; harmless.)
+                .set(bevy::log::LogPlugin { filter: format!("{},sctk_adwaita=error", bevy::log::DEFAULT_FILTER), ..default() })
                 .set(AssetPlugin { file_path: assets_dir().to_string_lossy().into_owned(), ..default() })
                 // (BTF_HEADLESS: no GPU at all, for build-time checks.)
                 .set(bevy::render::RenderPlugin {
@@ -155,6 +165,7 @@ fn main() {
             gear::GearPlugin,
             map::MapPlugin,
             debug::DebugPlugin,
+            settings::SettingsPlugin,
         ));
     #[cfg(feature = "explorer")]
     app.add_plugins(explorer::ExplorerPlugin);

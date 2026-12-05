@@ -3,7 +3,7 @@
 //! something very old that should not be there.
 
 use bevy::{
-    light::{CascadeShadowConfigBuilder, NotShadowCaster},
+    light::{CascadeShadowConfig, CascadeShadowConfigBuilder, NotShadowCaster},
     prelude::*,
 };
 
@@ -31,6 +31,15 @@ impl Plugin for WorldPlugin {
     }
 }
 
+/// The sun's light (its shadow quality follows the settings).
+#[derive(Component)]
+pub struct Sun;
+
+/// The sun's shadow cascades: `n` of them over the nearest 400 m.
+pub fn sun_cascades(n: usize) -> CascadeShadowConfig {
+    CascadeShadowConfigBuilder { num_cascades: n, minimum_distance: 0.05, first_cascade_far_bound: 10.0, maximum_distance: 400.0, ..default() }.build()
+}
+
 #[derive(Resource)]
 pub struct SkyboxImage(pub Handle<Image>);
 
@@ -50,20 +59,14 @@ fn setup_sky(
     let dir = sun_dir();
     commands.spawn((
         Name::new("Sun"),
+        Sun,
         DirectionalLight {
             color: Color::srgb(1.0, 0.95, 0.88),
             illuminance: 12_000.0,
             shadows_enabled: std::env::var_os("BTF_NOSHADOW").is_none(),
             ..default()
         },
-        CascadeShadowConfigBuilder {
-            num_cascades: std::env::var("BTF_CASCADES").ok().and_then(|v| v.parse().ok()).unwrap_or(3),
-            minimum_distance: 0.05,
-            first_cascade_far_bound: 10.0,
-            maximum_distance: 400.0,
-            ..default()
-        }
-        .build(),
+        sun_cascades(std::env::var("BTF_CASCADES").ok().and_then(|v| v.parse().ok()).unwrap_or(3)),
         Transform::from_translation(dir).looking_at(Vec3::ZERO, Vec3::Y),
     ));
     // The visible disc, far enough away that parallax is irrelevant.

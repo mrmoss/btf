@@ -581,6 +581,7 @@ pub(crate) fn arch_at(a: f32, b: f32, y0: f32, y1: f32) -> Opening {
 }
 
 /// A sliding door `height` tall.
+#[allow(dead_code)] // (kept for deck layouts; nothing uses it yet)
 pub(crate) fn door_h(a: f32, b: f32, height: f32) -> Opening {
     Opening { a, b, y0: 0.0, y1: height, kind: OpeningKind::Door, out: 0.0 }
 }

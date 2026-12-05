@@ -60,8 +60,13 @@ fn live_snaps(
     mut done: Local<usize>,
     mut burst: Local<usize>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut menu: ResMut<crate::settings::Menu>,
 ) {
     let dir = std::env::var("BTF_LIVE").unwrap_or_default();
+    // BTF_LIVE_MENU: the settings menu open from 3 s.
+    if std::env::var_os("BTF_LIVE_MENU").is_some() && time.elapsed_secs() > 3.0 {
+        menu.open = true;
+    }
     // BTF_LIVE_FP: stay in first person, looking down at yourself.
     if std::env::var("BTF_LIVE_FP").is_ok() {
         controls.external = false;

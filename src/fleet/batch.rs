@@ -32,6 +32,7 @@ pub struct Batch {
 
 impl Batch {
     /// A one-sided quad centred at `c`, facing `n`.
+    #[allow(dead_code)] // (kept for ship designs; nothing uses it yet)
     pub fn quad(&mut self, c: Vec3, n: Vec3, w: f32, h: f32) {
         let n = n.normalize_or(Vec3::X);
         let mut u = Vec3::Y - n * n.dot(Vec3::Y);

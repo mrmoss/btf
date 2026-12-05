@@ -64,7 +64,7 @@ fn toggle(keys: Res<ButtonInput<KeyCode>>, mut pace: ResMut<Pace>) {
     }
 }
 
-fn frame_end(mut pace: ResMut<Pace>) {
+pub(crate) fn frame_end(mut pace: ResMut<Pace>) {
     if pace.off {
         pace.last_end = None;
         pace.epoch = None;

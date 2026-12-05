@@ -120,6 +120,7 @@ impl Room {
         self.tall = n;
         self
     }
+    #[allow(dead_code)] // (kept for ship designs; nothing uses it yet)
     pub fn shut(mut self) -> Self {
         self.door = false;
         self
@@ -130,6 +131,7 @@ pub enum Seg {
     Spine(Vec<Room>, Vec<Room>),
     Hall(Room),
     Void,
+    #[allow(dead_code)] // (kept for ship designs; nothing builds one yet)
     Solid,
 }
 
@@ -192,6 +194,7 @@ impl Level {
         self.segs.push((len, Seg::Void));
         self
     }
+    #[allow(dead_code)] // (kept for ship designs; nothing uses it yet)
     pub fn solid(mut self, len: f32) -> Self {
         self.segs.push((len, Seg::Solid));
         self

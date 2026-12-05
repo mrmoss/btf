@@ -367,11 +367,11 @@ fn change_body(
     spawn_body(&mut commands, *player, &mut meshes, &mut materials, *body_type, look.seed, look.morph(seed.0));
 }
 
-fn cursor_grab(
+pub(crate) fn cursor_grab(
     mut cursor: Single<&mut CursorOptions>,
     window: Single<&Window>,
     mouse: Res<ButtonInput<MouseButton>>,
-    keys: Res<ButtonInput<KeyCode>>,
+    menu: Res<crate::settings::Menu>,
     mut controls: ResMut<Controls>,
 ) {
     if controls.scripted {
@@ -379,9 +379,10 @@ fn cursor_grab(
     }
     // (Test runs, BTF_LIVE, often have no focus: they keep a grab they're given.)
     let unfocused = !window.focused && std::env::var_os("BTF_LIVE").is_none();
-    let want = if keys.just_pressed(KeyCode::Escape) || unfocused {
+    // ESC opens the settings menu, which frees the mouse; closing it takes it back.
+    let want = if menu.open || unfocused {
         false
-    } else if mouse.just_pressed(MouseButton::Left) {
+    } else if menu.just_closed || mouse.just_pressed(MouseButton::Left) {
         true
     } else {
         controls.grabbed
