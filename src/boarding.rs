@@ -272,6 +272,7 @@ fn fit_out(
                 max_speed: 15.0,
                 accepts: vec![HullClass::Freighter, HullClass::Fighter],
                 occupant: None,
+                extra: 0.0,
             },
         ));
 
@@ -583,6 +584,7 @@ fn fit_globe(
             max_speed: 15.0,
             accepts: vec![HullClass::Freighter, HullClass::Fighter],
             occupant: None,
+            extra: 0.0,
         },
     ));
     // Its crew: whatever this universe's strangest species are.

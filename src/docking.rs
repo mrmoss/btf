@@ -19,7 +19,7 @@ impl Plugin for DockingPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DockInfo>().add_systems(
             Update,
-            (dock_control.after(PlayerSet), launch_run, dock_motion, telescopes, airlock_links)
+            (fit_collars, dock_control.after(PlayerSet), launch_run, dock_motion, telescopes, airlock_links)
                 .chain()
                 .before(ShipSim),
         );
@@ -41,6 +41,93 @@ pub struct DockingPort {
     pub max_speed: f32,
     pub accepts: Vec<HullClass>,
     pub occupant: Option<Entity>,
+    /// How much further than `entry` its collar runs out, to clear the
+    /// ship it takes (see [`CollarReach`]).
+    pub extra: f32,
+}
+
+/// How far a ship reaches out sideways round one of its collars, hull and
+/// everything on it: so the collar can run out far enough that whatever
+/// docks there clears it, however big that is. A grid over z and y (ship
+/// space, a metre a cell) of the furthest anything reaches on that side.
+#[derive(Component, Clone)]
+pub struct CollarReach {
+    /// The collar's face (ship space) and how far out it is.
+    pub face: Vec3,
+    pub at: f32,
+    pub z0: f32,
+    pub y0: f32,
+    pub nz: usize,
+    pub ny: usize,
+    pub reach: Vec<f32>,
+}
+
+impl CollarReach {
+    /// Furthest out anything reaches over z0..z1, y0..y1.
+    pub fn over(&self, z0: f32, z1: f32, y0: f32, y1: f32) -> f32 {
+        let iz = |z: f32| ((z - self.z0).floor().max(0.0) as usize).min(self.nz - 1);
+        let iy = |y: f32| ((y - self.y0).floor().max(0.0) as usize).min(self.ny - 1);
+        let mut m = 0.0f32;
+        for z in iz(z0)..=iz(z1) {
+            for y in iy(y0)..=iy(y1) {
+                m = m.max(self.reach[z * self.ny + y]);
+            }
+        }
+        m
+    }
+
+    /// How much further the collar must run out for a craft with this
+    /// airlock and this size (its own space) to clear everything here.
+    pub fn fit(&self, airlock: &Airlock, span: (Vec3, Vec3)) -> f32 {
+        let o = Vec3::new(airlock.outward.x, 0.0, airlock.outward.z).normalize_or(Vec3::X);
+        let side = Vec3::Y.cross(o);
+        let (mut e, mut lat, mut ylo, mut yhi) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        for i in 0..8 {
+            let c = Vec3::new(if i & 1 == 0 { span.0.x } else { span.1.x }, if i & 2 == 0 { span.0.y } else { span.1.y }, if i & 4 == 0 { span.0.z } else { span.1.z });
+            let d = c - airlock.center;
+            e = e.max(d.dot(o));
+            lat = lat.max(d.dot(side).abs());
+            ylo = ylo.min(d.y);
+            yhi = yhi.max(d.y);
+        }
+        let f = self.face;
+        let need = self.over(f.z - lat - 0.5, f.z + lat + 0.5, f.y + ylo - 0.5, f.y + yhi + 0.5) + e + 1.0;
+        (need - self.at).clamp(0.0, 80.0)
+    }
+}
+
+/// Collars that reach out to fit what's coming in: each works out how far,
+/// for the craft docked at it or the nearest one in its approach zone.
+#[allow(clippy::type_complexity)]
+fn fit_collars(
+    mut ports: Query<(&mut DockingPort, &CollarReach, &GlobalTransform)>,
+    craft: Query<(Entity, &GlobalTransform, &Airlock, Option<&crate::ship::Span>, Option<&crate::ship::Vessel>), With<Ship>>,
+    moving: Query<(), With<DockingMotion>>,
+) {
+    for (mut port, reach, gt) in &mut ports {
+        let inv = gt.affine().inverse();
+        let size = |e: Entity| craft.get(e).ok().map(|(_, _, a, span, v)| (*a, span.map(|s| (s.0, s.1)).or(v.map(|v| v.bounds)).unwrap_or((Vec3::splat(-5.0), Vec3::splat(5.0)))));
+        let who = match port.occupant {
+            Some(o) => Some(o),
+            None => craft
+                .iter()
+                .filter(|(e, ..)| !moving.contains(*e))
+                .map(|(e, g, ..)| (e, inv.transform_point3(g.translation())))
+                .filter(|(_, l)| l.cmpge(port.zone.0).all() && l.cmple(port.zone.1).all())
+                .min_by(|a, b| a.1.length_squared().total_cmp(&b.1.length_squared()))
+                .map(|(e, _)| e),
+        };
+        // (Settling in, it keeps the fit it was clamped with.)
+        if port.occupant.is_some_and(|o| moving.contains(o)) {
+            continue;
+        }
+        if let Some((a, span)) = who.and_then(size) {
+            let x = reach.fit(&a, span);
+            if (x - port.extra).abs() > 0.05 {
+                port.extra = x;
+            }
+        }
+    }
 }
 
 impl DockingPort {
@@ -50,6 +137,7 @@ impl DockingPort {
             return t;
         }
         let (point, out) = self.entry.unwrap_or((Vec3::ZERO, Vec3::X));
+        let point = point + out * self.extra;
         // Yaw the ship so its airlock faces back into the port.
         let want = -out;
         let have = airlock.outward;
@@ -377,6 +465,9 @@ pub(crate) fn telescopes(
     mut tfs: Query<&mut Transform>,
     mut doors: Query<&mut crate::ship::Door>,
     player: Query<&GlobalTransform, With<crate::player::Player>>,
+    mut vis: Query<&mut Visibility>,
+    up: Query<&ChildOf, Without<crate::ship::Telescope>>,
+    flown: Query<&Ship>,
 ) {
     let dt = time.delta_secs();
     let me = player.iter().next().map(|g| g.translation());
@@ -391,12 +482,14 @@ pub(crate) fn telescopes(
             }
             s.parts.retain(|(_, b)| b.is_finite());
         }
-        let want = ports.iter().filter(|(_, p)| p.parent() == level).any(|(port, _)| {
-            let Some((entry, _)) = port.entry else { return false };
-            if entry.distance(s.face) > 0.6 {
-                return false;
-            }
+        let mine = ports.iter().filter(|(_, p)| p.parent() == level).find(|(port, _)| port.entry.is_some_and(|(e, _)| e.distance(s.face) < 0.6));
+        let extra = mine.map_or(0.0, |(p, _)| p.extra);
+        let want = mine.is_some_and(|(port, _)| {
             if port.occupant.is_some() {
+                return true;
+            }
+            // (Its own ship docked somewhere: out to meet the other collar.)
+            if up.get(level).ok().and_then(|p| flown.get(p.parent()).ok()).is_some_and(|sh| sh.docked) {
                 return true;
             }
             let Ok(gt) = frames.get(level) else { return false };
@@ -415,12 +508,29 @@ pub(crate) fn telescopes(
         });
         let want = want || inside;
         let target = if want { 1.0 } else { 0.0 };
-        if s.t == target && !first {
+        // (Running out further takes longer: a couple of metres a second.)
+        let goal = if want { extra } else { s.extra };
+        if s.t == target && !first && (s.extra - goal).abs() < 0.01 {
             continue;
         }
         s.t += (target - s.t).clamp(-dt * 0.5, dt * 0.5);
+        s.extra += (goal - s.extra).clamp(-dt * 2.5, dt * 2.5);
         let e = s.t * s.t * (3.0 - 2.0 * s.t);
-        let off = -s.out * (1.0 - e);
+        let dir = s.out.normalize_or(Vec3::X);
+        let off = -s.out * (1.0 - e) + dir * s.extra * e;
+        // The stretch of tube behind the sleeve: from the fixed tube's end
+        // to where the sleeve starts now.
+        let (u0, u1) = (s.fixed_end - 0.15, s.fixed_end - 0.3 + off.dot(dir) + 0.15);
+        for (part, mid, along_x) in &s.stretch {
+            if let Ok(mut tf) = tfs.get_mut(*part) {
+                let len = (u1 - u0).max(0.0);
+                tf.translation = *mid + dir * ((u0 + u1) * 0.5 - s.fixed_end);
+                tf.scale = if *along_x { Vec3::new(len.max(0.001), 1.0, 1.0) } else { Vec3::new(1.0, 1.0, len.max(0.001)) };
+            }
+            if let Ok(mut v) = vis.get_mut(*part) {
+                v.set_if_neq(if u1 - u0 > 0.05 { Visibility::Inherited } else { Visibility::Hidden });
+            }
+        }
         for (part, base) in &s.parts {
             if let Ok(mut tf) = tfs.get_mut(*part) {
                 tf.translation = *base + off;
@@ -435,6 +545,11 @@ pub(crate) fn telescopes(
             if let Some(a) = deck.airlocks.get_mut(s.airlock) {
                 a.center = s.face + off;
                 a.rect = Rect::from_corners(s.rect.min + off.xz(), s.rect.max + off.xz());
+            }
+            // (Its floor runs out with it.)
+            let end = s.face + dir * off.dot(dir).max(0.0) + Vec3::Y.cross(dir) * 0.7;
+            if let Some(f) = deck.floors.get_mut(s.floor) {
+                *f = Rect::from_corners(Vec2::new(s.start.x, s.start.z), Vec2::new(end.x, end.z));
             }
         }
     }

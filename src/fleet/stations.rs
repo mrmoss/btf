@@ -38,8 +38,9 @@ pub fn human_outpost(cx: &mut Ctx, at: Transform) -> Built {
     let spec = Spec { name: "WAYPOINT", title: "CONCORD OUTPOST WAYPOINT", blurb: "A Concord customs and relay outpost: one bar, forty bunks, four collars and a customs officer who has seen everything twice.", hull: hull.clone(), levels: vec![l0, l1], abandoned: false, crew: 12, seed: 601, flyable: false };
     let built = build(cx, &kit, &spec, at, Color::srgb(0.55, 0.7, 0.95));
     let mut x = Ext::new(&kit, &built);
-    let c = Vec3::new(0.0, 3.4, -6.0);
-    // The array ring on six spokes.
+    // The array ring on six spokes (between the collars, clear of what
+    // docks at them).
+    let c = Vec3::new(0.0, 3.4, 4.0);
     x.add(Torus::new(36.0, 38.0).mesh().major_resolution(72).minor_resolution(8).build(), &kit.hull_dark, Transform::from_translation(c).with_rotation(along()));
     for i in 0..6 {
         let a = i as f32 / 6.0 * TAU + 0.26;
@@ -48,7 +49,7 @@ pub fn human_outpost(cx: &mut Ctx, at: Transform) -> Built {
         // Solar panels between the spokes.
         let a2 = a + TAU / 12.0;
         let d2 = Vec3::new(a2.cos(), a2.sin(), 0.0);
-        x.add(Cuboid::new(16.0, 0.15, 12.0), &kit.accent, Transform::from_translation(c + d2 * 37.0).with_rotation(Quat::from_rotation_z(a2 - FRAC_PI_2)));
+        x.add(Cuboid::new(16.0, 0.15, 9.0), &kit.accent, Transform::from_translation(c + d2 * 37.0).with_rotation(Quat::from_rotation_z(a2 - FRAC_PI_2)));
     }
     for z in [-30.0f32, -10.0, 10.0, 30.0] {
         x.rib(&drum, z, 0.6, 1.02, &kit.hull_dark);
@@ -239,7 +240,8 @@ pub fn ixil_node(cx: &mut Ctx, at: Transform) -> Built {
 /// built for giants, a vault.
 pub fn ancient_outpost(cx: &mut Ctx, at: Transform) -> Built {
     let kit = cx.fa.kit(Race::Ancient).clone();
-    let core = Volume::new(&[k(-80.0, 2.0, 2.0, 10.0), k(-60.0, 22.0, 20.0, 10.0), k(50.0, 24.0, 22.0, 10.0), k(70.0, 3.0, 3.0, 10.0)], 1.8).faceted(6);
+    // (Its bridge in its face, behind a short blunt prow.)
+    let core = Volume::new(&[k(-64.0, 11.0, 10.0, 9.0), k(-58.0, 21.0, 19.0, 10.0), k(-50.0, 22.0, 20.0, 10.0), k(50.0, 24.0, 22.0, 10.0), k(70.0, 3.0, 3.0, 10.0)], 1.8).faceted(6);
     let hull = Hull::new(vec![core.clone()]);
     let l0 = Level::new(&kit, 0.0, -56.0)
         .wmax(16.0)
@@ -253,9 +255,9 @@ pub fn ancient_outpost(cx: &mut Ctx, at: Transform) -> Built {
     let built = build(cx, &kit, &spec, at, Color::srgb(0.4, 0.75, 0.7));
     let mut x = Ext::new(&kit, &built);
     let glow = iris(cx, 0.4);
-    glass_lens(&mut x, Vec3::new(0.0, 10.0, -80.5), Vec3::NEG_Z, 9.0, &glow);
+    glass_lens(&mut x, Vec3::new(0.0, 4.5, -64.2), Vec3::NEG_Z, 5.0, &glow);
     terraces(&mut x, &core, -50.0, 20.0, 4, 4.0, 30.0);
-    glyphs(&mut x, &core, -70.0, 60.0, &[0.0, PI, -0.6, PI + 0.6, -FRAC_PI_2], 16.0, 605);
+    glyphs(&mut x, &core, -62.0, 60.0, &[0.0, PI, -0.6, PI + 0.6, -FRAC_PI_2], 16.0, 605);
     // The ring astern, clear of both collars: what it listens with.
     halo(&mut x, Vec3::new(0.0, 10.0, 62.0), 8.0, 70.0, 4.0, 6);
     gate(&mut x, &core, 66.0, 22.0, 3.0);

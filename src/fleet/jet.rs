@@ -5,10 +5,13 @@
 
 use bevy::{light::NotShadowCaster, prelude::*};
 
+use std::f32::consts::PI;
+
 use super::{
     arms,
-    hull::{k, Hull, Volume},
-    kit::Race,
+    deco::Ext,
+    hull::{fin, k, Hull, Volume},
+    kit::{Kit, Race},
     plan::{Built, Ctx},
     Class, FleetEntry,
 };
@@ -63,13 +66,66 @@ pub(crate) fn hangar_craft(cx: &mut Ctx, carrier: &Built, race: Race) {
     }
 }
 
+/// What a race's hangar fighter is, at a scale: its size and its seat.
+struct Shape {
+    span: f32,
+    len: f32,
+    /// Below and above its origin.
+    bottom: f32,
+    top: f32,
+    seat: Vec3,
+    body: Volume,
+}
+
+fn shape(race: Race, s: f32) -> Shape {
+    let f = s / 0.4;
+    match race {
+        // The Concord's: the Future Fighterjet model (see CREDITS).
+        Race::Human => Shape {
+            span: SPAN * s,
+            len: LEN * s,
+            bottom: HALF_H * s,
+            top: HALF_H * s,
+            seat: Vec3::new(0.0, -0.4, -2.0) * f,
+            body: Volume::new(&[k(-11.5 * s, 0.4 * s, 0.4 * s, 0.0), k(-6.0 * s, 1.5 * s, 1.3 * s, 0.0), k(0.0, 2.0 * s, 1.8 * s, 0.3 * s), k(8.0 * s, 1.6 * s, 1.4 * s, 0.0), k(11.5 * s, 1.0 * s, 1.0 * s, 0.0)], 2.5),
+        },
+        // The Vorr's: an armoured wedge.
+        Race::Vorr => Shape {
+            span: 4.2 * f,
+            len: 9.8 * f,
+            bottom: 0.8 * f,
+            top: 1.3 * f,
+            seat: Vec3::new(0.0, -0.3, -1.2) * f,
+            body: vorr_body(f),
+        },
+        _ => Shape {
+            span: 4.4 * f,
+            len: 9.6 * f,
+            bottom: 0.7 * f,
+            top: 1.0 * f,
+            seat: Vec3::new(0.0, -0.35, -1.6) * f,
+            body: sleek_body(f),
+        },
+    }
+}
+
+fn vorr_body(f: f32) -> Volume {
+    Volume::new(&[k(-4.9 * f, 0.25 * f, 0.2 * f, -0.1 * f), k(-3.3 * f, 0.95 * f, 0.6 * f, 0.0), k(-1.0 * f, 1.2 * f, 0.85 * f, 0.1 * f), k(2.6 * f, 1.2 * f, 0.85 * f, 0.1 * f), k(4.6 * f, 0.85 * f, 0.65 * f, 0.1 * f)], 3.0).faceted(6)
+}
+
+fn sleek_body(f: f32) -> Volume {
+    Volume::new(&[k(-4.8 * f, 0.1 * f, 0.1 * f, -0.1 * f), k(-3.0 * f, 0.6 * f, 0.45 * f, 0.0), k(-0.5 * f, 0.9 * f, 0.7 * f, 0.1 * f), k(2.5 * f, 0.85 * f, 0.6 * f, 0.1 * f), k(4.6 * f, 0.5 * f, 0.45 * f, 0.1 * f)], 2.0)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn park(cx: &mut Ctx, carrier: &Built, li: usize, race: Race, p: Vec3, dir: Vec3, s: f32, across: f32, n: usize) {
-    let len = LEN * s;
-    let lift = HALF_H * s + 0.02;
+    let sh = shape(race, s);
+    let f = s / 0.4;
+    let len = sh.len;
+    let lift = sh.bottom + 0.02;
     let name: &'static str = match race {
         Race::Human => "CONCORD FIGHTER",
-        Race::Vorr => "GRAK RAIDER",
+        Race::Vorr => "VORR RAIDER",
         _ => "HANGAR FIGHTER",
     };
     // The pad's frame turns its up to the mouth, so a launch (which pushes
@@ -79,19 +135,16 @@ fn park(cx: &mut Ctx, carrier: &Built, li: usize, race: Race, p: Vec3, dir: Vec3
     let inv = turn.inverse();
     let fixed = Transform::from_translation(inv * Vec3::Y * lift).with_rotation(inv * yaw);
 
-    // The seat, low in the fuselage ahead of the wings: the eye just over
-    // the spine, looking out over the nose.
-    let seat = Vec3::new(0.0, -0.4, -2.0) * (s / 0.4);
+    // The seat, low in the fuselage: the eye just over the spine, looking
+    // out over the nose.
+    let seat = sh.seat;
     let mut deck = Deck::default();
     deck.chairs.push(seat);
     deck.floors.push(Rect::new(seat.x - 0.5, seat.z - 0.5, seat.x + 0.5, seat.z + 0.5));
     deck.ceilings.push(1.6);
-    let body = Volume::new(
-        &[k(-11.5 * s, 0.4 * s, 0.4 * s, 0.0), k(-6.0 * s, 1.5 * s, 1.3 * s, 0.0), k(0.0, 2.0 * s, 1.8 * s, 0.3 * s), k(8.0 * s, 1.6 * s, 1.4 * s, 0.0), k(11.5 * s, 1.0 * s, 1.0 * s, 0.0)],
-        2.5,
-    );
-    let hull = Hull::new(vec![body]);
+    let hull = Hull::new(vec![sh.body.clone()]);
     let (samples, widest) = super::hull_samples(&hull);
+    let half = Vec3::new(sh.span * 0.5, 0.0, len * 0.5);
     let root = cx
         .c
         .spawn((
@@ -100,27 +153,15 @@ fn park(cx: &mut Ctx, carrier: &Built, li: usize, race: Race, p: Vec3, dir: Vec3
             Visibility::default(),
             Ship { docked: true, ..Ship::at_rest() },
             crate::fighter::FIGHTER,
-            Vessel { name, chase: Vec3::new(0.0, 1.7, len + 3.5), bounds: (Vec3::new(-SPAN, -HALF_H, -LEN) * s * 0.5 - 0.5, Vec3::new(SPAN, HALF_H, LEN) * s * 0.5 + 0.5) },
+            Vessel { name, chase: Vec3::new(0.0, 1.7, len + 3.5), bounds: (Vec3::new(-half.x, -sh.bottom, -half.z) - 0.5, Vec3::new(half.x, sh.top, half.z) + 0.5) },
             HullClass::Fighter,
-            Airlock { center: Vec3::new(SPAN * s * 0.5, 0.0, 0.0), outward: Vec3::X },
+            Airlock { center: Vec3::new(half.x, 0.0, 0.0), outward: Vec3::X },
             (crate::physics::HullRadius(widest.max(len * 0.3)), crate::physics::HullSamples(samples)),
             SeatOnly { seat },
             FleetEntry { race, class: Class::Fighter },
             deck,
         ))
         .id();
-    cx.c.spawn((SceneRoot(cx.fa.fighter.clone()), Transform::from_scale(Vec3::splat(s)).with_rotation(Quat::from_rotation_y(std::f32::consts::PI)), ChildOf(root)));
-    // The drive's glow in the nozzle at the tail.
-    let glow = cx.materials.add(StandardMaterial { base_color: Color::BLACK, unlit: true, ..default() });
-    let disc = cx.meshes.add(Circle::new(0.8 * s / 0.4 * 0.4));
-    cx.c.spawn((
-        Mesh3d(disc),
-        MeshMaterial3d(glow.clone()),
-        Transform::from_xyz(0.0, 0.0, 11.9 * s),
-        NotShadowCaster,
-        EngineGlow { material: glow, color: LinearRgba::rgb(5.0, 7.0, 12.0), axis: -Vec3::Z, idle: 0.02 },
-        ChildOf(root),
-    ));
     let built = Built {
         root,
         levels: Vec::new(),
@@ -128,6 +169,9 @@ fn park(cx: &mut Ctx, carrier: &Built, li: usize, race: Race, p: Vec3, dir: Vec3
         locks: Vec::new(),
         posts: Vec::new(),
         cuts: Vec::new(),
+        wells: Vec::new(),
+        shells: Vec::new(),
+        ports: Vec::new(),
         hull,
         name,
         flyable: true,
@@ -138,9 +182,40 @@ fn park(cx: &mut Ctx, carrier: &Built, li: usize, race: Race, p: Vec3, dir: Vec3
         bays: Vec::new(),
         overheads: Vec::new(),
     };
+    let kit = cx.fa.kit(race).clone();
+    let mut x = Ext::new(&kit, &built);
+    x.auto = false;
+    let v = |a: f32, b: f32, c: f32| Vec3::new(a, b, c) * f;
+    match race {
+        Race::Human => {
+            cx.c.spawn((SceneRoot(cx.fa.fighter.clone()), Transform::from_scale(Vec3::splat(s)).with_rotation(Quat::from_rotation_y(PI)), ChildOf(root)));
+            // The drive's glow in the nozzle at the tail.
+            let glow = cx.materials.add(StandardMaterial { base_color: Color::BLACK, unlit: true, ..default() });
+            let disc = cx.meshes.add(Circle::new(0.8 * s));
+            cx.c.spawn((
+                Mesh3d(disc),
+                MeshMaterial3d(glow.clone()),
+                Transform::from_xyz(0.0, 0.0, 11.9 * s),
+                NotShadowCaster,
+                EngineGlow { material: glow, color: LinearRgba::rgb(5.0, 7.0, 12.0), axis: -Vec3::Z, idle: 0.02 },
+                ChildOf(root),
+            ));
+            // Running lights on the wingtips (red to port), a strobe on each
+            // tail fin.
+            let (red, green) = (kit.red.clone(), kit.green.clone());
+            x.light(Vec3::new(-4.79, -3.2, -2.42) * s, 0.09, &red);
+            x.light(Vec3::new(4.79, -3.2, -2.42) * s, 0.09, &green);
+            for sx in [-1.0f32, 1.0] {
+                x.beacons.push((Vec3::new(sx * 2.52, 3.5, 10.3) * s, 0.07, false, if sx < 0.0 { 0.0 } else { 0.5 }));
+            }
+        }
+        Race::Vorr => vorr_dress(&mut x, &kit, &sh.body, v),
+        _ => sleek_dress(&mut x, &kit, &sh.body, v),
+    }
+    x.finish(cx, true);
     arms::arm(cx, &built, race, Class::Fighter);
 
-    // The pad: a docking port that holds it on the deck.
+    // The pad: a docking port that holds it on the deck, lit from above.
     let corners = [Vec3::new(-across, -1.0, -len * 0.5 - 2.0), Vec3::new(across, lift * 2.0 + 3.0, len * 0.5 + 2.0)].map(|c| inv * (yaw * c));
     let zone = (corners[0].min(corners[1]), corners[0].max(corners[1]));
     let port = cx
@@ -149,13 +224,93 @@ fn park(cx: &mut Ctx, carrier: &Built, li: usize, race: Race, p: Vec3, dir: Vec3
             Name::new(format!("{} PAD {n}", carrier.name)),
             Transform::from_translation(p).with_rotation(turn),
             Visibility::default(),
-            DockingPort { fixed: Some(fixed), entry: None, landing: false, zone, max_speed: 6.0, accepts: vec![HullClass::Fighter], occupant: Some(root) },
+            DockingPort { fixed: Some(fixed), entry: None, landing: false, zone, max_speed: 6.0, accepts: vec![HullClass::Fighter], occupant: Some(root), extra: 0.0 },
             LaunchLane { pad: p, exit: p - dir * (len * 0.5 + 1.3), reach: len * 0.5 + 1.8, run: 45.0 },
             ChildOf(carrier.levels[li]),
         ))
         .id();
     cx.c.entity(root).insert(ChildOf(port));
+    // You can't walk through it while it's parked: a collider on the deck
+    // round it (wings and all), as tall as it is, flattened while the pad
+    // is empty.
+    let across_dir = Vec3::Y.cross(dir).normalize_or(Vec3::X);
+    let (a, b) = (dir * len * 0.5 + across_dir * sh.span * 0.5, dir * len * 0.5 - across_dir * sh.span * 0.5);
+    let ext = Vec2::new(a.x.abs().max(b.x.abs()), a.z.abs().max(b.z.abs()));
+    let foot = Rect::from_corners(p.xz() - ext, p.xz() + ext);
+    let top = lift + sh.top;
+    let level = carrier.levels[li];
+    cx.c.entity(level).queue(move |mut e: EntityWorldMut| {
+        let Some(mut deck) = e.get_mut::<Deck>() else { return };
+        let idx = deck.boxes.len();
+        deck.boxes.push(foot);
+        deck.tops.push(top);
+        e.world_scope(|w| {
+            w.entity_mut(port).insert(PadBlock { level, idx, top });
+        });
+    });
+    cx.c.spawn((
+        PointLight { color: Color::srgb(1.0, 0.95, 0.85), intensity: 90_000.0, range: 9.0, radius: 0.3, shadows_enabled: false, ..default() },
+        Transform::from_translation(p + Vec3::Y * (lift + sh.top + 2.0)),
+        ChildOf(carrier.levels[li]),
+    ));
     if std::env::var_os("BTF_PADS").is_some() {
         eprintln!("PAD {} {n} level {li} at {p:.1?} exit {:.1?}", carrier.name, p - dir * (len * 0.5 + 1.3));
     }
+}
+
+/// The collider a parked craft stands in on its pad's deck (`idx` in the
+/// deck's boxes): as tall as the craft while it's there, flat when it's gone.
+#[derive(Component)]
+pub struct PadBlock {
+    pub level: Entity,
+    pub idx: usize,
+    pub top: f32,
+}
+
+pub(crate) fn pad_blocks(pads: Query<(Entity, &DockingPort, &PadBlock)>, craft: Query<&ChildOf>, mut decks: Query<&mut Deck>) {
+    for (pe, port, pb) in &pads {
+        // (Parked: on the pad, held in its frame.)
+        let here = port.occupant.is_some_and(|o| craft.get(o).is_ok_and(|c| c.parent() == pe));
+        let want = if here { pb.top } else { 0.0 };
+        if let Ok(mut d) = decks.get_mut(pb.level) {
+            if d.tops.get(pb.idx).is_some_and(|t| *t != want) {
+                d.tops[pb.idx] = want;
+            }
+        }
+    }
+}
+
+/// The Vorr raider: an armoured wedge, an armoured hump over its pilot
+/// with a slit of light for an eye, stub wings, a heavy gun under each,
+/// two furnace drives.
+fn vorr_dress(x: &mut Ext, kit: &Kit, body: &Volume, v: impl Fn(f32, f32, f32) -> Vec3) {
+    let f = v(1.0, 0.0, 0.0).x;
+    x.add(body.mesh(1.0, 2.0), &kit.hull, Transform::default());
+    // Armour: a ridge down the spine, plates on the cheeks.
+    x.add(Cuboid::new(0.9 * f, 0.45 * f, 2.6 * f), &kit.hull_dark, Transform::from_translation(v(0.0, 1.0, -0.5)));
+    x.add(Cuboid::new(0.6 * f, 0.3 * f, 3.0 * f), &kit.hull_dark, Transform::from_translation(v(0.0, 0.95, 2.4)));
+    x.glow(Cuboid::new(0.7 * f, 0.06 * f, 0.04 * f), &kit.glow, Transform::from_translation(v(0.0, 1.0, -1.82)));
+    for s in [-1.0f32, 1.0] {
+        x.add(fin(v(s * 1.0, -0.1, 0.4), 3.2 * f, v(s * 2.1, -0.4, 1.5), 1.5 * f, 0.22 * f), &kit.hull_dark, Transform::default());
+        x.add(Cuboid::new(0.35 * f, 0.35 * f, 1.9 * f), &kit.metal, Transform::from_translation(v(s * 1.55, -0.55, 0.1)));
+        x.add(Cylinder::new(0.08 * f, 1.4 * f), &kit.metal, Transform::from_translation(v(s * 1.55, -0.55, -1.5)).with_rotation(super::deco::along()));
+        x.add(Cuboid::new(0.12 * f, 0.5 * f, 1.4 * f), &kit.accent, Transform::from_translation(v(s * 1.18, 0.25, -2.0)).with_rotation(Quat::from_rotation_z(s * 0.5)));
+        x.drive(v(s * 0.5, 0.15, 4.45), 0.36 * f, 0.5 * f);
+        x.light(v(s * 2.1, -0.3, 1.9), 0.08 * f, if s < 0.0 { &kit.red } else { &kit.green });
+    }
+    x.beacons.push((v(0.0, 1.3, 3.6), 0.08 * f, true, 0.0));
+}
+
+/// Anyone else's: a sleek dart, a glass canopy, swept wings, one drive.
+fn sleek_dress(x: &mut Ext, kit: &Kit, body: &Volume, v: impl Fn(f32, f32, f32) -> Vec3) {
+    let f = v(1.0, 0.0, 0.0).x;
+    x.add(body.mesh(1.0, 2.0), &kit.hull, Transform::default());
+    x.add(Sphere::new(1.0).mesh().uv(16, 8), &kit.hull_glass, Transform::from_translation(v(0.0, 0.55, -1.3)).with_scale(v(0.5, 0.35, 1.2)));
+    for s in [-1.0f32, 1.0] {
+        x.add(fin(v(s * 0.7, 0.0, -0.4), 3.6 * f, v(s * 2.2, -0.15, 2.3), 1.2 * f, 0.15 * f), &kit.hull_dark, Transform::default());
+        x.add(fin(v(s * 0.35, 0.5, 2.6), 1.6 * f, v(s * 0.9, 1.0, 3.9), 0.7 * f, 0.1 * f), &kit.accent, Transform::default());
+        x.light(v(s * 2.2, -0.1, 2.5), 0.08 * f, if s < 0.0 { &kit.red } else { &kit.green });
+    }
+    x.drive(v(0.0, 0.1, 4.5), 0.42 * f, 0.5 * f);
+    x.beacons.push((v(0.0, 1.0, 3.6), 0.07 * f, false, 0.0));
 }

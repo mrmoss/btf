@@ -67,15 +67,16 @@ pub fn human_fighter(cx: &mut Ctx, at: Transform) -> Built {
     x.band(&body, -6.0, 5.5, -0.06, 0.06, 1.012, &kit.accent, false);
     x.rib(&body, -1.0, 0.25, 1.015, &kit.hull_dark);
     for s in [-1.0f32, 1.0] {
-        // Swept wings with cannon at the tips; canted tail fins.
-        x.add(fin(Vec3::new(s * 2.3, 0.8, 1.0), 6.0, Vec3::new(s * 8.5, 0.5, 4.0), 1.8, 0.3), &kit.hull, Transform::default());
-        x.add(Cuboid::new(0.5, 0.5, 3.0), &kit.hull_dark, Transform::from_xyz(s * 8.4, 0.5, 3.0));
-        barrel(&mut x, Vec3::new(s * 8.4, 0.5, 1.6), 0.09, 3.2);
+        // Swept wings, low (under the lock's collar), cannon at the tips;
+        // canted tail fins.
+        x.add(fin(Vec3::new(s * (hull.skin_x(1.0, -0.85) - 0.2), -0.85, 1.0), 6.0, Vec3::new(s * 8.5, -1.1, 4.0), 1.8, 0.3), &kit.hull, Transform::default());
+        x.add(Cuboid::new(0.5, 0.5, 3.0), &kit.hull_dark, Transform::from_xyz(s * 8.4, -1.1, 3.0));
+        barrel(&mut x, Vec3::new(s * 8.4, -1.1, 1.6), 0.09, 3.2);
         x.add(fin(Vec3::new(s * 1.2, 3.0, 3.8), 3.0, Vec3::new(s * 2.8, 5.0, 5.6), 1.2, 0.22), &kit.hull, Transform::default());
         x.pod(Vec3::new(s * 1.3, 1.2, 4.6), 0.7, 2.6, &kit.hull_dark);
         x.drive(Vec3::new(s * 1.3, 1.2, 6.0), 0.6, 0.5);
     }
-    nav_lights(&mut x, Vec3::new(-8.6, 0.5, 4.2), Vec3::new(8.6, 0.5, 4.2), 0.1);
+    nav_lights(&mut x, Vec3::new(-8.6, -0.75, 4.2), Vec3::new(8.6, -0.75, 4.2), 0.1);
     x.finish(cx, true);
     make_flyable(cx, &built, &hull, "KESTREL", fighter_thr());
     built
@@ -96,10 +97,11 @@ pub fn human_bomber(cx: &mut Ctx, at: Transform) -> Built {
     }
     x.band(&body, -8.0, 7.5, PI - 0.07, PI + 0.07, 1.012, &kit.accent, false);
     for s in [-1.0f32, 1.0] {
-        x.add(fin(Vec3::new(s * 2.8, 0.6, 1.5), 7.0, Vec3::new(s * 9.0, 0.2, 3.5), 3.0, 0.35), &kit.hull, Transform::default());
+        // Low wings, under the lock's collar.
+        x.add(fin(Vec3::new(s * (hull.skin_x(1.5, -0.95) - 0.2), -0.95, 1.5), 7.0, Vec3::new(s * 9.0, -1.2, 3.5), 3.0, 0.35), &kit.hull, Transform::default());
         // Torpedoes slung under the wings, matching the bay inside.
         for o in [4.5f32, 7.0] {
-            x.pod(Vec3::new(s * o, -0.3, 1.8), 0.32, 3.4, &kit.accent);
+            x.pod(Vec3::new(s * o, -1.6, 1.8), 0.32, 3.4, &kit.accent);
         }
         x.pod(Vec3::new(s * 2.2, 0.8, 5.6), 0.8, 3.0, &kit.hull_dark);
         x.drive(Vec3::new(s * 2.2, 0.8, 7.4), 0.7, 0.6);
@@ -111,7 +113,7 @@ pub fn human_bomber(cx: &mut Ctx, at: Transform) -> Built {
     for o in [-0.25f32, 0.25] {
         barrel(&mut x, Vec3::new(o, top + 0.45, -2.4), 0.07, 2.4);
     }
-    nav_lights(&mut x, Vec3::new(-9.1, 0.2, 4.0), Vec3::new(9.1, 0.2, 4.0), 0.1);
+    nav_lights(&mut x, Vec3::new(-9.1, -1.0, 4.0), Vec3::new(9.1, -1.0, 4.0), 0.1);
     x.finish(cx, true);
     make_flyable(cx, &built, &hull, "SHRIKE", bomber_thr());
     built
@@ -130,8 +132,9 @@ pub fn human_runabout(cx: &mut Ctx, at: Transform) -> Built {
     x.band(&body, -5.0, 4.0, -0.08, 0.08, 1.012, &kit.accent, false);
     for s in [-1.0f32, 1.0] {
         // Thruster quads, a pod each side, skids.
-        x.pod(Vec3::new(s * 3.3, 1.0, 1.0), 0.5, 4.0, &kit.hull_dark);
-        x.drive(Vec3::new(s * 3.3, 1.0, 3.5), 0.45, 0.4);
+        // (Aft of the lock, so its collar runs out clear between them.)
+        x.pod(Vec3::new(s * 3.3, 1.0, 3.0), 0.5, 3.0, &kit.hull_dark);
+        x.drive(Vec3::new(s * 3.3, 1.0, 5.0), 0.45, 0.4);
         for z in [-4.0f32, 2.8] {
             x.add(Cuboid::new(0.6, 0.35, 0.6), &kit.hull_dark, Transform::from_xyz(s * 3.05, 2.2, z));
             x.add(Cylinder::new(0.08, 0.8), &kit.metal, Transform::from_xyz(s * 1.6, -0.9, z));
@@ -140,7 +143,7 @@ pub fn human_runabout(cx: &mut Ctx, at: Transform) -> Built {
     }
     x.drive(Vec3::new(0.0, 1.25, 6.3), 0.6, 0.4);
     x.add(Cylinder::new(0.04, 1.4), &kit.metal, Transform::from_xyz(-0.8, 4.0, 1.0));
-    nav_lights(&mut x, Vec3::new(-3.9, 1.0, 1.0), Vec3::new(3.9, 1.0, 1.0), 0.1);
+    nav_lights(&mut x, Vec3::new(-3.9, 1.0, 3.0), Vec3::new(3.9, 1.0, 3.0), 0.1);
     x.finish(cx, true);
     make_flyable(cx, &built, &hull, "TENDER LARK", runabout_thr());
     built
@@ -159,8 +162,9 @@ pub fn tessari_fighter(cx: &mut Ctx, at: Transform) -> Built {
     let built = build(cx, &kit, &spec, at, TESSARI);
     let mut x = Ext::new(&kit, &built);
     for s in [-1.0f32, 1.0] {
-        x.add(fin(Vec3::new(s * 2.4, 1.0, 0.0), 6.0, Vec3::new(s * 10.0, 1.6, 6.5), 1.2, 0.2), &kit.hull, Transform::default());
-        x.add(fin(Vec3::new(s * 8.0, 1.4, 4.8), 2.2, Vec3::new(s * 10.2, 1.6, 6.8), 0.8, 0.25), &kit.accent, Transform::default());
+        // (Low, under the lock's collar.)
+        x.add(fin(Vec3::new(s * (hull.skin_x(0.0, -0.85) - 0.2), -0.85, 0.0), 6.0, Vec3::new(s * 10.0, -0.75, 6.5), 1.2, 0.2), &kit.hull, Transform::default());
+        x.add(fin(Vec3::new(s * 8.0, -0.78, 4.8), 2.2, Vec3::new(s * 10.2, -0.75, 6.8), 0.8, 0.25), &kit.accent, Transform::default());
         x.nozzle(Vec3::new(s * 0.8, 1.6, 7.6), 0.45);
     }
     halo(&mut x, Vec3::new(0.0, 1.2, 3.0), 4.2, 0.35);
@@ -168,7 +172,7 @@ pub fn tessari_fighter(cx: &mut Ctx, at: Transform) -> Built {
     x.add(Cylinder::new(0.12, 6.0), &kit.accent, Transform::from_xyz(0.0, -0.9, -9.0).with_rotation(along()));
     x.band(&body, -7.0, 6.5, -0.04, 0.04, 1.01, &kit.glow, true);
     x.band(&body, -7.0, 6.5, PI - 0.04, PI + 0.04, 1.01, &kit.glow, true);
-    nav_lights(&mut x, Vec3::new(-10.3, 1.6, 7.0), Vec3::new(10.3, 1.6, 7.0), 0.12);
+    nav_lights(&mut x, Vec3::new(-10.3, -0.6, 7.0), Vec3::new(10.3, -0.6, 7.0), 0.12);
     x.finish(cx, true);
     make_flyable(cx, &built, &hull, "GLINT", fighter_thr());
     built
@@ -185,10 +189,11 @@ pub fn tessari_bomber(cx: &mut Ctx, at: Transform) -> Built {
     let built = build(cx, &kit, &spec, at, TESSARI);
     let mut x = Ext::new(&kit, &built);
     for s in [-1.0f32, 1.0] {
-        x.add(fin(Vec3::new(s * 3.0, 0.8, 2.0), 9.0, Vec3::new(s * 9.5, -0.6, 8.0), 2.0, 0.24), &kit.hull, Transform::default());
-        x.add(fin(Vec3::new(s * 7.0, -0.2, 6.0), 3.0, Vec3::new(s * 9.6, -0.6, 8.2), 1.2, 0.3), &kit.accent, Transform::default());
+        // (Low, under the lock's collar.)
+        x.add(fin(Vec3::new(s * (hull.skin_x(2.0, -1.0) - 0.2), -1.0, 2.0), 9.0, Vec3::new(s * 9.5, -1.3, 8.0), 2.0, 0.24), &kit.hull, Transform::default());
+        x.add(fin(Vec3::new(s * 7.0, -1.2, 6.0), 3.0, Vec3::new(s * 9.6, -1.3, 8.2), 1.2, 0.3), &kit.accent, Transform::default());
         // Charges hung in gold cradles under the wings.
-        x.pod(Vec3::new(s * 6.0, -0.9, 4.0), 0.4, 2.2, &kit.accent);
+        x.pod(Vec3::new(s * 6.0, -1.8, 4.0), 0.4, 2.2, &kit.accent);
         x.nozzle(Vec3::new(s * 1.1, 1.8, 10.3), 0.55);
     }
     x.add(fin(Vec3::new(0.0, 3.8, 4.0), 5.0, Vec3::new(0.0, 6.4, 8.5), 1.6, 0.2), &kit.accent, Transform::default());
@@ -196,7 +201,7 @@ pub fn tessari_bomber(cx: &mut Ctx, at: Transform) -> Built {
     x.add(Cylinder::new(0.2, 4.0), &kit.accent, Transform::from_xyz(0.0, -0.6, -12.0).with_rotation(along()));
     x.band(&body, -9.0, 9.0, FRAC_PI_2 - 0.05, FRAC_PI_2 + 0.05, 1.01, &kit.accent, false);
     x.band(&body, -8.0, 8.0, -0.04, 0.04, 1.01, &kit.glow, true);
-    nav_lights(&mut x, Vec3::new(-9.8, -0.6, 8.4), Vec3::new(9.8, -0.6, 8.4), 0.12);
+    nav_lights(&mut x, Vec3::new(-9.8, -1.3, 8.4), Vec3::new(9.8, -1.3, 8.4), 0.12);
     x.finish(cx, true);
     make_flyable(cx, &built, &hull, "VESPER", bomber_thr());
     built
@@ -213,12 +218,13 @@ pub fn tessari_runabout(cx: &mut Ctx, at: Transform) -> Built {
     let built = build(cx, &kit, &spec, at, TESSARI);
     let mut x = Ext::new(&kit, &built);
     for s in [-1.0f32, 1.0] {
-        x.add(fin(Vec3::new(s * 2.8, 2.0, 1.5), 5.0, Vec3::new(s * 6.0, 3.5, 5.5), 1.4, 0.2), &kit.hull, Transform::default());
+        // (High, over the lock's collar.)
+        x.add(fin(Vec3::new(s * (hull.skin_x(1.5, 3.2) - 0.2), 3.2, 1.5), 5.0, Vec3::new(s * 6.0, 4.2, 5.5), 1.4, 0.2), &kit.hull, Transform::default());
         x.nozzle(Vec3::new(s * 0.9, 1.7, 7.9), 0.45);
     }
-    halo(&mut x, Vec3::new(0.0, 1.3, -1.0), 4.0, 0.25);
+    halo(&mut x, Vec3::new(0.0, 1.3, -2.7), 4.0, 0.25);
     x.band(&body, -7.0, 7.0, FRAC_PI_2 - 0.05, FRAC_PI_2 + 0.05, 1.01, &kit.accent, false);
-    nav_lights(&mut x, Vec3::new(-6.1, 3.5, 5.7), Vec3::new(6.1, 3.5, 5.7), 0.1);
+    nav_lights(&mut x, Vec3::new(-6.1, 4.2, 5.7), Vec3::new(6.1, 4.2, 5.7), 0.1);
     x.finish(cx, true);
     make_flyable(cx, &built, &hull, "LANTERN", runabout_thr());
     built
@@ -238,13 +244,14 @@ pub fn vorr_fighter(cx: &mut Ctx, at: Transform) -> Built {
     plates(&mut x, &hull, -4.0, 3.0, 1.2, 1.8);
     for s in [-1.0f32, 1.0] {
         // Stubby armoured wings, a gun pod hung under each.
-        x.add(fin(Vec3::new(s * 2.9, 0.4, 1.0), 5.0, Vec3::new(s * 6.0, -0.5, 2.5), 3.0, 0.5), &kit.hull_dark, Transform::default());
-        x.add(Cuboid::new(0.9, 0.9, 3.5), &kit.hull_dark, Transform::from_xyz(s * 4.5, -0.9, -0.5));
-        barrel(&mut x, Vec3::new(s * 4.5, -0.9, -2.2), 0.16, 3.4);
+        // (Low, under the lock's collar.)
+        x.add(fin(Vec3::new(s * (hull.skin_x(1.0, -1.0) - 0.2), -1.0, 1.0), 5.0, Vec3::new(s * 6.0, -1.4, 2.5), 3.0, 0.5), &kit.hull_dark, Transform::default());
+        x.add(Cuboid::new(0.9, 0.9, 3.5), &kit.hull_dark, Transform::from_xyz(s * 4.5, -1.85, -0.5));
+        barrel(&mut x, Vec3::new(s * 4.5, -1.85, -2.2), 0.16, 3.4);
         furnace(&mut x, Vec3::new(s * 1.4, 1.2, 5.6), 1.4, 1.5, 1.4);
     }
     x.add(Cone { radius: 0.4, height: 2.5 }.mesh().resolution(6).build(), &kit.metal, Transform::from_xyz(0.0, 0.9, -9.6).with_rotation(Quat::from_rotation_x(-FRAC_PI_2)));
-    nav_lights(&mut x, Vec3::new(-6.0, -0.5, 3.6), Vec3::new(6.0, -0.5, 3.6), 0.12);
+    nav_lights(&mut x, Vec3::new(-6.0, -1.4, 3.6), Vec3::new(6.0, -1.4, 3.6), 0.12);
     x.finish(cx, true);
     make_flyable(cx, &built, &hull, "SPITE", fighter_thr());
     built
@@ -264,15 +271,16 @@ pub fn vorr_bomber(cx: &mut Ctx, at: Transform) -> Built {
     let top = hull.top_y(0.0, -1.5);
     turret(&mut x, Vec3::new(0.0, top, -1.5), 0.6, true);
     for s in [-1.0f32, 1.0] {
-        x.add(fin(Vec3::new(s * 3.2, 0.2, 2.0), 7.0, Vec3::new(s * 8.0, -0.8, 4.0), 3.5, 0.55), &kit.hull_dark, Transform::default());
+        // (Low, under the lock's collar.)
+        x.add(fin(Vec3::new(s * (hull.skin_x(2.0, -1.1) - 0.2), -1.1, 2.0), 7.0, Vec3::new(s * 8.0, -1.5, 4.0), 3.5, 0.55), &kit.hull_dark, Transform::default());
         // Warhead racks under the wings, blunt and ugly.
         for o in [5.0f32, 7.0] {
-            x.add(Cuboid::new(0.8, 0.8, 2.6), &kit.accent, Transform::from_xyz(s * o, -1.4, 2.4));
+            x.add(Cuboid::new(0.8, 0.8, 2.6), &kit.accent, Transform::from_xyz(s * o, -2.2, 2.4));
         }
         furnace(&mut x, Vec3::new(s * 1.8, 1.2, 8.2), 1.6, 1.7, 1.8);
     }
     x.add(Cone { radius: 0.7, height: 3.0 }.mesh().resolution(6).build(), &kit.metal, Transform::from_xyz(0.0, 0.9, -12.5).with_rotation(Quat::from_rotation_x(-FRAC_PI_2)));
-    nav_lights(&mut x, Vec3::new(-8.0, -0.8, 5.2), Vec3::new(8.0, -0.8, 5.2), 0.12);
+    nav_lights(&mut x, Vec3::new(-8.0, -1.5, 5.2), Vec3::new(8.0, -1.5, 5.2), 0.12);
     x.finish(cx, true);
     make_flyable(cx, &built, &hull, "SKULLBREAKER", bomber_thr());
     built
@@ -291,7 +299,8 @@ pub fn vorr_runabout(cx: &mut Ctx, at: Transform) -> Built {
     plates(&mut x, &hull, -5.0, 4.5, 1.2, 2.0);
     for s in [-1.0f32, 1.0] {
         furnace(&mut x, Vec3::new(s * 1.9, 1.2, 7.0), 1.4, 1.6, 1.4);
-        x.add(Cuboid::new(0.5, 2.2, 6.0), &kit.hull_dark, Transform::from_xyz(s * 3.4, 1.2, -0.5));
+        // (Aft of the lock.)
+        x.add(Cuboid::new(0.5, 2.2, 4.0), &kit.hull_dark, Transform::from_xyz(s * 3.4, 1.2, 3.0));
     }
     nav_lights(&mut x, Vec3::new(-3.7, 2.4, -3.0), Vec3::new(3.7, 2.4, -3.0), 0.12);
     x.finish(cx, true);
@@ -317,8 +326,9 @@ pub fn ixil_fighter(cx: &mut Ctx, at: Transform) -> Built {
     for s in [-1.0f32, 1.0] {
         // The wing-cases, opened out: a hard shell, broad to its blunt tip,
         // a glowing membrane edge under it.
-        x.add(fin(Vec3::new(s * 2.4, 1.9, 1.5), 7.0, Vec3::new(s * 8.0, 1.3, 5.0), 4.0, 0.3), &kit.accent, Transform::default());
-        x.add(fin(Vec3::new(s * 2.4, 1.6, 1.8), 6.0, Vec3::new(s * 7.6, 1.0, 5.3), 3.0, 0.08), &kit.glow, Transform::default());
+        // (High, over the lock's collar.)
+        x.add(fin(Vec3::new(s * (hull.skin_x(1.5, 3.35) - 0.2), 3.35, 1.5), 7.0, Vec3::new(s * 8.0, 3.1, 5.0), 4.0, 0.3), &kit.accent, Transform::default());
+        x.add(fin(Vec3::new(s * (hull.skin_x(1.8, 3.12) - 0.2), 3.12, 1.8), 6.0, Vec3::new(s * 7.6, 2.95, 5.3), 3.0, 0.08), &kit.glow, Transform::default());
     }
     vents(&mut x, Vec3::new(0.0, 1.6, 8.0), 0.45, 2);
     x.finish(cx, true);
@@ -390,7 +400,8 @@ pub fn ancient_fighter(cx: &mut Ctx, at: Transform) -> Built {
     terraces(&mut x, &body, -12.0, 2.0, 2, 1.2, 7.0);
     glyphs(&mut x, &body, -20.0, 16.0, &[0.3, PI - 0.3, -0.7, PI + 0.7], 5.0, 511);
     for s in [-1.0f32, 1.0] {
-        x.add(fin(Vec3::new(s * 6.0, 1.0, 4.0), 16.0, Vec3::new(s * 15.0, -1.0, 12.0), 5.0, 0.9), &kit.hull, Transform::default());
+        // (Low, under the lock's collar.)
+        x.add(fin(Vec3::new(s * (hull.skin_x(4.0, -1.7) - 0.4), -1.7, 4.0), 16.0, Vec3::new(s * 15.0, -2.6, 12.0), 5.0, 0.9), &kit.hull, Transform::default());
     }
     gate(&mut x, &body, 15.0, 9.0, 1.4);
     // It still answers a hand on the controls: its drive is a pale light in
@@ -419,7 +430,8 @@ pub fn ancient_boat(cx: &mut Ctx, at: Transform) -> Built {
     glyphs(&mut x, &body, -24.0, 24.0, &[0.1, PI - 0.1, -0.8, PI + 0.8], 6.0, 512);
     gate(&mut x, &body, 22.0, 11.0, 1.6);
     for s in [-1.0f32, 1.0] {
-        x.add(fin(Vec3::new(s * 7.0, 4.0, 8.0), 16.0, Vec3::new(s * (16.0 + 4.0 * s), -4.0, 26.0), 4.0, 0.8), &kit.hull_dark, Transform::default());
+        // (Aft of the lock.)
+        x.add(fin(Vec3::new(s * 7.0, 4.0, 11.0), 12.0, Vec3::new(s * (16.0 + 4.0 * s), -4.0, 26.0), 4.0, 0.8), &kit.hull_dark, Transform::default());
     }
     x.nozzle(Vec3::new(0.0, 4.5, 28.4), 1.8);
     x.finish(cx, true);

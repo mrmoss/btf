@@ -288,6 +288,11 @@ pub struct Airlock {
     pub outward: Vec3,
 }
 
+/// Everything a craft is made of, wings and guns included (local box): how
+/// far a docking collar must reach out to clear it.
+#[derive(Component, Clone, Copy)]
+pub struct Span(pub Vec3, pub Vec3);
+
 /// Name and chase-camera placement for anything flyable.
 #[derive(Component)]
 pub struct Vessel {
@@ -342,6 +347,17 @@ pub struct Telescope {
     pub doors: Vec<(Entity, Vec3)>,
     pub t: f32,
     pub seeded: bool,
+    /// Its gangway floor (in the deck's floors), from where it starts.
+    pub floor: usize,
+    pub start: Vec3,
+    /// Run out further than its sleeve (to reach a big ship clear of its
+    /// own hull): how much further, and the stretch of tube that fills in
+    /// behind the sleeve (each part's centre line at the tube's end, and
+    /// whether it lengthens along x).
+    pub extra: f32,
+    pub stretch: Vec<(Entity, Vec3, bool)>,
+    /// Where the fixed tube ends (along the way out).
+    pub fixed_end: f32,
 }
 
 #[derive(Component)]
@@ -896,6 +912,7 @@ impl Builder<'_, '_, '_> {
         // sleeve has got to.
         let p0 = c + side * -half_w;
         let p1 = face + side * half_w;
+        let floor = self.deck.floors.len();
         self.deck.floors.push(Rect::from_corners(Vec2::new(p0.x, p0.z), Vec2::new(p1.x, p1.z)));
         self.deck.ceilings.push(top);
         // The fixed tube.
@@ -943,7 +960,20 @@ impl Builder<'_, '_, '_> {
             spec.center = face;
             spec.rect = rect;
         }
-        self.spawn((Telescope { airlock: idx, out: o * travel, face, rect, parts, doors, t: 0.0, seeded: false }, Transform::default(), Visibility::default()));
+        // The stretch behind the sleeve, when it runs out further: a unit
+        // length of tube, drawn out to fill whatever gap there is.
+        let along_x = o.x.abs() > o.z.abs();
+        let fixed_end = length - travel + 0.3;
+        let mut stretch = Vec::new();
+        for (s0_, s1_, y0, y1, mat) in [(-half_w, half_w, -0.12, 0.0, &mats.floor), (-half_w - 0.15, half_w + 0.15, top, top + 0.15, &mats.wall_dark), (-half_w - 0.15, -half_w, -0.12, top, &mats.wall_dark), (half_w, half_w + 0.15, -0.12, top, &mats.wall_dark)] {
+            let a = c + o * fixed_end + side * s0_;
+            let b = c + o * (fixed_end + 1.0) + side * s1_;
+            let e = self.boxed(Vec3::new(a.x.min(b.x), y0, a.z.min(b.z)), Vec3::new(a.x.max(b.x), y1, a.z.max(b.z)), mat, 1.0);
+            let mid = c + o * fixed_end + side * (s0_ + s1_) * 0.5 + Vec3::Y * (y0 + y1) * 0.5;
+            self.c.entity(e).insert(Visibility::Hidden);
+            stretch.push((e, mid, along_x));
+        }
+        self.spawn((Telescope { airlock: idx, out: o * travel, face, rect, parts, doors, t: 0.0, seeded: false, floor, start: p0, extra: 0.0, stretch, fixed_end }, Transform::default(), Visibility::default()));
         face
     }
 
@@ -1043,6 +1073,7 @@ pub fn spawn_ship(
                 max_speed: 10.0,
                 accepts: vec![HullClass::Fighter],
                 occupant: None,
+                extra: 0.0,
             },
             Transform::from_xyz(0.0, 0.0, 0.0),
             Visibility::default(),

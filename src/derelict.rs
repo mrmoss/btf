@@ -96,6 +96,7 @@ fn spawn_derelict(
                 max_speed: 15.0,
                 accepts: vec![HullClass::Freighter, HullClass::Fighter],
                 occupant: None,
+                extra: 0.0,
             },
         ))
         .id();

@@ -31,10 +31,11 @@ pub fn shuttle(cx: &mut Ctx, at: Transform) -> Built {
     x.band(&body, -6.2, 6.0, -0.06, 0.06, 1.012, &kit.accent, false);
     x.band(&body, -6.2, 6.0, PI - 0.06, PI + 0.06, 1.012, &kit.accent, false);
     for s in [-1.0f32, 1.0] {
-        x.add(super::hull::fin(Vec3::new(s * 2.2, 0.7, 2.5), 4.5, Vec3::new(s * 4.4, 0.4, 4.0), 1.6, 0.25), &kit.hull, Transform::default());
-        x.pod(Vec3::new(s * 3.0, 0.9, 3.8), 0.55, 3.0, &kit.hull_dark);
-        x.drive(Vec3::new(s * 3.0, 0.9, 5.9), 0.5, 0.6);
-        x.light(Vec3::new(s * 4.45, 0.45, 4.0), 0.12, if s < 0.0 { &kit.red } else { &kit.green });
+        // (Stub wings and pods aft of the lock, clear of its collar.)
+        x.add(super::hull::fin(Vec3::new(s * 2.2, 0.7, 4.0), 3.0, Vec3::new(s * 4.4, 0.4, 5.0), 1.4, 0.25), &kit.hull, Transform::default());
+        x.pod(Vec3::new(s * 3.0, 0.9, 4.9), 0.55, 2.4, &kit.hull_dark);
+        x.drive(Vec3::new(s * 3.0, 0.9, 6.7), 0.5, 0.6);
+        x.light(Vec3::new(s * 4.45, 0.45, 5.4), 0.12, if s < 0.0 { &kit.red } else { &kit.green });
         // Skids.
         for z in [-4.0f32, 3.5] {
             x.add(Cylinder::new(0.08, 0.9), &kit.metal, Transform::from_xyz(s * 1.4, -0.95, z));
@@ -123,12 +124,18 @@ pub fn battlecruiser(cx: &mut Ctx, at: Transform) -> Built {
         let [a, b, c] = rooms;
         let mut l = Level::new(&kit, y, -64.0).wmax(6.6).spine(26.0, a.0, a.1).spine(38.0, b.0, b.1).spine(30.0, c.0, c.1);
         l = if tail { l.hall(r(Engineering, 24.0).tall(2)) } else { l.void(24.0) };
-        l.spine(8.0, vec![r(Storage, 8.0)], vec![r(Storage, 8.0)])
+        // The collars, astern of the hangar pods: a ship docked forward of
+        // them would lie right across the fighters' way out.
+        if tail {
+            l.spine(8.0, vec![r(Airlock, 8.0).lock(-1)], vec![r(Airlock, 8.0).lock(1)])
+        } else {
+            l.spine(8.0, vec![r(Storage, 8.0)], vec![r(Storage, 8.0)])
+        }
     };
     let l0 = deck(
         0.0,
         [
-            (vec![r(Cargo, 6.0).lock(-1), r(Armory, 9.0), r(Airlock, 11.0).lock(-1)], vec![r(Cargo, 8.0).lock(1), r(Cargo, 7.0), r(Airlock, 11.0).lock(1)]),
+            (vec![r(Cargo, 6.0), r(Armory, 9.0), r(Cargo, 11.0)], vec![r(Cargo, 8.0), r(Cargo, 7.0), r(Storage, 11.0)]),
             (vec![r(Barracks, 9.0), r(Stairs, 9.0), r(Armory, 9.0).link(13.4), r(Medbay, 11.0)], vec![r(Barracks, 9.0), r(Brig, 9.0), r(Armory, 9.0).link(13.4), r(Storage, 11.0)]),
             // (No collars here: the flight-deck pods lie alongside.)
             (vec![r(Storage, 8.0), r(Lab, 8.0), r(Cargo, 14.0)], vec![r(Cargo, 8.0), r(Storage, 8.0), r(Cargo, 6.0), r(Lift, 8.0)]),

@@ -375,15 +375,23 @@ fn cockpit(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built) {
     let k = env.kit;
     let c = g.c();
     let fz = g.z0 + 0.12;
-    // Console under the forward windows, screens angled up.
-    b.solid(Vec3::new(g.x0 + 0.2, 0.0, fz), Vec3::new(g.x1 - 0.2, 0.85, fz + 0.8), &k.panel, 1.5);
+    // A low console under the forward windows, screens laid back in it:
+    // from the seat you look out over it, not at it.
+    b.solid(Vec3::new(g.x0 + 0.2, 0.0, fz), Vec3::new(g.x1 - 0.2, 0.55, fz + 0.8), &k.panel, 1.5);
     let n = ((g.w() - 0.6) / 0.9).floor().max(1.0) as i32;
     for i in 0..n {
         let x = g.x0 + 0.3 + (i as f32 + 0.5) * (g.w() - 0.6) / n as f32;
         let mat = if i % 2 == 0 { &k.screen } else { &k.screen2 };
-        b.screen(Vec3::new(x, 0.95, fz + 0.45), Vec2::new(0.7, 0.42), mat, Quat::from_rotation_x(-0.9));
+        b.screen(Vec3::new(x, 0.6, fz + 0.45), Vec2::new(0.7, 0.42), mat, Quat::from_rotation_x(-1.2));
     }
-    let seats = if g.w() > 3.6 { vec![c.x - 0.75, c.x + 0.75] } else { vec![c.x] };
+    // The helm in the middle; anyone else to either side.
+    let seats = if g.w() > 4.6 {
+        vec![c.x, c.x - 1.4, c.x + 1.4]
+    } else if g.w() > 3.6 {
+        vec![c.x, c.x + 1.3]
+    } else {
+        vec![c.x]
+    };
     for (i, x) in seats.iter().enumerate() {
         let at = Vec3::new(*x, 0.0, fz + 1.6);
         seat(b, env, at, 0.0);
@@ -453,6 +461,23 @@ fn console(b: &mut Builder, env: &Env, at: Vec3, yaw: f32, w: f32) {
     }
 }
 
+/// A helm station's desk, facing -Z: low, its screens laid back, so the
+/// one sitting at it sees out of the window over it.
+fn desk(b: &mut Builder, env: &Env, at: Vec3, w: f32) {
+    let k = env.kit;
+    match k.race {
+        Race::Ixil | Race::Silent => {
+            bx(b, at, 0.0, Vec3::new(0.0, 0.3, 0.0), Vec3::new(w * 0.6, 0.6, 0.5), &k.style.trim, true);
+            let e = b.mesh(Sphere::new(0.14), &k.screen, Transform::from_translation(at + Vec3::new(0.0, 0.68, 0.1)));
+            glow(b, e);
+        }
+        _ => {
+            bx(b, at, 0.0, Vec3::new(0.0, 0.3, 0.0), Vec3::new(w, 0.6, 0.6), &k.panel, true);
+            b.screen(at + Vec3::new(0.0, 0.64, 0.02), Vec2::new(w * 0.8, 0.45), &k.screen, Quat::from_rotation_x(-1.2));
+        }
+    }
+}
+
 fn bridge(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built) {
     let k = env.kit;
     let fwd = Vec2::NEG_Y;
@@ -462,7 +487,8 @@ fn bridge(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built) {
     match k.race {
         Race::Ixil | Race::Silent => {}
         _ => {
-            let h = if k.race == Race::Vorr { 1.0 } else { 0.8 };
+            // (Low: the helm looks out over it.)
+            let h = 0.55;
             b.solid(Vec3::new(g.x0 + 0.4, 0.0, fz), Vec3::new(g.x1 - 0.4, h, fz + 0.7), &k.panel, 1.5);
             let n = ((g.w() - 1.0) / 1.0).floor().max(1.0) as i32;
             for i in 0..n {
@@ -471,14 +497,20 @@ fn bridge(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built) {
             }
         }
     }
-    // Helm stations in a row, each a console and a seat.
-    let stations = ((g.w() - 2.0) / 2.2).floor().clamp(1.0, 4.0) as i32;
+    // Helm stations in a row, each a low desk and a seat: an odd number,
+    // the helm the one in the middle.
+    let mut stations = ((g.w() - 1.6) / 1.9).floor().clamp(1.0, 5.0) as i32;
+    if stations % 2 == 0 {
+        stations -= 1;
+    }
+    let mid = stations / 2;
     for i in 0..stations {
-        let x = cx + (i as f32 - (stations - 1) as f32 * 0.5) * 2.2;
+        let x = cx + (i - mid) as f32 * 1.9;
         let cz = fz + 2.2;
-        console(b, env, Vec3::new(x, 0.0, cz), 0.0, 1.4);
+        desk(b, env, Vec3::new(x, 0.0, cz), 1.4);
         let at = Vec3::new(x, 0.0, cz + 1.0);
         seat(b, env, at, face(fwd));
+        let i = if i == mid { 0 } else { i + 1 };
         if i == 0 && env.helm && b.deck.chairs.is_empty() {
             // The helm: yours to fly.
             b.deck.chairs.push(at);

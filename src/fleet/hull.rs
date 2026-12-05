@@ -187,6 +187,11 @@ impl Hull {
         Self { vols }
     }
 
+    /// Whether a point (ship space) is inside any body, `margin` in from its skin.
+    pub fn inside(&self, p: Vec3, margin: f32) -> bool {
+        self.vols.iter().any(|v| (p.x - v.cx).abs() < v.half_width(p.z, p.y) - margin)
+    }
+
     /// Widest the hull is at (z, y), over the centred bodies.
     pub fn skin_x(&self, z: f32, y: f32) -> f32 {
         self.vols.iter().filter(|v| v.cx == 0.0).map(|v| v.half_width(z, y)).fold(0.0, f32::max)

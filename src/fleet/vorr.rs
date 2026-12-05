@@ -72,8 +72,9 @@ pub fn tusk(cx: &mut Ctx, at: Transform) -> Built {
     plates(&mut x, &hull, -5.0, 6.0, 1.3, 2.2);
     for s in [-1.0f32, 1.0] {
         furnace(&mut x, Vec3::new(s * 1.8, 1.2, 9.6), 1.6, 1.6, 2.0);
-        x.add(fin(Vec3::new(s * 3.3, 0.2, 3.0), 5.0, Vec3::new(s * 5.0, -0.6, 4.5), 2.5, 0.35), &kit.hull_dark, Transform::default());
-        x.light(Vec3::new(s * 5.0, -0.6, 5.6), 0.12, if s < 0.0 { &kit.red } else { &kit.green });
+        // (Low, under the lock's collar.)
+        x.add(fin(Vec3::new(s * (hull.skin_x(3.0, -0.95) - 0.2), -0.95, 3.0), 5.0, Vec3::new(s * 5.0, -1.3, 4.5), 2.5, 0.35), &kit.hull_dark, Transform::default());
+        x.light(Vec3::new(s * 5.0, -1.3, 5.6), 0.12, if s < 0.0 { &kit.red } else { &kit.green });
     }
     x.finish(cx, true);
     make_flyable(cx, &built, &hull, "GORE TUSK", crate::ship::Thrusters { main: 20.0, retro: 5.0, lateral: 3.5, vertical: 3.5, max_rate: Vec3::new(0.8, 0.7, 1.0), ang_accel: 1.4 });

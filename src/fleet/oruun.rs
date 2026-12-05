@@ -181,9 +181,10 @@ pub fn bomber(cx: &mut Ctx, at: Transform) -> Built {
     drums(&mut x, &body, &[-5.4, -1.0, 4.0], 0.35);
     for s in [-1.0f32, 1.0] {
         // Mine drums on pylons, their ends banded in rust.
-        x.add(Cuboid::new(1.6, 0.25, 2.0), &kit.hull_dark, Transform::from_xyz(s * 3.2, 0.5, 1.2));
-        x.add(Cylinder::new(1.0, 4.2).mesh().resolution(16).build(), &kit.hull, Transform::from_xyz(s * 4.4, 0.5, 1.2).with_rotation(along()));
-        for z in [-0.8f32, 3.2] {
+        // (Aft of the lock, so its collar runs out between them.)
+        x.add(Cuboid::new(1.6, 0.25, 2.0), &kit.hull_dark, Transform::from_xyz(s * 3.2, 0.5, 3.0));
+        x.add(Cylinder::new(1.0, 4.2).mesh().resolution(16).build(), &kit.hull, Transform::from_xyz(s * 4.4, 0.5, 3.0).with_rotation(along()));
+        for z in [1.0f32, 5.0] {
             x.add(Cylinder::new(1.06, 0.3).mesh().resolution(16).build(), &kit.accent, Transform::from_xyz(s * 4.4, 0.5, z).with_rotation(along()));
         }
     }

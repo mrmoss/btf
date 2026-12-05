@@ -36,9 +36,10 @@ pub fn courier(cx: &mut Ctx, at: Transform) -> Built {
     let built = build(cx, &kit, &spec, at, POI);
     let mut x = Ext::new(&kit, &built);
     for s in [-1.0f32, 1.0] {
-        x.add(fin(Vec3::new(s * 2.4, 1.2, 1.0), 7.0, Vec3::new(s * 8.5, 0.2, 7.5), 2.2, 0.22), &kit.hull, Transform::default());
-        x.add(fin(Vec3::new(s * 6.0, 0.55, 5.2), 2.8, Vec3::new(s * 8.6, 0.2, 7.6), 1.4, 0.3), &kit.accent, Transform::default());
-        x.light(Vec3::new(s * 8.7, 0.2, 7.9), 0.12, if s < 0.0 { &kit.red } else { &kit.green });
+        // (Low, under the lock's collar.)
+        x.add(fin(Vec3::new(s * (hull.skin_x(1.0, -0.95) - 0.2), -0.95, 1.0), 7.0, Vec3::new(s * 8.5, -1.2, 7.5), 2.2, 0.22), &kit.hull, Transform::default());
+        x.add(fin(Vec3::new(s * 6.0, -1.1, 5.2), 2.8, Vec3::new(s * 8.6, -1.2, 7.6), 1.4, 0.3), &kit.accent, Transform::default());
+        x.light(Vec3::new(s * 8.7, -1.2, 7.9), 0.12, if s < 0.0 { &kit.red } else { &kit.green });
         x.nozzle(Vec3::new(s * 1.0, 1.9, 10.6), 0.55);
     }
     x.add(fin(Vec3::new(0.0, 3.6, 5.0), 5.0, Vec3::new(0.0, 6.0, 8.5), 1.6, 0.2), &kit.accent, Transform::default());
@@ -61,8 +62,8 @@ pub fn barque(cx: &mut Ctx, at: Transform) -> Built {
         .wmax(6.0)
         .bow_win()
         // (The locks forward of the pods, so a ship docked at one is clear
-        // of them.)
-        .spine(8.0, vec![r(Airlock, 8.0).lock(-1)], vec![r(Airlock, 8.0).lock(1)])
+        // of them: one room the hull's full width, a collar each side.)
+        .hall(r(Airlock, 8.0).lock(2))
         .spine(26.0, vec![r(Lounge, 6.0).win(), r(Stairs, 10.0), r(Storage, 4.0).link(13.4), r(Galley, 6.0)], vec![r(Cabin, 6.0).win(), r(Lounge, 10.0).win(), r(Storage, 4.0).link(13.4), r(Medbay, 6.0)])
         .hall(r(Garden, 12.0).win())
         .spine(14.0, vec![r(Cargo, 7.0).link(13.4), r(Storage, 7.0)], vec![r(Cargo, 7.0).link(13.4), r(Storage, 7.0)])
@@ -75,8 +76,9 @@ pub fn barque(cx: &mut Ctx, at: Transform) -> Built {
         .hall(r(Shrine, 12.0).win())
         .spine(14.0, vec![r(Quarters, 7.0).win(), r(Quarters, 7.0).win()], vec![r(Lab, 14.0).win()]);
     // The pods' holds: one long hall each, reached from the main hull
-    // through the two struts (z -14 and 9.5).
-    let pod = |s: f32| Level::new(&kit, 0.0, -20.0).at_x(s * 17.0).h(4.4).hmax(3.6).hall(r(Hold, 36.0).gate(if s < 0.0 { 1 } else { -1 }, -14.0).gate(if s < 0.0 { 1 } else { -1 }, 9.5));
+    // through the two struts (z -14 and 9.5), and a cargo collar out of
+    // each one's outer flank, so freight goes straight in and out.
+    let pod = |s: f32| Level::new(&kit, 0.0, -20.0).at_x(s * 17.0).h(4.4).hmax(3.6).hall(r(Hold, 36.0).gate(if s < 0.0 { 1 } else { -1 }, -14.0).gate(if s < 0.0 { 1 } else { -1 }, 9.5).lock(if s < 0.0 { -1 } else { 1 }));
     let spec = Spec { name: "GENEROUS TIDE", title: "TESSARI TRADE BARQUE GENEROUS TIDE", blurb: "A Tessari merchant barque: a household afloat, three generations of one family and whatever they're selling this decade. Two cargo pods, a garden, a shrine.", hull: hull.clone(), levels: vec![l0, l1, pod(-1.0), pod(1.0)], abandoned: false, crew: 9, seed: 202, flyable: false };
     let built = build(cx, &kit, &spec, at, POI);
     let mut x = Ext::new(&kit, &built);

@@ -197,4 +197,8 @@ fn update(
             if down { "( it is quiet now )" } else { "( something in the seat remembers the way )" }
         ),
     };
+    // Whether the turrets are choosing their own targets (T).
+    if !down && arms.mounts.iter().any(|m| !m.fixed) {
+        text.0 .0.push_str(if arms.auto { "\n[T] TURRETS: AUTO" } else { "\n[T] turrets: on your sight" });
+    }
 }

@@ -130,6 +130,7 @@ pub fn spawn_station(
                 max_speed: 12.0,
                 accepts: vec![HullClass::Freighter, HullClass::Fighter],
                 occupant: None,
+                extra: 0.0,
             },
         ))
         .id();

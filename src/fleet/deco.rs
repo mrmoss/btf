@@ -5,7 +5,7 @@ use bevy::{light::NotShadowCaster, prelude::*};
 use std::f32::consts::FRAC_PI_2;
 
 use super::{
-    batch::Batches,
+    batch::{Batches, Solid},
     hull::{Hull, Volume},
     kit::{Kit, Race},
     plan::{finish, Built, Ctx},
@@ -20,6 +20,8 @@ pub(crate) struct Ext<'k> {
     pub engines: Vec<(Vec3, f32, f32, Vec3)>,
     /// The ship's walkable spaces, carved out of everything added here.
     pub cuts: Vec<(Vec3, Vec3)>,
+    /// Over each window, close to the skin: carved out too.
+    pub shells: Vec<Solid>,
     /// Parts that turn on their own (Oruun gyre wheels): a pivot in ship
     /// space, its rotation, the spin (rad/s about the pivot's local Y), and
     /// what's on it, in pivot space.
@@ -30,6 +32,7 @@ pub(crate) struct Ext<'k> {
     /// keep clear of them), and a seed for its greebles.
     pub hull: Hull,
     pub locks: Vec<(usize, Vec3, Vec3)>,
+    pub ports: Vec<Entity>,
     pub windows: Vec<(Vec3, Vec3, Vec2)>,
     pub seed: u32,
     /// Running dark: no running lights, beacons or floods; glows dimmed.
@@ -46,6 +49,7 @@ pub(crate) struct Ext<'k> {
     /// Work-light beams (lamp, rotation, length, radius, material): lit
     /// with the work lights.
     pub beams: Vec<(Vec3, Quat, f32, f32, [Handle<StandardMaterial>; 4])>,
+    pub name: &'static str,
 }
 
 /// A stretch of a beam of light: an open cone from the lamp (at the
@@ -114,10 +118,12 @@ impl<'k> Ext<'k> {
             root: built.root,
             engines: Vec::new(),
             cuts: built.cuts.clone(),
+            shells: built.shells.clone(),
             spinners: Vec::new(),
             beacons: Vec::new(),
             hull: built.hull.clone(),
             locks: built.locks.clone(),
+            ports: built.ports.clone(),
             windows: built.windows.clone(),
             seed,
             dark: built.dark,
@@ -126,15 +132,97 @@ impl<'k> Ext<'k> {
             marks: Batches::default(),
             work_lens: Batches::default(),
             beams: Vec::new(),
+            name: built.name,
         }
     }
 
     pub fn add(&mut self, mesh: impl Into<Mesh>, mat: &Handle<StandardMaterial>, t: Transform) {
-        self.solid.add(mesh, mat, t);
+        let mesh = mesh.into();
+        if !self.clutter(&mesh, &t) {
+            self.solid.add(mesh, mat, t);
+        }
     }
 
     pub fn glow(&mut self, mesh: impl Into<Mesh>, mat: &Handle<StandardMaterial>, t: Transform) {
-        self.lit.add(mesh, mat, t);
+        let mesh = mesh.into();
+        if !self.clutter(&mesh, &t) {
+            self.lit.add(mesh, mat, t);
+        }
+    }
+
+    /// How far the hull and everything on it reaches out on one side
+    /// (`sgn`) round a collar's face: a metre grid over z and y.
+    fn reach_round(&self, face: Vec3, sgn: f32) -> crate::docking::CollarReach {
+        let (nz, ny) = (160usize, 56usize);
+        let (z0, y0) = (face.z - 80.0, face.y - 26.0);
+        let mut reach = vec![0.0f32; nz * ny];
+        for iz in 0..nz {
+            for iy in 0..ny {
+                let mut m = 0.0f32;
+                for dz in [0.0, 0.5, 1.0] {
+                    for dy in [0.0, 0.5, 1.0] {
+                        let (z, y) = (z0 + iz as f32 + dz, y0 + iy as f32 + dy);
+                        for v in &self.hull.vols {
+                            let hw = v.half_width(z, y);
+                            if hw > 0.0 {
+                                m = m.max(sgn * v.cx + hw);
+                            }
+                        }
+                    }
+                }
+                reach[iz * ny + iy] = m;
+            }
+        }
+        for b in [&self.solid, &self.lit] {
+            for (_, bt) in &b.list {
+                for t in bt.tris() {
+                    let out = t.iter().map(|p| sgn * p.x).fold(f32::MIN, f32::max);
+                    if out <= 0.0 {
+                        continue;
+                    }
+                    let (lo, hi) = (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]));
+                    let (a, b) = (((lo.z - z0).floor().max(0.0) as usize), ((hi.z - z0).floor() as isize).min(nz as isize - 1));
+                    let (c, d) = (((lo.y - y0).floor().max(0.0) as usize), ((hi.y - y0).floor() as isize).min(ny as isize - 1));
+                    if b < 0 || d < 0 {
+                        continue;
+                    }
+                    for iz in a..=b as usize {
+                        for iy in c..=d as usize {
+                            let r = &mut reach[iz * ny + iy];
+                            *r = r.max(out);
+                        }
+                    }
+                }
+            }
+        }
+        crate::docking::CollarReach { face, at: face.x.abs(), z0, y0, nz, ny, reach }
+    }
+
+    /// A small part standing proud of the skin in a docking collar's way
+    /// (out along it from the hull, any distance): left off. (Big ones, a
+    /// wing or a pod, are placed clear by the design itself.)
+    fn clutter(&self, mesh: &Mesh, t: &Transform) -> bool {
+        use bevy::mesh::VertexAttributeValues;
+        if self.locks.is_empty() {
+            return false;
+        }
+        let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { return false };
+        let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
+        for q in p {
+            let w = t.transform_point(Vec3::from(*q));
+            lo = lo.min(w);
+            hi = hi.max(w);
+        }
+        if (hi - lo).max_element() > 3.0 {
+            return false;
+        }
+        self.locks.iter().any(|(_, face, out)| {
+            let s = out.x.signum();
+            let (near, far) = if s > 0.0 { (lo.x, hi.x) } else { (-hi.x, -lo.x) };
+            let c = (lo + hi) * 0.5;
+            let skin = self.hull.skin_x(c.z, c.y);
+            far > skin + 0.25 && far > self.hull.skin_x(face.z, face.y + 1.2) - 0.4 && near < face.x.abs() + 30.0 && hi.y > face.y - 0.6 && lo.y < face.y + 2.9 && hi.z > face.z - 1.2 && lo.z < face.z + 1.2
+        })
     }
 
     pub fn boxed(&mut self, lo: Vec3, hi: Vec3, mat: &Handle<StandardMaterial>) {
@@ -379,7 +467,7 @@ impl<'k> Ext<'k> {
         // Running dark, the race's glows (seams, rims, lit ports) are down to
         // a trace: only the drives can't be hidden.
         if self.dark {
-            let mut dim = |cx: &mut Ctx, b: &mut Batches| {
+            let dim = |cx: &mut Ctx, b: &mut Batches| {
                 for (mat, _) in &mut b.list {
                     if mat.id() == kit.glow.id() || mat.id() == kit.window.id() {
                         if let Some(m) = cx.materials.get(&*mat).cloned() {
@@ -398,8 +486,55 @@ impl<'k> Ext<'k> {
         cx.c.entity(root).insert(ShipLights { work: false, markers: !self.dark });
         let markers = cx.c.spawn((Transform::default(), if self.dark { Visibility::Hidden } else { Visibility::Inherited }, MarkerSet, crate::ship::HullPart, ChildOf(root))).id();
         let lenses = cx.c.spawn((Transform::default(), Visibility::Hidden, WorkLenses, crate::ship::HullPart, ChildOf(root))).id();
+        // (BTF_COLLARCHECK: anything of the outside in a collar's way.)
+        if std::env::var_os("BTF_COLLARCHECK").is_some() {
+            for (k, (_, face, out)) in self.locks.iter().enumerate() {
+                let s = out.x.signum();
+                let inner = self.hull.skin_x(face.z, face.y + 1.2) - 0.4;
+                let lo = Vec3::new(if s > 0.0 { inner } else { face.x - 30.0 }, face.y - 0.6, face.z - 1.2);
+                let hi = Vec3::new(if s > 0.0 { face.x + 30.0 } else { -inner }, face.y + 2.9, face.z + 1.2);
+                // (Not what lies on the skin: bands, plates, lights.)
+                let hull = &self.hull;
+                let proud = |p: [Vec3; 3]| p.iter().any(|q| q.x.abs() - hull.skin_x(q.z, q.y) > std::env::var("BTF_COLLARCHECK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.25));
+                let (n, a, b) = self.solid.hits_in(lo, hi, proud);
+                let (n2, a2, b2) = self.lit.hits_in(lo, hi, proud);
+                let (n, a, b) = (n + n2, a.min(a2), b.max(b2));
+                if n > 0 {
+                    eprintln!("COLLARCHECK {} lock {} at {:.1},{:.1},{:.1}: {n} tris in its way, x {:.1}..{:.1} y {:.1}..{:.1} z {:.1}..{:.1}{}", self.name, k + 1, face.x, face.y, face.z, a.x, b.x, a.y, b.y, a.z, b.z, if self.auto { "" } else { " (arms/extra)" });
+                }
+            }
+        }
+        // How far it all reaches out round each collar, for what docks there.
+        if self.auto {
+            for ((_, face, out), port) in self.locks.iter().zip(&self.ports) {
+                let r = self.reach_round(*face, out.x.signum());
+                if std::env::var_os("BTF_COLLARCHECK").is_some() {
+                    let probe = crate::ship::Airlock { center: Vec3::new(4.0, 0.0, 0.0), outward: Vec3::X };
+                    let x = r.fit(&probe, (Vec3::new(-10.0, -3.0, -10.0), Vec3::new(10.0, 4.0, 10.0)));
+                    eprintln!("COLLARREACH {} lock at {:.1},{:.1},{:.1}: runs out {x:.1} m more for a 20 m craft", self.name, face.x, face.y, face.z);
+                }
+                cx.c.entity(*port).insert(r);
+            }
+        }
+        // How big it all is, for collars reaching out to it.
+        if self.auto {
+            let hull = self.hull.bounds();
+            let (lo, hi) = self.solid.bounds().map_or(hull, |(a, b)| (a.min(hull.0), b.max(hull.1)));
+            cx.c.entity(root).insert(crate::ship::Span(lo, hi));
+        }
+        // What's carved: the walkable spaces, and the skin over the windows.
+        let mut carve: Vec<Solid> = self.cuts.iter().map(|(a, b)| Solid::of_box(*a, *b)).collect();
+        carve.extend(self.shells.iter().cloned());
+        // And a way out along each collar, through anything it passes
+        // (a rib, a band round the hull).
+        for (_, face, out) in &self.locks {
+            let sgn = out.x.signum();
+            let inner = self.hull.skin_x(face.z, face.y + 1.2) - 0.6;
+            let (x0, x1) = if sgn > 0.0 { (inner, face.x + 40.0) } else { (face.x - 40.0, -inner) };
+            carve.push(Solid::of_box(Vec3::new(x0, face.y - 0.55, face.z - 1.2), Vec3::new(x1, face.y + 2.85, face.z + 1.2)));
+        }
         let mut marks = std::mem::take(&mut self.marks);
-        marks.carve(&self.cuts);
+        marks.carve_solids(&carve);
         finish(cx, markers, marks, false);
         let work_lens = std::mem::take(&mut self.work_lens);
         finish(cx, lenses, work_lens, false);
@@ -452,8 +587,19 @@ impl<'k> Ext<'k> {
             }
         }
         let mut solid = self.solid;
-        solid.carve(&self.cuts);
-        lit.carve(&self.cuts);
+        // Anything cut open is open: draw it from both sides, so it never
+        // shows as a hole from behind.
+        let mut opened = solid.carve_solids(&carve);
+        opened.extend(lit.carve_solids(&carve));
+        for b in [&mut solid, &mut lit] {
+            for (mat, _) in &mut b.list {
+                if opened.iter().any(|m| m.id() == mat.id()) {
+                    if let Some(m) = cx.materials.get(&*mat).cloned() {
+                        *mat = cx.materials.add(StandardMaterial { double_sided: true, cull_mode: None, ..m });
+                    }
+                }
+            }
+        }
         finish(cx, root, solid, true);
         finish(cx, root, lit, false);
     }

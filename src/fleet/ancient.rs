@@ -146,8 +146,10 @@ fn lens_of(x: &mut Ext, at: Vec3, n: Vec3, r: f32, iris: &Handle<StandardMateria
         x.add(slab(Vec3::new(r * 0.36, r * 0.5, r * 2.72)), &stone, Transform::from_translation(at + side * r * 1.18).with_rotation(frame * Quat::from_rotation_y(-a)));
     }
     if glass {
-        let pane = x.kit.hull_glass.clone();
-        x.add(Cylinder::new(r * 0.9, r * 0.02).mesh().resolution(40).build(), &pane, Transform::from_translation(at + n * r * 0.06).with_rotation(rot));
+        // (One pane, seen from outside only: from the bridge you look
+        // straight through it.)
+        let pane = x.kit.outer_pane.clone();
+        x.add(Circle::new(r * 0.9).mesh().resolution(48).build(), &pane, Transform::from_translation(at + n * r * 0.06).with_rotation(Quat::from_rotation_arc(Vec3::Z, n)));
         x.glow(Torus { minor_radius: r * 0.03, major_radius: r * 0.84 }.mesh().major_resolution(48).minor_resolution(4).build(), iris, Transform::from_translation(at + n * r * 0.1).with_rotation(rot));
     } else {
         x.add(Cylinder::new(r * 1.02, r * 0.3).mesh().resolution(40).build(), &dark, Transform::from_translation(at - n * r * 0.1).with_rotation(rot));
@@ -237,7 +239,9 @@ pub fn skiff(cx: &mut Ctx, at: Transform) -> Built {
 /// decks you could fly a shuttle down.
 pub fn cantor(cx: &mut Ctx, at: Transform) -> Built {
     let kit = cx.fa.kit(Race::Ancient).clone();
-    let body = Volume::new(&[k(-190.0, 0.5, 0.5, 16.0), k(-160.0, 10.0, 10.0, 16.0), k(-110.0, 22.0, 22.0, 16.5), k(40.0, 24.0, 23.0, 17.0), k(100.0, 17.0, 17.0, 16.5), k(140.0, 4.0, 5.0, 16.0)], 1.7).faceted(6);
+    // (Its bridge is its brow: the hull runs full width right up to the
+    // bridge and ends in a short blunt prow, the great lens set in it.)
+    let body = Volume::new(&[k(-128.0, 10.0, 9.0, 16.0), k(-123.0, 19.0, 18.0, 16.5), k(-110.0, 22.0, 22.0, 16.5), k(40.0, 24.0, 23.0, 17.0), k(100.0, 17.0, 17.0, 16.5), k(140.0, 4.0, 5.0, 16.0)], 1.7).faceted(6);
     let hull = Hull::new(vec![body.clone()]);
     let deck = |i: usize| {
         let mut l = Level::new(&kit, i as f32 * DECK, -120.0).wmax(16.0).hmax(18.0);
@@ -271,9 +275,10 @@ pub fn cantor(cx: &mut Ctx, at: Transform) -> Built {
         x.glow(Cuboid::new(0.4, 0.4, 13.0), &kit.floor_glow, Transform::from_xyz(g.side * (w + 1.4), c.y - 0.2, c.z));
     }
     nave(&mut x, &body, -10.0, 104.0, 4, 0.3, 11.0, 4.5);
-    terraces(&mut x, &body, -150.0, -104.0, 3, 4.0, 26.0);
-    lens(&mut x, Vec3::new(0.0, hull.top_y(0.0, -170.0) + 1.0, -170.0), Vec3::new(0.0, 1.0, -1.6), 9.0, &glow);
-    glyphs(&mut x, &body, -170.0, 130.0, &[0.2, PI - 0.2, -0.5, PI + 0.5, -FRAC_PI_2], 22.0, 502);
+    terraces(&mut x, &body, -118.0, -90.0, 3, 4.0, 26.0);
+    // (Glass: the bridge looks out through it.)
+    glass_lens(&mut x, Vec3::new(0.0, 15.5, -128.2), Vec3::NEG_Z, 5.5, &glow);
+    glyphs(&mut x, &body, -122.0, 130.0, &[0.2, PI - 0.2, -0.5, PI + 0.5, -FRAC_PI_2], 22.0, 502);
     gate(&mut x, &body, 128.0, 44.0, 7.0);
     x.finish(cx, false);
     built
@@ -283,7 +288,8 @@ pub fn cantor(cx: &mut Ctx, at: Transform) -> Built {
 /// asleep. Four decks of vaults round a hall you could lose a city in.
 pub fn ossuary(cx: &mut Ctx, at: Transform) -> Built {
     let kit = cx.fa.kit(Race::Ancient).clone();
-    let body = Volume::new(&[k(-260.0, 2.0, 2.0, 22.0), k(-230.0, 28.0, 24.0, 22.0), k(-170.0, 42.0, 34.0, 22.0), k(120.0, 42.0, 34.0, 22.0), k(200.0, 30.0, 26.0, 22.0), k(240.0, 6.0, 6.0, 22.0)], 2.4).faceted(10);
+    // (The bridge in its brow, behind a short blunt prow.)
+    let body = Volume::new(&[k(-208.0, 16.0, 14.0, 22.0), k(-202.0, 36.0, 30.0, 22.0), k(-170.0, 42.0, 34.0, 22.0), k(120.0, 42.0, 34.0, 22.0), k(200.0, 30.0, 26.0, 22.0), k(240.0, 6.0, 6.0, 22.0)], 2.4).faceted(10);
     let hull = Hull::new(vec![body.clone()]);
     let mut levels = Vec::new();
     for d in 0..4 {
@@ -327,17 +333,17 @@ pub fn ossuary(cx: &mut Ctx, at: Transform) -> Built {
     let spec = Spec { name: "THE OSSUARY", title: "ANCIENT ARK", blurb: "Half a kilometre of sealed coffers. Something carried a whole people here, asleep, and never woke them. Some of the coffers are open. From the inside.", hull: hull.clone(), levels, abandoned: true, crew: 0, seed: 503, flyable: false };
     let built = build(cx, &kit, &spec, at, POI);
     let mut x = Ext::new(&kit, &built);
-    for z in [-200.0f32, -120.0, -40.0, 40.0, 120.0] {
+    for z in [-190.0f32, -120.0, -40.0, 40.0, 120.0] {
         x.rib(&body, z, 6.0, 1.02, &kit.style.trim);
     }
     let glow = iris(cx, 1.0);
     // The nave over the great vault: a long procession of arches.
     nave(&mut x, &body, -70.0, 50.0, 5, 0.3, 16.0, 6.0);
     // The temple atop its bow: the mortuary chapel, stepped.
-    terraces(&mut x, &body, -210.0, -158.0, 4, 5.0, 44.0);
+    terraces(&mut x, &body, -198.0, -150.0, 4, 5.0, 44.0);
     // (Glass: the bridge looks out through it.)
-    glass_lens(&mut x, Vec3::new(0.0, 14.0, -258.0), Vec3::new(0.0, 0.25, -1.0), 12.0, &glow);
-    glyphs(&mut x, &body, -230.0, 200.0, &[0.0, 0.9, PI - 0.9, PI, -0.6, PI + 0.6], 30.0, 503);
+    glass_lens(&mut x, Vec3::new(0.0, 26.5, -208.2), Vec3::NEG_Z, 7.0, &glow);
+    glyphs(&mut x, &body, -204.0, 200.0, &[0.0, 0.9, PI - 0.9, PI, -0.6, PI + 0.6], 30.0, 503);
     gate(&mut x, &body, 214.0, 70.0, 10.0);
     x.finish(cx, false);
     built

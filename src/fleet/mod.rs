@@ -47,7 +47,7 @@ impl Plugin for FleetPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((arms::ArmsPlugin, cockpit::CockpitPlugin)).add_systems(Startup, spawn_fleet.after(crate::ship::spawn_ship).after(crate::station::spawn_station))
             .add_systems(PostStartup, interiors_unshadowed)
-            .add_systems(Update, (cull, debug_board, debug_dock, dump_plans, trace, ancient::watch, lamps, bow_feed))
+            .add_systems(Update, (cull, debug_board, debug_dock, dump_plans, trace, ancient::watch, lamps, bow_feed, jet::pad_blocks))
             .add_systems(PostUpdate, debug_view.before(bevy::transform::TransformSystems::Propagate));
     }
 }
@@ -194,6 +194,12 @@ pub(crate) fn spawn_fleet(
             cx.station = class == Class::Station;
             cx.dark = matches!(class, Class::Warship | Class::Fighter | Class::Bomber);
             let built = design(&mut cx, tf);
+            // (BTF_WINDOWS=<name>: where that ship's windows are, ship space.)
+            if std::env::var("BTF_WINDOWS").is_ok_and(|n| built.name.contains(n.to_uppercase().as_str())) {
+                for (c, o, h) in &built.windows {
+                    println!("WINDOW {} at {c:.1?} out {o:.2?} half {h:.1?}", built.name);
+                }
+            }
             cx.c.entity(built.root).insert(FleetEntry { race, class });
             if !built.flyable {
                 big_vessel(&mut cx, &built, class);
@@ -491,35 +497,51 @@ fn debug_board(
     }
 }
 
-/// Debug: BTF_FLEETDOCK=<name> clamps your freighter to that ship's first
-/// docking collar at 4 s, and reports what opened at 9 s.
+/// Debug: BTF_FLEETDOCK=<name>[,collar][,craft] clamps your freighter (or
+/// that fleet craft) to that ship's docking collar (the first, or the one
+/// numbered) at 4 s, and reports what opened at 9 s.
 #[allow(clippy::type_complexity)]
 fn debug_dock(
     mut commands: Commands,
     time: Res<Time>,
     mut stage: Local<u8>,
     ships: Query<(Entity, &FleetShip)>,
-    mut freighter: Query<(Entity, &mut Ship, &crate::ship::Airlock), With<crate::ship::PlayerShip>>,
-    mut ports: Query<(Entity, &mut DockingPort, &ChildOf)>,
+    mut craft: Query<(Entity, &mut Ship, &crate::ship::Airlock, Option<&crate::ship::Span>, Option<&crate::ship::Vessel>, Has<crate::ship::PlayerShip>)>,
+    mut ports: Query<(Entity, &mut DockingPort, &ChildOf, Option<&crate::docking::CollarReach>)>,
     parents: Query<&ChildOf>,
     decks: Query<(Entity, &crate::ship::Deck)>,
     doors: Query<&crate::ship::Door>,
 ) {
-    let Ok(name) = std::env::var("BTF_FLEETDOCK") else { return };
+    let Ok(arg) = std::env::var("BTF_FLEETDOCK") else { return };
+    let mut parts = arg.split(',');
+    let name = parts.next().unwrap_or_default().to_string();
+    let rest: Vec<&str> = parts.collect();
+    let which = rest.iter().find_map(|p| p.parse::<usize>().ok()).unwrap_or(1).max(1);
+    let guest = rest.iter().find(|p| p.parse::<usize>().is_err()).map(|s| s.to_string());
     let t = time.elapsed_secs();
     if *stage == 0 && t > 4.0 {
         *stage = 1;
         let Some(ship) = find(ships.iter(), &name) else { return };
-        let Ok((fe, mut s, airlock)) = freighter.single_mut() else { return };
-        let mut list: Vec<_> = ports.iter_mut().filter(|(_, _, p)| parents.get(p.parent()).is_ok_and(|g| g.parent() == ship)).collect();
+        let fe = match &guest {
+            Some(g) => find(ships.iter(), g),
+            None => craft.iter().find(|c| c.5).map(|c| c.0),
+        };
+        let Some(fe) = fe else { println!("FLEETDOCK no craft"); return };
+        let Ok((_, mut s, airlock, span, vessel, _)) = craft.get_mut(fe) else { println!("FLEETDOCK craft can't dock"); return };
+        let airlock = *airlock;
+        let size = span.map(|s| (s.0, s.1)).or(vessel.map(|v| v.bounds)).unwrap_or((Vec3::splat(-5.0), Vec3::splat(5.0)));
+        let mut list: Vec<_> = ports.iter_mut().filter(|(_, _, p, _)| parents.get(p.parent()).is_ok_and(|g| g.parent() == ship)).collect();
         list.sort_by_key(|(e, ..)| *e);
-        let Some((pe, port, _)) = list.first_mut() else { println!("FLEETDOCK no ports on {name}"); return };
-        let to = port.clamp_for(airlock);
+        let Some((pe, port, _, reach)) = list.get_mut(which - 1) else { println!("FLEETDOCK no collar {which} on {name}"); return };
+        if let Some(r) = reach {
+            port.extra = r.fit(&airlock, size);
+        }
+        let to = port.clamp_for(&airlock);
         port.occupant = Some(fe);
         s.docked = true;
         s.vel = Vec3::ZERO;
         commands.entity(fe).insert((ChildOf(*pe), to));
-        println!("FLEETDOCK freighter -> {name} at {:?}", to.translation);
+        println!("FLEETDOCK {} -> {name} collar {which} at {:?} (collar runs out {:.1} m more)", guest.as_deref().unwrap_or("freighter"), to.translation, port.extra);
     }
     if *stage == 1 && t > 9.0 {
         *stage = 2;
@@ -541,6 +563,23 @@ fn debug_view(
     mut cam: Single<(&mut Transform, &ChildOf), With<crate::player::PlayerCamera>>,
     globals: Query<&GlobalTransform, Without<crate::player::PlayerCamera>>,
 ) {
+    // (BTF_FLEETEYE=<name>,ex,ey,ez,tx,ty,tz: from a point to a point, both
+    // in the ship's own space.)
+    if let Ok(v) = std::env::var("BTF_FLEETEYE") {
+        let mut parts = v.split(',');
+        let name = parts.next().unwrap_or_default().to_uppercase();
+        let n: Vec<f32> = parts.filter_map(|x| x.parse().ok()).collect();
+        let Some((_, tf)) = ships.iter().find(|(s, _)| s.name.to_uppercase().contains(&name)) else { return };
+        if n.len() < 6 {
+            return;
+        }
+        let (eye, at) = (tf.transform_point(Vec3::new(n[0], n[1], n[2])), tf.transform_point(Vec3::new(n[3], n[4], n[5])));
+        let (ref mut ctf, parent) = *cam;
+        let Ok(pgt) = globals.get(parent.parent()) else { return };
+        let want = Transform::from_translation(eye).looking_at(at, tf.up().as_vec3());
+        **ctf = Transform::from_matrix(pgt.affine().inverse() * want.to_matrix());
+        return;
+    }
     let Ok(v) = std::env::var("BTF_FLEETVIEW") else { return };
     let mut parts = v.split(',');
     let name = parts.next().unwrap_or_default().to_uppercase();
@@ -662,7 +701,8 @@ fn dump_plans(
         if *frame == 4 {
             for (ship, kids) in &ships {
                 let n: usize = kids.iter().filter_map(|k| levels.get(k).ok()).map(|(d, _)| d.chairs.len()).sum();
-                println!("HELMCHECK {} {n}", ship.name);
+                let at: Vec<String> = kids.iter().filter_map(|k| levels.get(k).ok().map(|(d, _)| d)).enumerate().flat_map(|(i, d)| d.chairs.iter().map(move |c| format!("level {i} at {:.1},{:.1}", c.x, c.z))).collect();
+                println!("HELMCHECK {} {n} {}", ship.name, at.join(" "));
             }
             exit.write(AppExit::Success);
         }

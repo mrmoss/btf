@@ -18,7 +18,7 @@
 use bevy::{light::NotShadowCaster, prelude::*};
 
 use super::{
-    batch::Batches,
+    batch::{Batches, Solid},
     furnish,
     hull::Hull,
     kit::{Doors, FleetAssets, Kit, Race},
@@ -249,6 +249,14 @@ pub struct Built {
     /// Every walkable space (ship space, min/max): nothing from outside may
     /// show inside them, so the outside is carved away wherever it would.
     pub cuts: Vec<(Vec3, Vec3)>,
+    /// Each window's well out through the hull, flared: the skin is cut
+    /// away along it.
+    pub wells: Vec<Solid>,
+    /// The same, only close to the skin: what's stuck on the skin over a
+    /// window is cut away, what stands out from it isn't.
+    pub shells: Vec<Solid>,
+    /// The docking port on each collar (as `locks`).
+    pub ports: Vec<Entity>,
     /// The hull it was built in (for mounting weapons on it).
     pub hull: Hull,
     pub name: &'static str,
@@ -395,6 +403,51 @@ fn door_for(kit: &Kit, a: f32, b: f32) -> crate::ship::Opening {
 /// its height.
 pub(crate) const FEED_ASPECT: f32 = 4.0;
 
+/// A level's bow wall at `zb` is deep in the hull: the skin dead ahead of
+/// its middle is more than 20 m out (a window there would look down a long
+/// tunnel, if at all).
+fn deep_bow(env: &Env, lv: &Level, zb: f32) -> bool {
+    let deep = env.hull.bow_z(lv.x, lv.y + lv.h * 0.5, zb) < zb - 20.0;
+    if deep && std::env::var_os("BTF_HELMCHECK").is_some() {
+        eprintln!("DEEPBOW {} at z {zb:.1}: skin {:.1} out", env.spec.name, zb - env.hull.bow_z(lv.x, lv.y + lv.h * 0.5, zb));
+    }
+    deep
+}
+
+/// A screen showing the bow feed (`feed_screen`), facing +Z: its size.
+#[derive(Component, Clone, Copy)]
+pub struct FeedScreen(pub Vec2);
+
+/// Where, out there, the line from `eye` along `look` points, for anyone
+/// looking at a feed screen: the bow camera's line through the same spot
+/// of the picture (`None`: not looking at a screen).
+pub(crate) fn through_screen(eye: Vec3, look: Vec3, screens: impl Iterator<Item = (FeedScreen, GlobalTransform)>, cam: &GlobalTransform, fov: f32) -> Option<Vec3> {
+    let mut best: Option<(f32, Vec2, Vec2)> = None;
+    for (FeedScreen(size), gt) in screens {
+        let inv = gt.affine().inverse();
+        let (e, l) = (inv.transform_point3(eye), inv.transform_vector3(look));
+        // (Its face is toward +Z: looked at from in front only.)
+        if e.z <= 0.0 || l.z >= -1e-4 {
+            continue;
+        }
+        let t = -e.z / l.z;
+        let p = e + l * t;
+        if p.x.abs() > size.x * 0.5 || p.y.abs() > size.y * 0.5 || t > 12.0 || best.is_some_and(|b| b.0 < t) {
+            continue;
+        }
+        best = Some((t, p.truncate(), size));
+    }
+    let (_, p, size) = best?;
+    // That spot of the screen, in the whole picture (-1..1 each way)...
+    let a = size.x / size.y;
+    let (fu, fv) = if a < FEED_ASPECT { (a / FEED_ASPECT, 1.0) } else { (1.0, FEED_ASPECT / a) };
+    let (x, y) = (p.x / (size.x * 0.5) * fu, p.y / (size.y * 0.5) * fv);
+    // ...and the camera's line through it.
+    let h = (fov * 0.5).tan();
+    let dir = cam.rotation() * Vec3::new(x * h * FEED_ASPECT, y * h, -1.0).normalize();
+    Some(cam.translation() + dir * 1500.0)
+}
+
 /// A screen `w` by `h` showing the bow feed: its own slice of the wide
 /// picture, cut to its shape, so nothing is stretched (a narrower screen
 /// sees less to either side, a wider one less above and below).
@@ -455,7 +508,7 @@ pub(crate) fn build(cx: &mut Ctx, kit: &Kit, spec: &Spec, at: Transform, poi: Co
             e
         })
         .collect();
-    let mut out = Built { root, levels: levels.clone(), rooms: Vec::new(), locks: Vec::new(), posts: Vec::new(), cuts: Vec::new(), hull: spec.hull.clone(), name: spec.name, flyable: spec.flyable, dark: cx.dark, windows: Vec::new(), feed: false, mouths: Vec::new(), bays: Vec::new(), overheads: Vec::new() };
+    let mut out = Built { root, levels: levels.clone(), rooms: Vec::new(), locks: Vec::new(), posts: Vec::new(), cuts: Vec::new(), wells: Vec::new(), shells: Vec::new(), ports: Vec::new(), hull: spec.hull.clone(), name: spec.name, flyable: spec.flyable, dark: cx.dark, windows: Vec::new(), feed: false, mouths: Vec::new(), bays: Vec::new(), overheads: Vec::new() };
     let mut frames = Batches::default();
     let mut wells = Vec::new();
     let mut decks = Vec::new();
@@ -517,20 +570,22 @@ pub(crate) fn build(cx: &mut Ctx, kit: &Kit, spec: &Spec, at: Transform, poi: Co
             (Vec3::new(f.x - 150.0, -20.0, f.z - 25.0), Vec3::new(f.x - 1.0, 20.0, f.z + 25.0))
         };
         let name = format!("{} LOCK {}", spec.name, k + 1);
-        cx.c.spawn((
+        let port = cx.c.spawn((
             Name::new(name),
             Transform::default(),
             Visibility::default(),
-            DockingPort { fixed: None, entry: Some((f, *out_dir)), landing: false, zone, max_speed: 15.0, accepts: vec![HullClass::Freighter, HullClass::Fighter], occupant: None },
+            DockingPort { fixed: None, entry: Some((f, *out_dir)), landing: false, zone, max_speed: 15.0, accepts: vec![HullClass::Freighter, HullClass::Fighter], occupant: None, extra: 0.0 },
             ChildOf(levels[*li]),
-        ));
+        )).id();
+        out.ports.push(port);
     }
     // The hull, its lit windows, and something to bump into.
     let mut skins: Vec<_> = spec.hull.vols.iter().map(|v| super::batch::Batch::of(&v.mesh(1.0, 4.0))).collect();
-    cut_wells(&wells, &skins, &mut frames, kit, cx.dark, &mut out.cuts);
+    cut_wells(&wells, &skins, &mut frames, kit, &mut out.wells, &mut out.shells);
     for (v, skin) in spec.hull.vols.iter().zip(skins.iter_mut()) {
         let mut skin = std::mem::take(skin);
         skin.carve(&out.cuts);
+        skin.carve_solids(&out.wells);
         let Some(mesh) = skin.build() else { continue };
         let mesh = cx.meshes.add(mesh);
         cx.c.spawn((Mesh3d(mesh), MeshMaterial3d(kit.hull.clone()), Transform::default(), HullPart, ChildOf(root)));
@@ -692,21 +747,46 @@ fn note_windows(hull: &Hull, glows: &Glows, lx: f32, out: &mut Vec<(Vec3, Vec3, 
 }
 
 /// Every window is a real hole: the one in the room's wall, and a lined
-/// well from it straight out through the hull as drawn (found by casting
-/// rays at the skin), cut out of the skin and anything on it. So what you
-/// see out of a window is outside, and nothing is stuck on the skin.
-/// Running dark, side windows have an armour shutter down in the well.
-fn cut_wells(wells: &[Well], skins: &[super::batch::Batch], lining: &mut Batches, kit: &Kit, dark: bool, cuts: &mut Vec<(Vec3, Vec3)>) {
+/// well from it out through the hull (found by casting rays at the skin),
+/// flaring as it goes, so the glass on the hull is bigger than the window
+/// and you see more through it. The skin is cut away exactly along the
+/// well's four flared sides (`wells`: the glass sits right where the skin
+/// was, so it meets it with no gap), and anything stuck on the skin over the
+/// glass is cut away too, close to the skin (`shells`), while anything
+/// standing further out is left whole: if it's in the way, you see it.
+fn cut_wells(wells: &[Well], skins: &[super::batch::Batch], lining: &mut Batches, kit: &Kit, solids: &mut Vec<Solid>, shells: &mut Vec<Solid>) {
     const LIP: f32 = 0.05;
     const STEP: f32 = 0.15;
-    for w in wells {
-        // The window's rectangle on the wall: its corner, the two edges, and
-        // the way out.
-        let (o, eu, ev, out) = match *w {
-            Well::Side(s, z0, z1, y0, y1, wx, lx) => (Vec3::new(lx + s * wx, y0, z0), Vec3::Z * (z1 - z0), Vec3::Y * (y1 - y0), Vec3::X * s),
-            Well::Bow(x0, x1, y0, y1, zw, lx) => (Vec3::new(lx + x0, y0, zw), Vec3::X * (x1 - x0), Vec3::Y * (y1 - y0), Vec3::NEG_Z),
-        };
-        let reach = 12.0;
+    // The window's rectangle on the wall: its corner, the two edges, and
+    // the way out.
+    let rect = |w: &Well| match *w {
+        Well::Side(s, z0, z1, y0, y1, wx, lx) => (Vec3::new(lx + s * wx, y0, z0), Vec3::Z * (z1 - z0), Vec3::Y * (y1 - y0), Vec3::X * s),
+        Well::Bow(x0, x1, y0, y1, zw, lx) => (Vec3::new(lx + x0, y0, zw), Vec3::X * (x1 - x0), Vec3::Y * (y1 - y0), Vec3::NEG_Z),
+    };
+    let rects: Vec<_> = wells.iter().map(rect).collect();
+    // How near the next window out of the same wall comes (a flared well
+    // may grow at most half way to it, less a frame of hull between).
+    let room = |k: usize| -> f32 {
+        let (o, eu, ev, out) = rects[k];
+        let (hu, hv) = (eu.normalize_or(Vec3::Z), ev.normalize_or(Vec3::Y));
+        let (u0, u1, v0, v1) = (o.dot(hu), o.dot(hu) + eu.length(), o.dot(hv), o.dot(hv) + ev.length());
+        let mut gap = f32::INFINITY;
+        for (j, &(oj, euj, evj, outj)) in rects.iter().enumerate() {
+            if j == k || outj.dot(out) < 0.99 || (oj - o).dot(out).abs() > 3.0 {
+                continue;
+            }
+            let (a0, a1) = (oj.dot(hu).min((oj + euj).dot(hu)), oj.dot(hu).max((oj + euj).dot(hu)));
+            let (b0, b1) = (oj.dot(hv).min((oj + evj).dot(hv)), oj.dot(hv).max((oj + evj).dot(hv)));
+            let gu = (a0 - u1).max(u0 - a1);
+            let gv = (b0 - v1).max(v0 - b1);
+            gap = gap.min(gu.max(gv));
+        }
+        gap
+    };
+    for wk in 0..wells.len() {
+        let (o, eu, ev, out) = rects[wk];
+        let room = room(wk);
+        let reach = 24.0;
         let (lo, hi) = {
             // (Wide enough for the flared lines below too.)
             let a = o.min(o + eu + ev).min(o + out * reach);
@@ -719,11 +799,12 @@ fn cut_wells(wells: &[Well], skins: &[super::batch::Batch], lining: &mut Batches
             near.iter().filter_map(|(i, t)| skins[*i].ray(p - out * 0.01, out, reach, t)).fold(f32::INFINITY, f32::min)
         };
         let (nu, nv) = ((eu.length() / STEP).ceil().max(1.0) as usize, (ev.length() / STEP).ceil().max(1.0) as usize);
+        let at = |i: usize, j: usize| o + eu * (i as f32 / nu as f32) + ev * (j as f32 / nv as f32);
         let mut far = 0.0f32;
         let mut any = false;
         for i in 0..=nu {
             for j in 0..=nv {
-                let d = depth(o + eu * (i as f32 / nu as f32) + ev * (j as f32 / nv as f32));
+                let d = depth(at(i, j));
                 if d.is_finite() {
                     far = far.max(d);
                     any = true;
@@ -733,82 +814,150 @@ fn cut_wells(wells: &[Well], skins: &[super::batch::Batch], lining: &mut Batches
         if !any || far < 0.03 {
             continue;
         }
-        // The well flares as it goes out, so the glass on the hull is bigger
-        // than the window inside and you see more through it: by up to 0.7 m
-        // a side for every metre out, and never more than 2.5 m a side.
-        let flare = (2.5 / far).min(0.7);
+        let (eh, vh) = (eu.length() * 0.5, ev.length() * 0.5);
         let c = o + (eu + ev) * 0.5;
-        let (hu, hv) = (eu.normalize(), ev.normalize());
-        let way = |p: Vec3| -> Vec3 {
-            // -1..1 across the window each way: the corners flare most.
+        let (hu, hv) = (eu / (2.0 * eh), ev / (2.0 * vh));
+        // -1..1 across the window each way.
+        let uv_of = |p: Vec3| -> (f32, f32) {
             let q = p - c;
-            let (lu, lv) = ((q.dot(hu) / (eu.length() * 0.5)).clamp(-1.0, 1.0), (q.dot(hv) / (ev.length() * 0.5)).clamp(-1.0, 1.0));
+            ((q.dot(hu) / eh).clamp(-1.0, 1.0), (q.dot(hv) / vh).clamp(-1.0, 1.0))
+        };
+        let way_f = |p: Vec3, flare: f32| -> Vec3 {
+            let (lu, lv) = uv_of(p);
             out + hu * lu * flare + hv * lv * flare
         };
-        // How far out (along `out`) the skin is, down the flared line from p.
-        let depth_f = |p: Vec3| -> f32 {
-            let d = way(p);
-            let len = d.length();
-            near.iter().filter_map(|(i, t)| skins[*i].ray(p - out * 0.01, d / len, reach * len, t)).fold(f32::INFINITY, f32::min) / len
+        // Every sample's depth out to the skin (along `out`) down the line
+        // flared by `flare` (a line that misses the hull: none).
+        let grid_of = |flare: f32| -> Vec<Vec<f32>> {
+            (0..=nu)
+                .map(|i| {
+                    (0..=nv)
+                        .map(|j| {
+                            let p = at(i, j);
+                            let d = way_f(p, flare);
+                            let len = d.length();
+                            near.iter().filter_map(|(k, t)| skins[*k].ray(p - out * 0.01, d / len, reach * len, t)).fold(f32::INFINITY, f32::min) / len
+                        })
+                        .collect()
+                })
+                .collect()
         };
-        let mut far_f = 0.0f32;
-        for i in 0..=nu {
-            for j in 0..=nv {
-                let d = depth_f(o + eu * (i as f32 / nu as f32) + ev * (j as f32 / nv as f32));
-                if d.is_finite() {
-                    far_f = far_f.max(d);
+        // How squarely the glass round the window's edge faces out (the
+        // least, over the border): flared too far, it wraps round onto the
+        // hull's flanks, and there's no hull left round it.
+        let facing = |g: &Vec<Vec<f32>>, flare: f32| -> f32 {
+            let pt = |i: usize, j: usize| {
+                let p = at(i, j);
+                let d = g[i][j];
+                if d.is_finite() { Some(p + way_f(p, flare) * d) } else { None }
+            };
+            let mut least = 1.0f32;
+            for i in 0..nu {
+                for j in 0..nv {
+                    if i != 0 && j != 0 && i != nu - 1 && j != nv - 1 {
+                        continue;
+                    }
+                    let (Some(a), Some(b), Some(cc)) = (pt(i, j), pt(i + 1, j), pt(i, j + 1)) else { continue };
+                    let n = (b - a).cross(cc - a).normalize_or_zero();
+                    least = least.min(n.dot(out).abs());
+                }
+            }
+            least
+        };
+        // The flare: up to 0.6 m a side for every metre out, never more
+        // than 2 m a side in all, and less if that would wrap the glass
+        // round the hull (a frame of hull is always left round it).
+        let straight = grid_of(0.0);
+        let base = facing(&straight, 0.0).min(0.6);
+        // (Nor into the next window's glass: half way to it, less a frame.)
+        let full = (2.0 / far).min(0.6).min(((room * 0.5 - 0.25) / far).max(0.0));
+        let (flare, grid) = [1.0f32, 0.6, 0.35, 0.15]
+            .iter()
+            .map(|k| full * k)
+            .find_map(|f| {
+                let g = grid_of(f);
+                (facing(&g, f) >= base - 1e-3).then_some((f, g))
+            })
+            .unwrap_or((0.0, straight));
+        let way = |p: Vec3| way_f(p, flare);
+        let far = grid.iter().flatten().filter(|d| d.is_finite()).fold(far, |a, &d| a.max(d));
+        // The part of the well between `d0` and `d1` out from the wall, over
+        // the window's `u0..u1`, `v0..v1` (each -1..1): four flared sides
+        // (each flat: a side's lines all lean the same way) and two caps.
+        let part = |u0: f32, u1: f32, v0: f32, v1: f32, d0: f32, d1: f32| -> Solid {
+            let mut planes = Vec::new();
+            for (u, sgn) in [(u0, 1.0f32), (u1, -1.0)] {
+                let n = hv.cross(out + hu * u * flare).normalize();
+                let n = if n.dot(hu) * sgn < 0.0 { -n } else { n };
+                planes.push((n, n.dot(c + hu * u * eh)));
+            }
+            for (v, sgn) in [(v0, 1.0f32), (v1, -1.0)] {
+                let n = hu.cross(out + hv * v * flare).normalize();
+                let n = if n.dot(hv) * sgn < 0.0 { -n } else { n };
+                planes.push((n, n.dot(c + hv * v * vh)));
+            }
+            planes.push((out, out.dot(o) + d0));
+            planes.push((-out, -(out.dot(o) + d1)));
+            let (mut a, mut b) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+            for u in [u0, u1] {
+                for v in [v0, v1] {
+                    for d in [d0, d1] {
+                        let p = c + hu * u * (eh + d * flare) + hv * v * (vh + d * flare) + out * d;
+                        a = a.min(p);
+                        b = b.max(p);
+                    }
+                }
+            }
+            Solid { lo: a - Vec3::splat(0.01), hi: b + Vec3::splat(0.01), planes }
+        };
+        solids.push(part(-1.0, 1.0, -1.0, 1.0, 0.0, far + 0.3));
+        // Close to the skin, a cell at a time.
+        let (cu, cv) = (((eh * 2.0) / 1.2).ceil().max(1.0) as usize, ((vh * 2.0) / 1.2).ceil().max(1.0) as usize);
+        for a in 0..cu {
+            for b in 0..cv {
+                let (i0, i1) = (a * nu / cu, (a + 1) * nu / cu);
+                let (j0, j1) = (b * nv / cv, (b + 1) * nv / cv);
+                let (mut dmin, mut dmax) = (f32::INFINITY, 0.0f32);
+                for row in &grid[i0..=i1] {
+                    for &d in &row[j0..=j1] {
+                        if d.is_finite() {
+                            dmin = dmin.min(d);
+                            dmax = dmax.max(d);
+                        }
+                    }
+                }
+                if dmin.is_finite() {
+                    let f = |k: usize, n: usize| k as f32 / n as f32 * 2.0 - 1.0;
+                    shells.push(part(f(i0, nu), f(i1, nu), f(j0, nv), f(j1, nv), (dmin - 0.45).max(0.0), dmax + 0.45));
                 }
             }
         }
-        let far = far_f.max(far);
-        let mut a = o.min(o + eu + ev);
-        let mut b = o.max(o + eu + ev);
-        for p in [o, o + eu, o + ev, o + eu + ev] {
-            let q = p + way(p) * (far + 0.3);
-            a = a.min(q);
-            b = b.max(q);
-        }
-        cuts.push((a, b));
-        // The lining: four strips, each from the wall to the skin.
-        let lin = lining.get(&kit.hull_dark);
-        let edge = |p: Vec3| -> Vec3 {
-            let d = depth_f(p);
+        // Where the line from a wall sample meets the skin (plus `lip`); a
+        // flared line that misses the hull falls back to the straight one.
+        let skin_at = |i: usize, j: usize, lip: f32| -> Vec3 {
+            let p = at(i, j);
+            let d = grid[i][j];
             if d.is_finite() {
-                return p + way(p) * (d + LIP);
+                return p + way(p) * (d + lip);
             }
             let d = depth(p);
-            p + out * if d.is_finite() { d + LIP } else { 0.0 }
+            p + out * if d.is_finite() { d + lip } else { 0.0 }
         };
-        for (start, along, n) in [(o, eu, nu), (o + ev, eu, nu), (o, ev, nv), (o + eu, ev, nv)] {
-            for i in 0..n {
-                let p0 = start + along * (i as f32 / n as f32);
-                let p1 = start + along * ((i + 1) as f32 / n as f32);
-                lin.quad4([p0, p1, edge(p1), edge(p0)]);
+        // The lining: four strips, each from the wall to the skin.
+        let lin = lining.get(&kit.hull_dark);
+        let edges: [Vec<(usize, usize)>; 4] = [(0..=nu).map(|i| (i, 0)).collect(), (0..=nu).map(|i| (i, nv)).collect(), (0..=nv).map(|j| (0, j)).collect(), (0..=nv).map(|j| (nu, j)).collect()];
+        for e in &edges {
+            for k in 0..e.len() - 1 {
+                let ((i0, j0), (i1, j1)) = (e[k], e[k + 1]);
+                lin.quad4([at(i0, j0), at(i1, j1), skin_at(i1, j1, LIP), skin_at(i0, j0, LIP)]);
             }
         }
         // The outer pane: glass laid over the well's mouth right where the
         // skin was, following its curve, so the hull reads as glazed (not
         // holed) and nothing floats.
-        // (A flared line that misses the hull falls back to the straight one.)
-        let skin_at = |p: Vec3| -> Vec3 {
-            let d = depth_f(p);
-            if d.is_finite() {
-                return p + way(p) * d;
-            }
-            let d = depth(p);
-            p + out * if d.is_finite() { d } else { 0.0 }
-        };
-        let pane = lining.get(&kit.hull_glass);
-        for i in 0..nu {
-            for j in 0..nv {
-                let p = |a: usize, b: usize| skin_at(o + eu * (a as f32 / nu as f32) + ev * (b as f32 / nv as f32));
-                pane.quad4([p(i, j), p(i + 1, j), p(i + 1, j + 1), p(i, j + 1)]);
-            }
-        }
-        if dark && matches!(w, Well::Side(..)) {
-            let p = o + out * 0.08;
-            lining.get(&kit.shutter).quad4([p, p + eu, p + eu + ev, p + ev]);
-        }
+        // One smooth sheet (shaded smooth across it, not pane by pane).
+        let sheet: Vec<Vec<Vec3>> = (0..=nu).map(|i| (0..=nv).map(|j| skin_at(i, j, 0.0)).collect()).collect();
+        lining.get(&kit.outer_pane).sheet(&sheet, Some(out));
     }
 }
 
@@ -866,21 +1015,26 @@ fn lay_level(b: &mut Builder, env: &Env, li: usize, out: &mut Built, glows: &mut
             out.cuts.push((Vec3::new(lv.x - ext + 0.25, lv.y, zb - 6.0), Vec3::new(lv.x + ext - 0.25, lv.y + top, zb + 0.1)));
             let len = lv.segs.first().map_or(0.0, |(l, _)| *l);
             out.mouths.push((li, Vec3::new(-ext, 0.0, zb), Vec3::new(ext, lv.h, zb + len), Vec3::NEG_Z));
-        } else if i == 0 && lv.bow_win && matches!(env.kit.race, Race::Vorr | Race::Silent) {
+        } else if i == 0 && lv.bow_win && (matches!(env.kit.race, Race::Vorr | Race::Silent) || deep_bow(env, lv, zb)) {
             // The Vorr don't put glass in their bows: a wall-wide screen
-            // shows what the cameras out there see, in a heavy frame.
-            let (y0, y1) = (1.0, lv.h - 0.3);
+            // shows what the cameras out there see, in a heavy frame. Nor
+            // does anyone whose bridge is deep in the hull, the nose far out
+            // in front of it (the Ancients' great ships): there'd be nothing
+            // to see through a window but the inside of the hull.
+            let (y0, y1) = (0.65, lv.h - 0.3);
             let w = 2.0 * ext - 0.9;
             // (Clear of the wall's face: walls are 0.2 thick, on the line.)
             let c = Vec3::new(0.0, (y0 + y1) * 0.5, zb + 0.13);
             let e = b.mesh(feed_screen(w, y1 - y0), &env.fa.feed, Transform::from_translation(c));
-            b.c.entity(e).insert(bevy::light::NotShadowCaster);
+            b.c.entity(e).insert((bevy::light::NotShadowCaster, FeedScreen(Vec2::new(w, y1 - y0))));
             for (o, size) in [(Vec3::Y * (y1 - y0 + 0.16) * 0.5, Vec3::new(w + 0.32, 0.16, 0.12)), (-Vec3::Y * (y1 - y0 + 0.16) * 0.5, Vec3::new(w + 0.32, 0.16, 0.12)), (Vec3::X * (w + 0.16) * 0.5, Vec3::new(0.16, y1 - y0, 0.12)), (-Vec3::X * (w + 0.16) * 0.5, Vec3::new(0.16, y1 - y0, 0.12))] {
                 b.mesh(Cuboid::from_size(size), &env.kit.metal, Transform::from_translation(c + o - Vec3::Z * 0.02));
             }
             out.feed = true;
         } else if i == 0 && lv.bow_win {
-            let wy0 = if env.kit.race == Race::Vorr { 1.5 } else { 0.9 };
+            // (From just over the low forward console, so the helm sees
+            // out of the window more than it sees the console.)
+            let wy0 = if env.kit.race == Race::Vorr { 1.5 } else { 0.6 };
             let wy1 = if env.kit.race == Race::Vorr { 1.8 } else { lv.h - 0.35 };
             let n = ((2.0 * ext - 1.0) / 1.6).floor().max(1.0) as i32;
             let span = (2.0 * ext - 1.0) / n as f32;
@@ -1040,7 +1194,7 @@ fn collar(b: &mut Builder, env: &Env, li: usize, s: f32, outer: f32, z: f32, out
     let reach = env.hull.extent(z - 15.0, z + 15.0, y - 3.0, y + 7.0);
     // (A craft you fly needs only a short one: the big ship's collar
     // reaches out to it; and one parked on a flight deck must fit there.)
-    let face_x = reach + if env.spec.flyable { 0.3 } else { 3.4 };
+    let face_x = reach + if env.spec.flyable { 1.2 } else { 3.4 };
     let len = (face_x - outer).max(0.8);
     if std::env::var_os("BTF_COLLARCHECK").is_some() {
         let lx = env.spec.levels[li].x;

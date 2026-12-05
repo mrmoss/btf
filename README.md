@@ -121,12 +121,25 @@ under it.
   Windows are cut through the hull: each one is a lined well from the room's
   wall out to the skin, flaring as it goes (the glass on the hull is bigger
   than the window inside, so even a cockpit deep in a long nose sees wide),
-  and glazed flush where the skin was. The Vorr and the Silent put no glass
-  in their bows at all: their cockpits and bridges show the bow camera's
-  view on a wall-wide screen, on whenever you're aboard. The camera takes
-  one wide picture and each screen shows the slice that fits its shape, so
-  nothing is stretched: a wide screen sees wider. THE CLOSED EYE has one on
-  every deck's forward hall.
+  but never so far that the glass wraps round onto the flanks: there's
+  always a frame of hull round it. The skin is cut away exactly along the
+  well and glazed flush where it was, with no gap. Anything stuck on the
+  skin over the glass is cut away with it; anything standing out from the
+  hull further off (an Ancient lens's stone frame, say) stays whole, and
+  you see it from the window. The Vorr and the Silent put no glass in their
+  bows at all, and nor does any bridge whose nose is more than 20 m out in
+  front of it (THE CANTOR, THE OSSUARY, THE LISTENING POST, the CHOIR OF
+  RETURNING, the HIVE SHIP, one deck of the DAWN LANCE): a window there would
+  look down a long tunnel, if at all. Their cockpits and bridges show the
+  bow camera's view on a wall-wide screen, on whenever you're aboard. The
+  camera takes one wide picture and each screen shows the slice that fits
+  its shape, so nothing is stretched: a wide screen sees wider. THE CLOSED
+  EYE has one on every deck's forward hall.
+
+  The helm is always the middle seat, in a cockpit or at a bridge's row of
+  stations, and the consoles in front of it are low, their screens laid
+  back, with the windows (or screen) coming down to just over them: from
+  the seat you mostly see out.
 
   Outside, ships wear their trade: windows glazed flush in the skin (some
   lit, some dark),
@@ -200,7 +213,8 @@ under it.
   | Silent | MOTE | GLANCE | PEARL |
 
   Every ship is armed, each race in its own way (`src/fleet/arms.rs`): fly
-  one of their craft and left mouse fires its primary, B its secondary.
+  one of their craft and left mouse fires its primary, B its secondary,
+  T lets its turrets pick their own targets.
 
   | Race | Primary | Secondary | Defence |
   |---|---|---|---|
@@ -215,19 +229,40 @@ under it.
   Every shot is drawn as a glowing tracer, never thinner than a couple of
   pixels and stretched along its flight, so even the fastest beams read as
   lines from the guns to the reticle, through glass or on a bow screen.
-  Fixed guns (a fighter's or bomber's forward cannon) always fire down the
-  nose, wherever you've dragged the chase camera; turrets swing to where
-  you're looking (drag the view round with the right button) as far as
-  their arc allows, and a turret that can't bear waits its turn.
+  Every gun fires at what's in the middle of your view, 1.5 km out: that's
+  where the reticle is, in the chase view too. Flying on a screen, it's
+  whatever the bow camera shows at the spot of the screen you're looking
+  at. Fixed guns (a fighter's or bomber's forward cannon) turn in their
+  mounts by up to 12 degrees for it, and past that fire down the nose;
+  turrets physically turn and lift to it (drag the view round with the
+  right button) at their own pace, slower on bigger ships, and only fire
+  once they're on it. A turret that can't bear (pointing below its own
+  mount, say a belly turret aimed overhead) or that would have to shoot
+  through its own hull holds its fire. Every shot leaves its own muzzle,
+  and the secondary has its own launcher: a fixed tube under a small
+  craft's belly, a turning rack on a bigger ship's back.
+
+  **T** sets the turrets loose: each picks the nearest thing out to kill
+  you that it can see (the sphere, unless it's yours; patrol cutters while
+  you're wanted), leads it, and fires on it alone, so they can all be
+  shooting different ways at once. Press T again to bring them back onto
+  your sight. The cockpit readout shows which mode they're in.
+  (Debug: `BTF_TURRETS=NAME,yaw,pitch` lays a ship's turrets that way and
+  prints which could fire.)
 
   Every station can be flown too, from a seat at its ops table (THE
-  LISTENING POST: from its bridge, which looks out through the great glass
-  lens in its face): station-keeping thrusters, enough to hold station or
-  to creep. THE OSSUARY's bridge looks out through its lens the same way.
+  LISTENING POST: from its bridge, behind the great glass lens in its
+  face): station-keeping thrusters, enough to hold station or to creep.
 
   Hangar fighters: every hangar and flight deck (the CNS RESOLUTE's two
   pods, the BASTION OF GRAK's hangar, THE WARREN's) has real fighters
-  parked on its pads, noses to the mouth. There's no inside to them: walk
+  parked on its pads, noses to the mouth, each under its own light, with
+  running lights (red to port, green to starboard) and strobes. Each race
+  has its own: the Concord's is the Future Fighterjet model, the Vorr's an
+  armoured wedge with a slit of light for an eye, a heavy gun under each
+  stub wing and two furnace drives (any other race's would be a sleek
+  glass-canopied dart). The Resolute's collars are astern of its pods, so
+  nothing docked there is in a launching fighter's way. There's no inside to them: walk
   up to one and F puts you straight in the seat. G launches: it lifts off
   the deck and runs out down its lane through the open mouth (the
   Resolute's open at the bow, the Vorr hangars through a lined tunnel in
@@ -349,7 +384,7 @@ upgrade (vest, trauma implant, bright lamp, boot jets), to try everything.
 - `BTF_AT_SITE=<m>` (with `BTF_HOVER` / `BTF_LAND`): start that far from the world's set piece. `BTF_SITEVIEW=world,dist,height,angle`: the camera frames a set piece. `BTF_HOVER_ALT=<m>`, `BTF_HOVER_LAND=1`, `BTF_HOVER_DIR=x,y,z`, `BTF_ORBIT=yaw,pitch`, `BTF_CHASE=<scale>`: hover-test placement, landing and chase camera.
 - `BTF_DUMP_MODELANIMS=1` / `BTF_DUMP_FEET=1` / `BTF_DUMP_STAND=1` / `BTF_DUMP_CROSS=1` / `BTF_DUMP_AIRLOCK=1` / `BTF_DUMP_DECK=1`: creature animation, creature ground contact, camera steadiness on foot, ground-cell handovers, airlocks after landing, your ship's floor plan.
 - `BTF_DOCKTEST=<n>`: clamps your freighter to traffic ship n's docking collar and reports the airlocks and doors; `BTF_DOCKCAM=x,y,z` looks at the junction from there (freighter-local).
-- `BTF_FLEET=<name>[,deck,x,z,yaw]`: start aboard a fleet ship (any part of its name), logging its stairs and lifts and where you are every 2 s; `BTF_FLEET_USE=1` presses F at 5 s (`=2`: and again at 9 s), `BTF_FLEET_LIGHTS=1` L at 7 s, `BTF_FLEET_LAUNCH=1` G at 8 s then W from 9 s. `BTF_HELMCHECK=1` lists every fleet ship with how many helm seats it has, and exits. `BTF_COLLARCHECK=1` reports any docking collar that runs into another body of its own hull. `BTF_PADS=1` lists every hangar pad, and where you step off beside it. `BTF_FLEETVIEW=<name>[,dist,yaw,pitch]` frames one from outside. `BTF_FLEETDOCK=<name>` docks your freighter at its first collar and reports what opened. `BTF_FLEETPLAN=<dir>` writes every deck's floor plan as an image and exits. `BTF_NOFLEET=1` leaves the fleet out. `BTF_NOCARVE=1` stops ships' outsides being cut away where they'd show inside. With the explorer: `BTF_EXPLORE_SCRIPT="3:F2,5:Right,6:Enter,..."` presses keys at those seconds (also `Grab` and `LMB`, to fire; `W` holds thrust for 3 s; `L` work lights, `N` marker lights, `V` view). `BTF_SHIPLIGHTS=1` turns every ship's work lights on. `BTF_SHOTLOG=1` reports anything that stops a shot just after it's fired. `BTF_FEEDSHOT=<png>` saves the bow camera's picture once while you fly a screen-cockpit ship. `BTF_NOVSYNC=1` turns vsync off (screenshot runs in an unfocused window otherwise crawl at a few frames a second). F5 in the explorer puts you beside the helm seat. `BTF_POSTS=<ship name>` lists its crew posts. `BTF_ITEM=2` (pistol) or `4` (carbine) starts you holding one.
+- `BTF_FLEET=<name>[,deck,x,z,yaw]`: start aboard a fleet ship (any part of its name), logging its stairs and lifts and where you are every 2 s; `BTF_FLEET_USE=1` presses F at 5 s (`=2`: and again at 9 s), `BTF_FLEET_LIGHTS=1` L at 7 s, `BTF_FLEET_LAUNCH=1` G at 8 s then W from 9 s. `BTF_HELMCHECK=1` lists every fleet ship with how many helm seats it has and where (deck, x, z), and every bow too deep in the hull for a window (`DEEPBOW`), and exits. `BTF_COLLARCHECK=1` reports any docking collar that runs into another body of its own hull. `BTF_PADS=1` lists every hangar pad, and where you step off beside it. `BTF_FLEETVIEW=<name>[,dist,yaw,pitch]` frames one from outside; `BTF_FLEETEYE=<name>,ex,ey,ez,tx,ty,tz` looks from one point to another, both in the ship's own space. `BTF_FLEETDOCK=<name>` docks your freighter at its first collar and reports what opened. `BTF_FLEETPLAN=<dir>` writes every deck's floor plan as an image and exits. `BTF_NOFLEET=1` leaves the fleet out. `BTF_NOCARVE=1` stops ships' outsides being cut away where they'd show inside. With the explorer: `BTF_EXPLORE_SCRIPT="3:F2,5:Right,6:Enter,..."` presses keys at those seconds (also `Grab` and `LMB`, to fire; `W` holds thrust for 3 s; `L` work lights, `N` marker lights, `V` view). `BTF_SHIPLIGHTS=1` turns every ship's work lights on. `BTF_SHOTLOG=1` reports anything that stops a shot just after it's fired. `BTF_FEEDSHOT=<png>` saves the bow camera's picture once while you fly a screen-cockpit ship. `BTF_NOVSYNC=1` turns vsync off (screenshot runs in an unfocused window otherwise crawl at a few frames a second). F5 in the explorer puts you beside the helm seat. `BTF_POSTS=<ship name>` lists its crew posts. `BTF_ITEM=2` (pistol) or `4` (carbine) starts you holding one.
 - `BTF_WANTED=1`: security and patrols stay hostile. `BTF_SLICE=<s>`: cut your ship in two at that time.
 
 ## Credits

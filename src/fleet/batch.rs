@@ -7,6 +7,21 @@ use bevy::{
     prelude::*,
 };
 
+/// A convex solid to carve away: inside where `n.dot(p) >= d` for every
+/// plane, and inside its bounds `lo..hi` (for finding what it touches).
+#[derive(Clone, Debug)]
+pub struct Solid {
+    pub lo: Vec3,
+    pub hi: Vec3,
+    pub planes: Vec<(Vec3, f32)>,
+}
+
+impl Solid {
+    pub fn of_box(lo: Vec3, hi: Vec3) -> Self {
+        Self { lo, hi, planes: vec![(Vec3::X, lo.x), (Vec3::NEG_X, -hi.x), (Vec3::Y, lo.y), (Vec3::NEG_Y, -hi.y), (Vec3::Z, lo.z), (Vec3::NEG_Z, -hi.z)] }
+    }
+}
+
 #[derive(Default)]
 pub struct Batch {
     pos: Vec<[f32; 3]>,
@@ -59,6 +74,48 @@ impl Batch {
         }
     }
 
+    /// A smooth two-sided sheet through a grid of points (`g[i][j]`),
+    /// its normals averaged over the grid, so it shades as one surface.
+    /// With `face`, only the side facing that way.
+    pub fn sheet(&mut self, g: &[Vec<Vec3>], face: Option<Vec3>) {
+        let (nu, nv) = (g.len(), g.first().map_or(0, |r| r.len()));
+        if nu < 2 || nv < 2 {
+            return;
+        }
+        let nrm = |i: usize, j: usize| -> Vec3 {
+            let du = g[(i + 1).min(nu - 1)][j] - g[i.saturating_sub(1)][j];
+            let dv = g[i][(j + 1).min(nv - 1)] - g[i][j.saturating_sub(1)];
+            du.cross(dv).normalize_or_zero()
+        };
+        // (Which way the grid's own winding faces.)
+        let mid = nrm(nu / 2, nv / 2);
+        for flip in [false, true] {
+            if face.is_some_and(|f| (mid.dot(f) >= 0.0) == flip) {
+                continue;
+            }
+            let base = self.pos.len() as u32;
+            for (i, row) in g.iter().enumerate() {
+                for (j, p) in row.iter().enumerate() {
+                    let n = nrm(i, j) * if flip { -1.0 } else { 1.0 };
+                    self.pos.push(p.to_array());
+                    self.nrm.push(n.to_array());
+                    self.uv.push([i as f32 / (nu - 1) as f32, j as f32 / (nv - 1) as f32]);
+                }
+            }
+            let at = |i: usize, j: usize| base + (i * nv + j) as u32;
+            for i in 0..nu - 1 {
+                for j in 0..nv - 1 {
+                    let (a, b, c, d) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+                    if flip {
+                        self.idx.extend([a, c, b, a, d, c]);
+                    } else {
+                        self.idx.extend([a, b, c, a, c, d]);
+                    }
+                }
+            }
+        }
+    }
+
     /// Nearest hit of a ray on this mesh (either face), as a distance along
     /// `d` (unit), up to `max`. Only triangles touching `lo..hi` are tried.
     pub fn ray(&self, o: Vec3, d: Vec3, max: f32, tris: &[usize]) -> Option<f32> {
@@ -89,6 +146,18 @@ impl Batch {
             }
         }
         best
+    }
+
+    /// Every triangle's corners.
+    pub fn tris(&self) -> impl Iterator<Item = [Vec3; 3]> + '_ {
+        self.idx.chunks_exact(3).map(|i| [0, 1, 2].map(|k| Vec3::from(self.pos[i[k] as usize])))
+    }
+
+    /// Bounding box of everything in it.
+    pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        let mut it = self.pos.iter().map(|p| Vec3::from(*p));
+        let first = it.next()?;
+        Some(it.fold((first, first), |(lo, hi), p| (lo.min(p), hi.max(p))))
     }
 
     /// The triangles that touch the box lo..hi.
@@ -159,11 +228,20 @@ impl Batch {
 
     /// Cuts away every part of the surface inside any of `boxes` (min, max),
     /// exactly at the box faces: what's outside a ship never shows inside it.
-    pub fn carve(&mut self, boxes: &[(Vec3, Vec3)]) {
+    pub fn carve(&mut self, boxes: &[(Vec3, Vec3)]) -> bool {
+        let solids: Vec<Solid> = boxes.iter().map(|(a, b)| Solid::of_box(*a, *b)).collect();
+        self.carve_solids(&solids)
+    }
+
+    /// Cuts away every part of the surface inside any of the convex
+    /// `solids`, exactly at their faces. Says whether anything was cut.
+    pub fn carve_solids(&mut self, solids: &[Solid]) -> bool {
         // (BTF_NOCARVE: skip it, to compare.)
-        if boxes.is_empty() || self.idx.is_empty() || std::env::var_os("BTF_NOCARVE").is_some() {
-            return;
+        if solids.is_empty() || self.idx.is_empty() || std::env::var_os("BTF_NOCARVE").is_some() {
+            return false;
         }
+        let boxes: Vec<(Vec3, Vec3)> = solids.iter().map(|s| (s.lo, s.hi)).collect();
+        let mut cut = false;
         #[derive(Clone, Copy)]
         struct V {
             p: Vec3,
@@ -203,9 +281,6 @@ impl Batch {
                 }
             }
         }
-        let planes_of = |lo: Vec3, hi: Vec3| -> [Box<dyn Fn(Vec3) -> f32>; 6] {
-            [Box::new(move |p: Vec3| p.x - lo.x), Box::new(move |p: Vec3| hi.x - p.x), Box::new(move |p: Vec3| p.y - lo.y), Box::new(move |p: Vec3| hi.y - p.y), Box::new(move |p: Vec3| p.z - lo.z), Box::new(move |p: Vec3| hi.z - p.z)]
-        };
         let mut out: Vec<[V; 3]> = Vec::with_capacity(tris.len());
         let mut near: Vec<usize> = Vec::new();
         for tri in tris {
@@ -237,8 +312,8 @@ impl Batch {
                         continue;
                     }
                     let mut rem: Vec<V> = f.to_vec();
-                    for pl in planes_of(lo, hi) {
-                        let (inn, outp) = split(&rem, &*pl);
+                    for &(n, d) in &solids[bi].planes {
+                        let (inn, outp) = split(&rem, &move |p: Vec3| n.dot(p) - d);
                         for k in 1..outp.len().saturating_sub(1) {
                             next.push([outp[0], outp[k], outp[k + 1]]);
                         }
@@ -246,6 +321,10 @@ impl Batch {
                         if rem.len() < 3 {
                             break;
                         }
+                    }
+                    // (Whatever's left is inside: gone.)
+                    if rem.len() >= 3 {
+                        cut = true;
                     }
                 }
                 frags = next;
@@ -268,6 +347,7 @@ impl Batch {
             b.idx.extend([base, base + 1, base + 2]);
         }
         *self = b;
+        cut
     }
 
     pub fn build(self) -> Option<Mesh> {
@@ -291,10 +371,41 @@ pub struct Batches {
 }
 
 impl Batches {
-    pub fn carve(&mut self, boxes: &[(Vec3, Vec3)]) {
-        for (_, b) in &mut self.list {
-            b.carve(boxes);
+    /// Carves every batch; gives the materials of those that lost anything
+    /// (left open: they want drawing from both sides).
+    pub fn carve_solids(&mut self, solids: &[Solid]) -> Vec<Handle<StandardMaterial>> {
+        let mut cut = Vec::new();
+        for (m, b) in &mut self.list {
+            if b.carve_solids(solids) {
+                cut.push(m.clone());
+            }
         }
+        cut
+    }
+
+    /// Bounding box of every batch.
+    pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        self.list.iter().filter_map(|(_, b)| b.bounds()).reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))
+    }
+
+    /// The triangles touching the box lo..hi that `keep` keeps (it's given
+    /// each one's corners): how many, and the box round them.
+    pub fn hits_in(&self, lo: Vec3, hi: Vec3, keep: impl Fn([Vec3; 3]) -> bool) -> (usize, Vec3, Vec3) {
+        let (mut n, mut a, mut b) = (0, Vec3::MAX, Vec3::MIN);
+        for (_, bt) in &self.list {
+            for t in bt.tris_in(lo, hi) {
+                let i = &bt.idx[t * 3..t * 3 + 3];
+                let p = [0, 1, 2].map(|k| Vec3::from(bt.pos[i[k] as usize]));
+                if keep(p) {
+                    n += 1;
+                    for q in p {
+                        a = a.min(q);
+                        b = b.max(q);
+                    }
+                }
+            }
+        }
+        (n, a, b)
     }
 
     pub fn get(&mut self, mat: &Handle<StandardMaterial>) -> &mut Batch {

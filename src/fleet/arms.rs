@@ -21,20 +21,25 @@
 //!   (under 10) don't get through at all.
 //!
 //! Fly any race's craft and its guns are yours: left mouse for the
-//! primary, B for the secondary.
+//! primary, B for the secondary, T to set the turrets loose on whatever is
+//! out to kill you. Turrets turn to where you look and hold their fire
+//! when they can't bear or their own hull is in the way; every weapon,
+//! the secondary too, fires from its own gun or launcher on the hull.
 
 use bevy::{light::NotShadowCaster, prelude::*};
-use std::f32::consts::{FRAC_PI_2, PI};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use super::{
+    batch::Batches,
     deco::{along, Ext},
+    hull::Hull,
     kit::{Kit, Race},
-    plan::{Built, Ctx},
+    plan::{finish, Built, Ctx},
     Class,
 };
 use crate::{
     audio::{Sfx, SfxQueue},
-    combat::{DamageQueue, DamageSet, Health, HitSphere, HullSphere},
+    combat::{DamageQueue, DamageSet, Health, HitSphere, HullSphere, Threats},
     player::{vessel_of, Controls, Mode, Player, PlayerCamera, PlayerSet},
     projectile::{fire_carried, Blast, Bullet, BulletAssets},
     ship::{Ship, Thrusters},
@@ -44,8 +49,9 @@ pub struct ArmsPlugin;
 
 impl Plugin for ArmsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup)
-            .add_systems(Update, (fire_control.after(PlayerSet).after(crate::ship::ShipSim), recover, shimmer))
+        app.init_resource::<Threats>()
+            .add_systems(Startup, setup)
+            .add_systems(Update, (fire_control.after(PlayerSet).after(crate::ship::ShipSim), recover, shimmer, debug_turrets))
             .add_systems(PostUpdate, tracers.before(bevy::transform::TransformSystems::Propagate))
             .add_systems(PostUpdate, defend.before(DamageSet));
     }
@@ -79,6 +85,80 @@ pub struct Mount {
     pub up: Vec3,
     /// A fixed gun firing forward (small craft), or a turret.
     pub fixed: bool,
+    /// The mount's frame: its Y the hull's normal, its -Z forward at rest.
+    pub rot: Quat,
+    /// Where the gun pitches, up the turning head's axis (mount frame).
+    pub pivot: Vec3,
+    /// The muzzle, in the gun's own frame.
+    pub muzzle: Vec3,
+    /// A turret's turning head and the gun that lifts in it.
+    pub head: Option<Entity>,
+    pub gun: Option<Entity>,
+    /// How it's laid now: turned and lifted (radians).
+    pub yaw: f32,
+    pub pitch: f32,
+    /// Seconds till it fires on its own again.
+    pub cool: f32,
+}
+
+/// Lowest and highest a turret's gun can be laid, off its mount's plane.
+const DEPRESS: f32 = -0.1;
+const ELEVATE: f32 = FRAC_PI_2;
+
+impl Mount {
+    fn new(at: Vec3, up: Vec3, fixed: bool) -> Self {
+        let n = up.normalize_or(Vec3::Y);
+        let f = (Vec3::NEG_Z - n * n.dot(Vec3::NEG_Z)).try_normalize().unwrap_or(Vec3::Y);
+        let rot = Quat::from_mat3(&Mat3::from_cols(n.cross(-f), n, -f));
+        Self { at, up: n, fixed, rot, pivot: Vec3::ZERO, muzzle: Vec3::ZERO, head: None, gun: None, yaw: 0.0, pitch: 0.0, cool: 0.0 }
+    }
+
+    /// The muzzle (ship space), as the gun is laid now.
+    pub fn muzzle_at(&self) -> Vec3 {
+        self.at + self.rot * (Quat::from_rotation_y(self.yaw) * (self.pivot + Quat::from_rotation_x(self.pitch) * self.muzzle))
+    }
+
+    /// How it would have to be laid (turn, lift) to point at `l` (ship space).
+    fn lay(&self, l: Vec3) -> (f32, f32) {
+        let d = self.rot.inverse() * (l - self.at) - self.pivot;
+        (f32::atan2(-d.x, -d.z), f32::atan2(d.y, Vec2::new(d.x, d.z).length()))
+    }
+
+    /// Swings toward `l` (ship space) at `slew` rad/s. True if it's on it,
+    /// can bear on it at all, and its own hull isn't in the way.
+    fn train(&mut self, l: Vec3, slew: f32, dt: f32, hull: &Hull, reach: f32) -> bool {
+        let (y, p) = self.lay(l);
+        let wrap = |a: f32| (a + PI).rem_euclid(TAU) - PI;
+        let step = slew * dt;
+        self.yaw = wrap(self.yaw + wrap(y - self.yaw).clamp(-step, step));
+        self.pitch += (p.clamp(DEPRESS, ELEVATE) - self.pitch).clamp(-step, step);
+        on_line(y, p, self.yaw, self.pitch) && p >= DEPRESS && clear_shot(hull, self.muzzle_at(), l, reach)
+    }
+}
+
+/// Whether a gun laid (yaw, pitch) points within a couple of degrees of
+/// (want_yaw, want_pitch).
+fn on_line(want_yaw: f32, want_pitch: f32, yaw: f32, pitch: f32) -> bool {
+    let d = |y: f32, p: f32| Quat::from_rotation_y(y) * Quat::from_rotation_x(p) * Vec3::NEG_Z;
+    d(want_yaw, want_pitch).dot(d(yaw, pitch)) > 0.9995
+}
+
+/// Nothing of the ship's own hull between the muzzle and the mark.
+fn clear_shot(hull: &Hull, from: Vec3, to: Vec3, reach: f32) -> bool {
+    let d = to - from;
+    let len = d.length();
+    if len < 0.01 {
+        return true;
+    }
+    let dir = d / len;
+    let mut t = 0.5;
+    while t < len.min(reach) {
+        if hull.inside(from + dir * t, 0.15) {
+            return false;
+        }
+        t += 0.8;
+    }
+    true
 }
 
 /// A ship's weapons.
@@ -86,9 +166,18 @@ pub struct Mount {
 pub struct Arms {
     pub race: Race,
     pub mounts: Vec<Mount>,
+    /// The secondary's own launcher.
+    pub launcher: Option<Mount>,
     pub cool: f32,
     pub cool2: f32,
     pub next: usize,
+    /// Turrets pick their own targets and fire on them (T).
+    pub auto: bool,
+    /// How fast its turrets swing (rad/s).
+    slew: f32,
+    /// Its hull, for what a gun can't see past, and how far across it is.
+    hull: Hull,
+    reach: f32,
 }
 
 impl Arms {
@@ -200,18 +289,48 @@ fn toughness(class: Class) -> f32 {
 /// down its length, health and its race's defence.
 pub(crate) fn arm(cx: &mut Ctx, built: &Built, race: Race, class: Class) {
     let kit = cx.fa.kit(race).clone();
-    let mounts = place(built, class);
+    let (mut mounts, launcher) = place(built, class);
     let mut x = Ext::new(&kit, built);
     x.auto = false;
-    for m in &mounts {
-        let s = match class {
-            Class::Fighter | Class::Bomber | Class::Runabout | Class::Small => 0.7,
-            Class::Cargo => 1.8,
-            Class::Warship => 3.4,
-            Class::Big => 3.0,
-            Class::Station => 4.2,
-        } * if race == Race::Ancient { 2.0 } else { 1.0 };
-        model(&mut x, &kit, race, m, s);
+    let s = match class {
+        Class::Fighter | Class::Bomber | Class::Runabout | Class::Small => 0.7,
+        Class::Cargo => 1.8,
+        Class::Warship => 3.4,
+        Class::Big => 3.0,
+        Class::Station => 4.2,
+    } * if race == Race::Ancient { 2.0 } else { 1.0 };
+    let mut launcher = launcher;
+    for (m, second) in mounts.iter_mut().map(|m| (m, false)).chain(launcher.iter_mut().map(|m| (m, true))) {
+        let mut p = Parts { s, ..default() };
+        model(&mut p, &kit, race, m.fixed, second);
+        m.pivot = p.pivot * s;
+        m.muzzle = p.muzzle * s - m.pivot;
+        // What stays put goes on the hull; a turret's head and gun are
+        // their own pieces, to swing.
+        let (mut head, mut head_lit, mut gun, mut gun_lit) = (Batches::default(), Batches::default(), Batches::default(), Batches::default());
+        for (k, lit, mesh, mat, t) in p.list {
+            match (k, m.fixed) {
+                (Part::Base, _) | (_, true) => {
+                    let t = Transform { translation: m.at + m.rot * t.translation, rotation: m.rot * t.rotation, scale: t.scale };
+                    if lit {
+                        x.glow(mesh, &mat, t);
+                    } else {
+                        x.add(mesh, &mat, t);
+                    }
+                }
+                (Part::Head, false) => if lit { &mut head_lit } else { &mut head }.add(mesh, &mat, t),
+                (Part::Gun, false) => if lit { &mut gun_lit } else { &mut gun }.add(mesh, &mat, Transform { translation: t.translation - m.pivot, ..t }),
+            }
+        }
+        if !m.fixed {
+            let h = cx.c.spawn((Transform::from_translation(m.at).with_rotation(m.rot), Visibility::default(), crate::ship::HullPart, ChildOf(built.root))).id();
+            let g = cx.c.spawn((Transform::from_translation(m.pivot), Visibility::default(), crate::ship::HullPart, ChildOf(h))).id();
+            finish(cx, h, head, true);
+            finish(cx, h, head_lit, false);
+            finish(cx, g, gun, true);
+            finish(cx, g, gun_lit, false);
+            (m.head, m.gun) = (Some(h), Some(g));
+        }
     }
     x.finish(cx, false);
     // Hit spheres down the main body, so shots hit the hull and not the
@@ -230,77 +349,93 @@ pub(crate) fn arm(cx: &mut Ctx, built: &Built, race: Race, class: Class) {
     }
     let hp = toughness(class);
     let shield = if race == Race::Tessari { hp * 0.4 } else { 0.0 };
+    let slew = match class {
+        Class::Fighter | Class::Bomber | Class::Runabout | Class::Small => 3.0,
+        Class::Cargo => 1.8,
+        Class::Warship => 1.3,
+        Class::Big => 1.0,
+        Class::Station => 0.8,
+    };
+    let (lo, hi) = built.hull.bounds();
     cx.c.entity(built.root).insert((
         Health::new(hp),
         Defence { race, shield, shield_max: shield, since_hit: 99.0, radius: longest * 0.55, disabled: false },
-        Arms { race, mounts, cool: 0.0, cool2: 0.0, next: 0 },
+        Arms { race, mounts, launcher, cool: 0.0, cool2: 0.0, next: 0, auto: false, slew, hull: built.hull.clone(), reach: (hi - lo).length() },
     ));
 }
 
 /// Where the guns go: forward guns low on the bow for small craft, turrets
 /// along the spine, belly and flanks of anything bigger, clear of the
-/// docking collars.
-fn place(built: &Built, class: Class) -> Vec<Mount> {
+/// docking collars; and the secondary's launcher, a fixed tube on a small
+/// craft's belly or a turret on a bigger one's back.
+fn place(built: &Built, class: Class) -> (Vec<Mount>, Option<Mount>) {
     let Some(body) = built.hull.vols.iter().filter(|v| v.cx == 0.0).max_by(|a, b| {
         let (a0, a1) = a.z_range();
         let (b0, b1) = b.z_range();
         (a1 - a0).total_cmp(&(b1 - b0))
     }) else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
     let (z0, z1) = body.z_range();
     let len = z1 - z0;
-    let on = |f: f32, th: f32, fixed: bool| {
-        let z = z0 + len * f;
+    let at = |z: f32, th: f32, fixed: bool| {
         let (p, n) = body.surface(z, th);
-        Mount { at: p, up: n, fixed }
+        Mount::new(p, n, fixed)
     };
-    // Flank mounts slide clear of any collar on that side.
-    let clear = |m: Mount| -> Mount {
-        let mut m = m;
-        for (_, face, out) in &built.locks {
-            if out.x * m.up.x > 0.3 && (m.at.z - face.z).abs() < 9.0 {
-                let z = face.z + if m.at.z < face.z { -9.0 } else { 9.0 };
-                let th = if m.up.x > 0.0 { 0.0 } else { PI };
-                let (p, n) = body.surface(z.clamp(z0 + len * 0.1, z1 - len * 0.1), th);
-                m = Mount { at: p, up: n, fixed: m.fixed };
+    let on = |f: f32, th: f32, fixed: bool| at(z0 + len * f, th, fixed);
+    // Flank mounts slide along the hull, clear of every collar on that side.
+    let clear = |f: f32, th: f32| -> Mount {
+        let z = z0 + len * f;
+        let free = |m: &Mount| !built.locks.iter().any(|(_, face, out)| out.x * m.up.x > 0.3 && (m.at.z - face.z).abs() < 9.0);
+        for k in 0..60 {
+            let dz = (k / 2) as f32 * 2.0 * if k % 2 == 0 { 1.0 } else { -1.0 };
+            let z = (z + dz).clamp(z0 + len * 0.08, z1 - len * 0.08);
+            let m = at(z, th, false);
+            if free(&m) {
+                return m;
             }
         }
-        m
+        at(z, th, false)
     };
     let (top, bottom, port, stbd) = (FRAC_PI_2, -FRAC_PI_2, PI, 0.0);
     let mut v = Vec::new();
+    let launcher;
     match class {
         Class::Fighter | Class::Small => {
             v.push(on(0.28, bottom + 0.55, true));
             v.push(on(0.28, bottom - 0.55, true));
+            launcher = on(0.42, bottom, true);
         }
         Class::Bomber => {
             v.push(on(0.26, bottom + 0.5, true));
             v.push(on(0.26, bottom - 0.5, true));
             v.push(on(0.62, top, false));
+            launcher = on(0.42, bottom, true);
         }
         Class::Runabout => {
             v.push(on(0.25, bottom, true));
             v.push(on(0.7, top, false));
+            launcher = on(0.45, top, false);
         }
         Class::Cargo => {
             for f in [0.18, 0.82] {
                 v.push(on(f, top, false));
             }
             v.push(on(0.5, bottom, false));
+            launcher = on(0.5, top, false);
         }
         Class::Warship => {
             for f in [0.18, 0.3, 0.72, 0.84] {
                 v.push(on(f, top, false));
             }
             for f in [0.25, 0.55, 0.8] {
-                v.push(clear(on(f, port, false)));
-                v.push(clear(on(f, stbd, false)));
+                v.push(clear(f, port));
+                v.push(clear(f, stbd));
             }
             for f in [0.35, 0.65] {
                 v.push(on(f, bottom, false));
             }
+            launcher = on(0.45, top, false);
         }
         Class::Big => {
             for f in [0.15, 0.5, 0.85] {
@@ -308,117 +443,239 @@ fn place(built: &Built, class: Class) -> Vec<Mount> {
                 v.push(on(f, bottom, false));
             }
             for f in [0.3, 0.7] {
-                v.push(clear(on(f, port + 0.6, false)));
-                v.push(clear(on(f, stbd - 0.6, false)));
+                v.push(clear(f, port + 0.6));
+                v.push(clear(f, stbd - 0.6));
             }
+            launcher = on(0.32, top, false);
         }
         Class::Station => {
             for f in [0.12, 0.38, 0.62, 0.88] {
                 v.push(on(f, top, false));
                 v.push(on(f, bottom, false));
             }
+            launcher = on(0.25, top, false);
         }
     }
-    v
+    (v, Some(launcher))
 }
 
-/// The race's gun, at a mount, `s` its scale.
-fn model(x: &mut Ext, kit: &Kit, race: Race, m: &Mount, s: f32) {
-    let rot = Quat::from_rotation_arc(Vec3::Y, m.up.normalize_or(Vec3::Y));
-    let at = m.at;
-    let t = |p: Vec3| at + rot * (p * s);
-    let fwd = rot * along(); // a cylinder's axis laid along Z, in mount space
+/// Which piece of a gun a part belongs to.
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    /// Fixed to the hull.
+    Base,
+    /// The head that turns on it.
+    Head,
+    /// The gun that lifts in the head.
+    Gun,
+}
+
+/// A gun's parts in its mount's frame (Y up off the hull, -Z its line of
+/// fire at rest), positions in units of its scale `s`; where its gun
+/// pivots and where its muzzle is, in the same units.
+#[derive(Default)]
+struct Parts {
+    s: f32,
+    list: Vec<(Part, bool, Mesh, Handle<StandardMaterial>, Transform)>,
+    pivot: Vec3,
+    muzzle: Vec3,
+}
+
+impl Parts {
+    fn put(&mut self, k: Part, lit: bool, mesh: impl Into<Mesh>, mat: &Handle<StandardMaterial>, p: Vec3, r: Quat, scale: Vec3) {
+        self.list.push((k, lit, mesh.into(), mat.clone(), Transform::from_translation(p * self.s).with_rotation(r).with_scale(scale)));
+    }
+    fn add(&mut self, k: Part, mesh: impl Into<Mesh>, mat: &Handle<StandardMaterial>, p: Vec3, r: Quat) {
+        self.put(k, false, mesh, mat, p, r, Vec3::ONE);
+    }
+    fn glow(&mut self, k: Part, mesh: impl Into<Mesh>, mat: &Handle<StandardMaterial>, p: Vec3, r: Quat) {
+        self.put(k, true, mesh, mat, p, r, Vec3::ONE);
+    }
+}
+
+/// The race's gun (or, `second`, its launcher for the secondary).
+fn model(p: &mut Parts, kit: &Kit, race: Race, fixed: bool, second: bool) {
+    use Part::*;
+    let s = p.s;
+    let (id, fwd) = (Quat::IDENTITY, along()); // upright; a cylinder laid along Z
+    let v = Vec3::new;
+    if second {
+        // A launcher: a squat turning drum, and on it the race's rack,
+        // tubes open forward.
+        p.add(Base, Cylinder::new(0.6 * s, 0.25 * s), &kit.hull_dark, v(0.0, 0.1, 0.0), id);
+        p.pivot = v(0.0, 0.7, 0.0);
+        if !fixed {
+            p.add(Head, Cylinder::new(0.5 * s, 0.4 * s), &kit.hull, v(0.0, 0.35, 0.0), id);
+        }
+        match race {
+            Race::Human => {
+                p.add(Gun, Cuboid::new(1.3 * s, 0.7 * s, 1.5 * s), &kit.accent, v(0.0, 0.75, 0.0), id);
+                for (i, j) in [(-1.0f32, 0.0f32), (1.0, 0.0), (-1.0, 1.0), (1.0, 1.0), (0.0, 0.0), (0.0, 1.0)] {
+                    p.add(Gun, Cylinder::new(0.14 * s, 0.1 * s), &kit.metal, v(i * 0.38, 0.6 + j * 0.3, -0.76), fwd);
+                }
+                p.muzzle = v(0.0, 0.75, -0.9);
+            }
+            Race::Tessari => {
+                // A gold cradle, the sunburst's ring held up in it.
+                p.add(Gun, Sphere::new(0.45 * s).mesh().uv(16, 8), &kit.hull, v(0.0, 0.7, 0.1), id);
+                p.add(Gun, Torus::new(0.4 * s, 0.5 * s), &kit.accent, v(0.0, 0.8, -0.6), fwd);
+                p.glow(Gun, Circle::new(0.4 * s), &kit.glow, v(0.0, 0.8, -0.62), Quat::from_rotation_y(PI));
+                p.muzzle = v(0.0, 0.8, -0.8);
+            }
+            Race::Vorr => {
+                // A flak mortar: one fat stub of a barrel.
+                p.add(Gun, Cuboid::new(1.2 * s, 0.8 * s, 1.2 * s), &kit.hull_dark, v(0.0, 0.7, 0.2), id);
+                p.add(Gun, Cylinder::new(0.42 * s, 1.4 * s), &kit.metal, v(0.0, 0.8, -0.9), fwd);
+                p.add(Gun, Cylinder::new(0.55 * s, 0.3 * s), &kit.accent, v(0.0, 0.8, -1.5), fwd);
+                p.muzzle = v(0.0, 0.8, -1.7);
+            }
+            Race::Ixil => {
+                // A swollen sac, its pores lit.
+                p.put(Gun, false, Sphere::new(0.6 * s).mesh().uv(12, 8), &kit.hull_dark, v(0.0, 0.75, 0.0), id, Vec3::new(1.0, 0.8, 1.3));
+                for k in 0..5 {
+                    let a = k as f32 * 1.25;
+                    p.glow(Gun, Sphere::new(0.1 * s).mesh().ico(1).unwrap(), &kit.glow, v(a.cos() * 0.25, 0.75 + a.sin() * 0.2, -0.72), id);
+                }
+                p.muzzle = v(0.0, 0.75, -0.9);
+            }
+            Race::Oruun => {
+                // The mine drum, on its side, a hatch forward.
+                p.add(Gun, Cylinder::new(0.5 * s, 1.2 * s), &kit.accent, v(0.0, 0.8, 0.0), Quat::from_rotation_z(FRAC_PI_2));
+                p.add(Gun, Cuboid::new(0.7 * s, 0.6 * s, 0.3 * s), &kit.hull_dark, v(0.0, 0.8, -0.55), id);
+                p.muzzle = v(0.0, 0.8, -0.8);
+            }
+            Race::Silent | Race::Ancient => {
+                // A bigger eye, lidded in stone.
+                p.add(Gun, Torus::new(0.4 * s, 0.6 * s), &kit.hull_dark, v(0.0, 0.75, -0.2), fwd);
+                p.glow(Gun, Sphere::new(0.38 * s).mesh().uv(12, 8), &kit.floor_glow, v(0.0, 0.75, -0.1), id);
+                p.muzzle = v(0.0, 0.75, -0.7);
+            }
+        }
+        if fixed {
+            // (Under a small craft's belly: no drum, the rack straight on.)
+            p.list.retain(|(k, ..)| *k != Base);
+            for e in &mut p.list {
+                e.4.translation.y -= 0.45 * s;
+            }
+            p.muzzle.y -= 0.45;
+        }
+        return;
+    }
     match race {
         Race::Human => {
             // A squared-off turret with twin barrels; fixed guns are a shrouded barrel.
-            if m.fixed {
-                x.add(Cuboid::new(0.5 * s, 0.4 * s, 1.6 * s), &kit.hull_dark, Transform::from_translation(t(Vec3::new(0.0, 0.1, 0.0))).with_rotation(rot));
-                x.add(Cylinder::new(0.09 * s, 2.2 * s), &kit.metal, Transform::from_translation(t(Vec3::new(0.0, 0.1, -1.6))).with_rotation(fwd));
+            if fixed {
+                p.add(Base, Cuboid::new(0.5 * s, 0.4 * s, 1.6 * s), &kit.hull_dark, v(0.0, 0.1, 0.0), id);
+                p.add(Base, Cylinder::new(0.09 * s, 2.2 * s), &kit.metal, v(0.0, 0.1, -1.6), fwd);
+                p.muzzle = v(0.0, 0.1, -2.7);
             } else {
-                x.add(Cylinder::new(0.75 * s, 0.3 * s), &kit.hull_dark, Transform::from_translation(t(Vec3::new(0.0, 0.1, 0.0))).with_rotation(rot));
-                x.add(Cuboid::new(1.1 * s, 0.55 * s, 1.3 * s), &kit.hull, Transform::from_translation(t(Vec3::new(0.0, 0.5, 0.1))).with_rotation(rot));
-                for o in [-0.25f32, 0.25] {
-                    x.add(Cylinder::new(0.08 * s, 1.8 * s), &kit.metal, Transform::from_translation(t(Vec3::new(o, 0.55, -1.3))).with_rotation(fwd));
-                }
+                p.add(Base, Cylinder::new(0.75 * s, 0.3 * s), &kit.hull_dark, v(0.0, 0.1, 0.0), id);
+                p.add(Head, Cuboid::new(1.1 * s, 0.55 * s, 1.3 * s), &kit.hull, v(0.0, 0.5, 0.1), id);
                 // A missile box behind it: six tubes.
-                x.add(Cuboid::new(0.9 * s, 0.6 * s, 0.7 * s), &kit.accent, Transform::from_translation(t(Vec3::new(0.0, 0.45, 1.25))).with_rotation(rot));
+                p.add(Head, Cuboid::new(0.9 * s, 0.6 * s, 0.7 * s), &kit.accent, v(0.0, 0.45, 1.25), id);
+                p.pivot = v(0.0, 0.55, 0.0);
+                p.add(Gun, Cuboid::new(0.8 * s, 0.32 * s, 0.4 * s), &kit.hull_dark, v(0.0, 0.55, -0.6), id);
+                for o in [-0.25f32, 0.25] {
+                    p.add(Gun, Cylinder::new(0.08 * s, 1.8 * s), &kit.metal, v(o, 0.55, -1.5), fwd);
+                }
+                p.muzzle = v(0.0, 0.55, -2.4);
             }
         }
         Race::Tessari => {
             // A slender gold lance on a pearl dome, a glowing ring at its tip.
-            x.add(Sphere::new(0.55 * s).mesh().uv(16, 8), &kit.hull, Transform::from_translation(t(Vec3::ZERO)).with_rotation(rot));
-            let n = if m.fixed { 1 } else { 1 };
-            for _ in 0..n {
-                x.add(Cylinder::new(0.06 * s, 3.0 * s), &kit.accent, Transform::from_translation(t(Vec3::new(0.0, 0.4, -1.5))).with_rotation(fwd));
-                x.glow(Torus::new(0.1 * s, 0.17 * s), &kit.glow, Transform::from_translation(t(Vec3::new(0.0, 0.4, -3.0))).with_rotation(fwd));
-            }
+            p.add(Base, Torus::new(0.45 * s, 0.6 * s), &kit.accent, v(0.0, 0.05, 0.0), id);
+            p.add(if fixed { Base } else { Head }, Sphere::new(0.55 * s).mesh().uv(16, 8), &kit.hull, Vec3::ZERO, id);
+            p.pivot = v(0.0, 0.4, 0.0);
+            p.add(Gun, Cylinder::new(0.06 * s, 3.0 * s), &kit.accent, v(0.0, 0.4, -1.5), fwd);
+            p.glow(Gun, Torus::new(0.1 * s, 0.17 * s), &kit.glow, v(0.0, 0.4, -3.0), fwd);
+            p.muzzle = v(0.0, 0.4, -3.1);
         }
         Race::Vorr => {
             // A heavy slab of a turret, one fat barrel and a blast collar.
-            x.add(Cuboid::new(1.4 * s, 0.7 * s, 1.6 * s), &kit.hull_dark, Transform::from_translation(t(Vec3::new(0.0, 0.3, 0.0))).with_rotation(rot));
-            x.add(Cuboid::new(0.9 * s, 0.4 * s, 0.9 * s), &kit.accent, Transform::from_translation(t(Vec3::new(0.0, 0.75, 0.3))).with_rotation(rot));
-            x.add(Cylinder::new(0.22 * s, 2.2 * s), &kit.metal, Transform::from_translation(t(Vec3::new(0.0, 0.4, -1.7))).with_rotation(fwd));
-            x.add(Cylinder::new(0.32 * s, 0.4 * s), &kit.hull_dark, Transform::from_translation(t(Vec3::new(0.0, 0.4, -2.7))).with_rotation(fwd));
+            p.add(Base, Cylinder::new(0.8 * s, 0.25 * s), &kit.hull_dark, v(0.0, 0.1, 0.0), id);
+            p.add(Head, Cuboid::new(1.4 * s, 0.7 * s, 1.6 * s), &kit.hull_dark, v(0.0, 0.45, 0.0), id);
+            p.add(Head, Cuboid::new(0.9 * s, 0.4 * s, 0.9 * s), &kit.accent, v(0.0, 0.9, 0.3), id);
+            p.pivot = v(0.0, 0.5, 0.0);
+            p.add(Gun, Cylinder::new(0.22 * s, 2.2 * s), &kit.metal, v(0.0, 0.5, -1.7), fwd);
+            p.add(Gun, Cylinder::new(0.32 * s, 0.4 * s), &kit.hull_dark, v(0.0, 0.5, -2.7), fwd);
+            p.muzzle = v(0.0, 0.5, -2.95);
         }
         Race::Ixil => {
             // A swollen bulb with a glowing mouth and two feelers.
-            x.add(Sphere::new(0.7 * s).mesh().uv(12, 8), &kit.hull_dark, Transform::from_translation(t(Vec3::new(0.0, 0.2, 0.0))).with_rotation(rot).with_scale(Vec3::new(1.0, 0.8, 1.4)));
-            x.glow(Sphere::new(0.25 * s).mesh().uv(10, 6), &kit.glow, Transform::from_translation(t(Vec3::new(0.0, 0.35, -0.9))).with_rotation(rot));
+            p.add(Base, Cylinder::new(0.35 * s, 0.3 * s), &kit.hull, v(0.0, 0.1, 0.0), id);
+            p.pivot = v(0.0, 0.3, 0.0);
+            p.put(Gun, false, Sphere::new(0.7 * s).mesh().uv(12, 8), &kit.hull_dark, v(0.0, 0.3, 0.0), id, Vec3::new(1.0, 0.8, 1.4));
+            p.glow(Gun, Sphere::new(0.25 * s).mesh().uv(10, 6), &kit.glow, v(0.0, 0.4, -0.9), id);
             for o in [-1.0f32, 1.0] {
-                let a = t(Vec3::new(o * 0.4, 0.4, -0.5));
-                let b = t(Vec3::new(o * 0.7, 0.6, -1.8));
-                x.add(Cone { radius: 0.08 * s, height: (b - a).length() }.mesh().resolution(5).build(), &kit.hull, Transform::from_translation((a + b) * 0.5).with_rotation(Quat::from_rotation_arc(Vec3::Y, (b - a).normalize())));
+                let a = v(o * 0.4, 0.45, -0.5);
+                let b = v(o * 0.7, 0.65, -1.8);
+                p.add(Gun, Cone { radius: 0.08 * s, height: (b - a).length() * s }.mesh().resolution(5).build(), &kit.hull, (a + b) * 0.5, Quat::from_rotation_arc(Vec3::Y, (b - a).normalize()));
             }
+            p.muzzle = v(0.0, 0.4, -1.15);
         }
         Race::Oruun => {
             // A drum turret: a squat cylinder in a ring, the caster's two
             // electrode horns forward, a mine drum on its back.
-            x.add(Cylinder::new(0.7 * s, 0.5 * s), &kit.hull_dark, Transform::from_translation(t(Vec3::new(0.0, 0.2, 0.0))).with_rotation(rot));
-            x.add(Torus::new(0.7 * s, 0.82 * s), &kit.accent, Transform::from_translation(t(Vec3::new(0.0, 0.45, 0.0))).with_rotation(rot));
-            x.add(Cylinder::new(0.45 * s, 0.7 * s), &kit.hull, Transform::from_translation(t(Vec3::new(0.0, 0.75, 0.0))).with_rotation(rot));
+            p.add(Base, Cylinder::new(0.7 * s, 0.5 * s), &kit.hull_dark, v(0.0, 0.2, 0.0), id);
+            p.add(Base, Torus::new(0.7 * s, 0.82 * s), &kit.accent, v(0.0, 0.45, 0.0), id);
+            p.add(Head, Cylinder::new(0.45 * s, 0.7 * s), &kit.hull, v(0.0, 0.75, 0.0), id);
+            if !fixed {
+                p.add(Head, Cylinder::new(0.3 * s, 0.6 * s), &kit.accent, v(0.0, 0.85, 0.75), Quat::from_rotation_z(FRAC_PI_2));
+            }
+            p.pivot = v(0.0, 0.8, 0.0);
             for o in [-1.0f32, 1.0] {
-                x.add(Cylinder::new(0.07 * s, 1.6 * s), &kit.metal, Transform::from_translation(t(Vec3::new(o * 0.22, 0.8, -1.1))).with_rotation(fwd));
-                x.glow(Sphere::new(0.1 * s).mesh().ico(1).unwrap(), &kit.glow, Transform::from_translation(t(Vec3::new(o * 0.22, 0.8, -1.9))));
+                p.add(Gun, Cylinder::new(0.07 * s, 1.6 * s), &kit.metal, v(o * 0.22, 0.8, -1.1), fwd);
+                p.glow(Gun, Sphere::new(0.1 * s).mesh().ico(1).unwrap(), &kit.glow, v(o * 0.22, 0.8, -1.9), id);
             }
-            if !m.fixed {
-                x.add(Cylinder::new(0.3 * s, 0.6 * s), &kit.accent, Transform::from_translation(t(Vec3::new(0.0, 0.85, 0.75))).with_rotation(rot * Quat::from_rotation_z(FRAC_PI_2)));
-            }
+            p.muzzle = v(0.0, 0.8, -2.0);
         }
-        Race::Silent => {
-            // A small eye of their own: a dark rim round a dome of green.
-            x.add(Torus::new(0.45 * s, 0.7 * s), &kit.hull_dark, Transform::from_translation(t(Vec3::new(0.0, 0.05, 0.0))).with_rotation(rot));
-            x.glow(Sphere::new(0.4 * s).mesh().uv(12, 8), &kit.glow, Transform::from_translation(t(Vec3::ZERO)).with_rotation(rot).with_scale(Vec3::new(1.0, 0.4, 1.0)));
-        }
-        Race::Ancient => {
-            // A black ring round a dead eye.
-            x.add(Torus::new(0.55 * s, 0.8 * s), &kit.hull_dark, Transform::from_translation(t(Vec3::new(0.0, 0.15, 0.0))).with_rotation(rot));
-            x.glow(Sphere::new(0.4 * s).mesh().uv(10, 8), &kit.floor_glow, Transform::from_translation(t(Vec3::new(0.0, 0.1, 0.0))).with_rotation(rot).with_scale(Vec3::new(1.0, 0.5, 1.0)));
+        Race::Silent | Race::Ancient => {
+            // A dark rim round an eye that turns to look, a short stone
+            // snout the way it looks.
+            let (rim, eye) = if race == Race::Silent { (&kit.hull_dark, &kit.glow) } else { (&kit.hull_dark, &kit.floor_glow) };
+            p.add(Base, Torus::new(0.55 * s, 0.8 * s), rim, v(0.0, 0.1, 0.0), id);
+            p.pivot = v(0.0, 0.25, 0.0);
+            p.put(Gun, true, Sphere::new(0.45 * s).mesh().uv(12, 8), eye, v(0.0, 0.25, 0.0), id, Vec3::new(1.0, 0.75, 1.0));
+            p.add(Gun, Cylinder::new(0.16 * s, 0.7 * s), rim, v(0.0, 0.25, -0.6), fwd);
+            p.glow(Gun, Circle::new(0.12 * s), eye, v(0.0, 0.25, -0.96), Quat::from_rotation_y(PI));
+            p.muzzle = v(0.0, 0.25, -1.0);
         }
     }
 }
 
-/// Your guns, while you fly a fleet craft: left mouse the primary (the
-/// mounts fire in turn at where you're looking), B the secondary.
+/// Your guns, while you fly a fleet craft: left mouse the primary, B the
+/// secondary, T to let the turrets choose their own targets.
+///
+/// Every turret swings to where you're looking (the middle of your view,
+/// 1.5 km out; flying on a screen, what the bow camera sees there), as fast
+/// as it can turn, and only fires once it's on it, it can bear that way,
+/// and nothing of its own hull is in the way. Fixed guns fire down the
+/// nose, turning in their mounts a little. Set loose (T), each turret takes
+/// the nearest thing out to kill you that it can see and fires on it alone.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn fire_control(
     mut commands: Commands,
     time: Res<Time>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mouse: Res<ButtonInput<MouseButton>>,
+    (keys, mouse): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
     controls: Res<Controls>,
-    bullets: Option<Res<BulletAssets>>,
-    aa: Option<Res<ArmsAssets>>,
+    (bullets, aa, threats): (Option<Res<BulletAssets>>, Option<Res<ArmsAssets>>, Res<Threats>),
     mut sfx: ResMut<SfxQueue>,
     player: Single<(&Player, &ChildOf)>,
     camera: Single<&GlobalTransform, With<PlayerCamera>>,
     is_ship: Query<(), With<Ship>>,
     parents: Query<&ChildOf>,
     mut armed: Query<(Entity, &mut Arms, &Ship, &GlobalTransform, Option<&Defence>)>,
+    screens: Query<(&super::plan::FeedScreen, &GlobalTransform)>,
+    feed: Query<(&GlobalTransform, &Camera, &Projection), With<super::BowCam>>,
+    mut pose: Query<&mut Transform, Without<Ship>>,
 ) {
     let dt = time.delta_secs();
     for (_, mut a, ..) in &mut armed {
         a.cool = (a.cool - dt).max(0.0);
         a.cool2 = (a.cool2 - dt).max(0.0);
+        for m in &mut a.mounts {
+            m.cool = (m.cool - dt).max(0.0);
+        }
     }
     let (p, parent) = *player;
     if p.mode != Mode::Piloting || controls.scripted || !controls.grabbed {
@@ -430,25 +687,111 @@ fn fire_control(
     if ship.docked || arms.mounts.is_empty() || def.is_some_and(|d| d.disabled) {
         return;
     }
+    if keys.just_pressed(KeyCode::KeyT) {
+        arms.auto = !arms.auto;
+    }
     let lag = ship.vel * dt;
-    // Fixed guns fire down the nose (converging 1.5 km out), whatever the
-    // chase camera is looking at; turrets swing to where you look (drag the
-    // view round with the right button), as far as their arc allows.
-    let look = camera.translation() + camera.forward().as_vec3() * 1500.0 + lag;
+    let (eye, ahead) = (camera.translation(), camera.forward().as_vec3());
+    let shown = if controls.external {
+        None
+    } else {
+        feed.iter().find(|(_, c, _)| c.is_active).and_then(|(cg, _, proj)| {
+            let fov = if let Projection::Perspective(p) = proj { p.fov } else { 0.73 };
+            super::plan::through_screen(eye, ahead, screens.iter().map(|(s, g)| (*s, *g)), cg, fov)
+        })
+    };
+    let look = shown.unwrap_or(eye + ahead * 1500.0) + lag;
     let bore = gt.translation() + gt.forward().as_vec3() * 1500.0 + lag;
-    let aim_for = |m: &Mount| -> Vec3 {
-        if m.fixed {
-            return bore;
+    let nose = gt.forward().as_vec3();
+    let inv = gt.affine().inverse();
+    let to_ship = |w: Vec3| inv.transform_point3(w);
+    let look_l = to_ship(look);
+    // A fixed gun turns in its mount a little; past that, it fires down the nose.
+    let fixed_aim = |m: &Mount| -> Vec3 {
+        let from = gt.transform_point(m.muzzle_at());
+        if (look - from).normalize_or_zero().dot(nose) > 0.978 {
+            look
+        } else {
+            bore
         }
-        let from = gt.transform_point(m.at);
-        let up = (gt.rotation() * m.up).normalize_or(Vec3::Y);
-        if (look - from).normalize_or_zero().dot(up) > -0.05 { look } else { bore }
     };
     let race = arms.race;
     let (pt, st) = timing(race);
+    let speed = match race {
+        Race::Human => 900.0,
+        Race::Tessari => 2600.0,
+        Race::Vorr => 600.0,
+        Race::Ixil => 420.0,
+        Race::Oruun => 1400.0,
+        Race::Silent => 2400.0,
+        Race::Ancient => 3200.0,
+    };
+    // (How far a turret looks for something to shoot on its own.)
+    let range = (speed * 2.0f32).clamp(900.0, 2400.0);
+    let arms = &mut *arms;
+    let (slew, reach, auto, n) = (arms.slew, arms.reach, arms.auto, arms.mounts.len());
+    let pose_of = |pose: &mut Query<&mut Transform, Without<Ship>>, m: &Mount| {
+        if let Some(mut t) = m.head.and_then(|h| pose.get_mut(h).ok()) {
+            t.rotation = m.rot * Quat::from_rotation_y(m.yaw);
+        }
+        if let Some(mut t) = m.gun.and_then(|g| pose.get_mut(g).ok()) {
+            t.rotation = Quat::from_rotation_x(m.pitch);
+        }
+    };
+    // Lay every turret: on its own mark if it's choosing them, on your
+    // sight if not. Which of them could fire at your sight now, and which
+    // fire on their own (at what).
+    let mut ready = vec![false; n];
+    let mut loose: Vec<(usize, Vec3)> = Vec::new();
+    for (j, m) in arms.mounts.iter_mut().enumerate() {
+        if m.fixed {
+            ready[j] = true;
+            continue;
+        }
+        let mark = if auto {
+            let from = gt.transform_point(m.muzzle_at());
+            threats
+                .0
+                .iter()
+                .filter_map(|&(at, vel, size)| {
+                    let d = at.distance(from);
+                    if d > range + size {
+                        return None;
+                    }
+                    let lead = at + (vel - ship.vel) * (d / speed);
+                    let l = to_ship(lead);
+                    let (_, pitch) = m.lay(l);
+                    (pitch >= DEPRESS && clear_shot(&arms.hull, m.muzzle_at(), l, reach)).then_some((d, lead))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, w)| w)
+        } else {
+            None
+        };
+        let on = m.train(mark.map_or(look_l, to_ship), slew, dt, &arms.hull, reach);
+        pose_of(&mut pose, m);
+        match mark {
+            Some(w) => {
+                if on && m.cool <= 0.0 {
+                    m.cool = pt * n as f32;
+                    loose.push((j, w));
+                }
+            }
+            None => ready[j] = on,
+        }
+    }
+    // The launcher lays itself on your sight too.
+    let launcher_on = match arms.launcher.as_mut() {
+        Some(m) if !m.fixed => {
+            let on = m.train(look_l, slew, dt, &arms.hull, reach);
+            pose_of(&mut pose, m);
+            on
+        }
+        Some(_) => true,
+        None => false,
+    };
     let shoot = |commands: &mut Commands, from: Vec3, dir: Vec3, speed: f32, dmg: f32, heavy: bool, blast: f32, scale: Vec3, mat: &Handle<StandardMaterial>| {
         let b = fire_carried(commands, &bullets, None, from, dir * speed, ship.vel, dmg, Some(e), heavy);
-
         let mut ec = commands.entity(b);
         ec.insert((MeshMaterial3d(mat.clone()), Transform::from_translation(from).looking_to(dir, if dir.y.abs() > 0.9 { Vec3::X } else { Vec3::Y }).with_scale(scale), Tracer(scale)));
         if blast > 0.0 {
@@ -456,65 +799,73 @@ fn fire_control(
         }
     };
     let i = idx(race);
+    let primary = |commands: &mut Commands, sfx: &mut SfxQueue, from: Vec3, dir: Vec3| match race {
+        Race::Human => {
+            shoot(commands, from, dir, speed, 3.0, false, 0.0, Vec3::new(0.05, 0.05, 1.4), &aa.round[i]);
+            sfx.play(Sfx::Carbine, from, 1.0);
+        }
+        Race::Tessari => {
+            shoot(commands, from, dir, speed, 7.0, false, 0.0, Vec3::new(0.06, 0.06, 18.0), &aa.round[i]);
+            sfx.play(Sfx::Beep, from, 1.2);
+        }
+        Race::Vorr => {
+            shoot(commands, from, dir, speed, 10.0, true, 6.0, Vec3::new(0.25, 0.25, 2.5), &aa.round[i]);
+            sfx.play(Sfx::Cannon, from, 1.4);
+        }
+        Race::Ixil => {
+            shoot(commands, from, dir, speed, 7.0, true, 4.0, Vec3::new(0.45, 0.45, 1.2), &aa.round[i]);
+            sfx.play(Sfx::Hiss, from, 1.2);
+        }
+        Race::Oruun => {
+            // An arc: a jagged bolt, two forks off it.
+            for k in 0..3 {
+                let j = Vec3::new((k as f32 * 2.1).sin(), (k as f32 * 3.7).cos(), 0.0) * 0.006 * k as f32;
+                shoot(commands, from, (dir + gt.rotation() * j).normalize(), speed, if k == 0 { 4.0 } else { 1.5 }, false, 0.0, Vec3::new(0.07, 0.07, 7.0), &aa.round[i]);
+            }
+            sfx.play(Sfx::Beep, from, 0.8);
+        }
+        Race::Silent => {
+            // The stare: a needle of green, there and gone.
+            shoot(commands, from, dir, speed, 6.0, false, 0.0, Vec3::new(0.09, 0.09, 14.0), &aa.round[i]);
+            sfx.play(Sfx::Beep, from, 0.5);
+        }
+        Race::Ancient => {
+            // The keening: one long, slow, terrible note of light.
+            shoot(commands, from, dir, speed, 22.0, true, 3.0, Vec3::new(0.12, 0.12, 30.0), &aa.round[i]);
+            sfx.play(Sfx::Gate, from, 0.6);
+        }
+    };
+    // Turrets on their own marks.
+    for (j, w) in loose {
+        let from = gt.transform_point(arms.mounts[j].muzzle_at()) + lag;
+        primary(&mut commands, &mut sfx, from, (w - from).normalize_or(nose));
+    }
+    // Yours: the guns that can fire take turns. (A turret that can't bear
+    // on where you look, or can't see it past the hull, holds its fire.)
     if mouse.pressed(MouseButton::Left) && arms.cool <= 0.0 {
-        arms.cool = pt;
-        // (Turrets that can't bear on where you look wait their turn.)
-        let n = arms.mounts.len();
-        let bears = |m: &Mount| m.fixed || aim_for(m) == look;
-        let k = (0..n).map(|j| (arms.next + j) % n).find(|&j| bears(&arms.mounts[j])).unwrap_or(arms.next % n);
-        let m = arms.mounts[k];
-        arms.next = k + 1;
-        let from = gt.transform_point(m.at + m.up * 0.6) + lag;
-        let dir = (aim_for(&m) - from).normalize_or(gt.forward().as_vec3());
-        match race {
-            Race::Human => {
-                shoot(&mut commands, from, dir, 900.0, 3.0, false, 0.0, Vec3::new(0.05, 0.05, 1.4), &aa.round[i]);
-                sfx.play(Sfx::Carbine, from, 1.0);
-            }
-            Race::Tessari => {
-                shoot(&mut commands, from, dir, 2600.0, 7.0, false, 0.0, Vec3::new(0.06, 0.06, 18.0), &aa.round[i]);
-                sfx.play(Sfx::Beep, from, 1.2);
-            }
-            Race::Vorr => {
-                shoot(&mut commands, from, dir, 600.0, 10.0, true, 6.0, Vec3::new(0.25, 0.25, 2.5), &aa.round[i]);
-                sfx.play(Sfx::Cannon, from, 1.4);
-            }
-            Race::Ixil => {
-                shoot(&mut commands, from, dir, 420.0, 7.0, true, 4.0, Vec3::new(0.45, 0.45, 1.2), &aa.round[i]);
-                sfx.play(Sfx::Hiss, from, 1.2);
-            }
-            Race::Oruun => {
-                // An arc: a jagged bolt, two forks off it.
-                for k in 0..3 {
-                    let j = Vec3::new((k as f32 * 2.1).sin(), (k as f32 * 3.7).cos(), 0.0) * 0.006 * k as f32;
-                    shoot(&mut commands, from, (dir + gt.rotation() * j).normalize(), 1400.0, if k == 0 { 4.0 } else { 1.5 }, false, 0.0, Vec3::new(0.07, 0.07, 7.0), &aa.round[i]);
-                }
-                sfx.play(Sfx::Beep, from, 0.8);
-            }
-            Race::Silent => {
-                // The stare: a needle of green, there and gone.
-                shoot(&mut commands, from, dir, 2400.0, 6.0, false, 0.0, Vec3::new(0.09, 0.09, 14.0), &aa.round[i]);
-                sfx.play(Sfx::Beep, from, 0.5);
-            }
-            Race::Ancient => {
-                // The keening: one long, slow, terrible note of light.
-                shoot(&mut commands, from, dir, 3200.0, 22.0, true, 3.0, Vec3::new(0.12, 0.12, 30.0), &aa.round[i]);
-                sfx.play(Sfx::Gate, from, 0.6);
-            }
+        if let Some(k) = (0..n).map(|j| (arms.next + j) % n).find(|&j| ready[j]) {
+            arms.cool = pt;
+            arms.next = k + 1;
+            let m = arms.mounts[k];
+            let from = gt.transform_point(m.muzzle_at()) + lag;
+            let to = if m.fixed { fixed_aim(&m) } else { look };
+            primary(&mut commands, &mut sfx, from, (to - from).normalize_or(nose));
         }
     }
-    if keys.just_pressed(KeyCode::KeyB) && arms.cool2 <= 0.0 {
+    let Some(lm) = arms.launcher else { return };
+    if keys.just_pressed(KeyCode::KeyB) && arms.cool2 <= 0.0 && launcher_on {
         arms.cool2 = st;
         let fwd = gt.forward().as_vec3();
         let up = gt.up().as_vec3();
         let right = gt.right().as_vec3();
-        let from = gt.transform_point(arms.mounts[0].at + arms.mounts[0].up * 1.2) + lag;
-        let dir = (aim_for(&arms.mounts[0]) - from).normalize_or(fwd);
+        let from = gt.transform_point(lm.muzzle_at()) + lag;
+        let to = if lm.fixed { fixed_aim(&lm) } else { look };
+        let dir = (to - from).normalize_or(fwd);
         match race {
             Race::Human => {
-                // A pair of Hammers off the rails.
+                // A pair of Hammers out of the tubes.
                 for o in [-1.0f32, 1.0] {
-                    shoot(&mut commands, from + right * o * 1.2, (dir + right * o * 0.01).normalize(), 280.0, 45.0, true, 10.0, Vec3::new(0.3, 0.3, 2.2), &aa.heavy[i]);
+                    shoot(&mut commands, from + right * o * 0.3, (dir + right * o * 0.01).normalize(), 280.0, 45.0, true, 10.0, Vec3::new(0.3, 0.3, 2.2), &aa.heavy[i]);
                 }
                 sfx.play(Sfx::Hiss, from, 2.0);
             }
@@ -542,7 +893,7 @@ fn fire_control(
             Race::Oruun => {
                 // Three tether mines: slow, heavy, a wide blast.
                 for o in [-1.0f32, 0.0, 1.0] {
-                    shoot(&mut commands, from + right * o * 2.0, (dir + right * o * 0.04).normalize(), 110.0, 90.0, true, 22.0, Vec3::splat(1.1), &aa.heavy[i]);
+                    shoot(&mut commands, from, (dir + right * o * 0.04).normalize(), 110.0, 90.0, true, 22.0, Vec3::splat(1.1), &aa.heavy[i]);
                 }
                 sfx.play(Sfx::Cannon, from, 1.5);
             }
@@ -559,6 +910,38 @@ fn fire_control(
                 sfx.play(Sfx::Gate, from, 1.6);
             }
         }
+    }
+}
+
+/// Debug: BTF_TURRETS=NAME,yaw,pitch lays that ship's turrets on a point
+/// 1.5 km off that way (ship space, yaw 0 dead ahead, + to port), and says
+/// at 12 s which of them could fire.
+fn debug_turrets(time: Res<Time>, mut done: Local<bool>, mut ships: Query<(&super::plan::FleetShip, &mut Arms, &GlobalTransform)>, mut pose: Query<&mut Transform, Without<Ship>>) {
+    let Ok(v) = std::env::var("BTF_TURRETS") else { return };
+    let mut it = v.split(',');
+    let name = it.next().unwrap_or_default().to_uppercase();
+    let nums: Vec<f32> = it.filter_map(|x| x.parse().ok()).collect();
+    let (yaw, pitch) = (nums.first().copied().unwrap_or(0.0), nums.get(1).copied().unwrap_or(0.0));
+    let Some((fs, mut arms, gt)) = ships.iter_mut().find(|(s, ..)| s.name.to_uppercase().contains(&name)) else { return };
+    let dir = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch) * Vec3::NEG_Z;
+    let l = gt.affine().inverse().transform_point3(gt.translation() + gt.rotation() * dir * 1500.0);
+    let arms = &mut *arms;
+    let (slew, reach, dt) = (arms.slew, arms.reach, time.delta_secs());
+    let mut report = Vec::new();
+    for m in arms.mounts.iter_mut().chain(arms.launcher.iter_mut()).filter(|m| !m.fixed) {
+        let on = m.train(l, slew, dt, &arms.hull, reach);
+        if let Some(mut t) = m.head.and_then(|h| pose.get_mut(h).ok()) {
+            t.rotation = m.rot * Quat::from_rotation_y(m.yaw);
+        }
+        if let Some(mut t) = m.gun.and_then(|g| pose.get_mut(g).ok()) {
+            t.rotation = Quat::from_rotation_x(m.pitch);
+        }
+        let (_, p) = m.lay(l);
+        report.push(format!("{:.0},{:.0},{:.0} {}", m.at.x, m.at.y, m.at.z, if on { "FIRE" } else if p < DEPRESS { "no-arc" } else if !on_line(m.lay(l).0, p, m.yaw, m.pitch) { "turning" } else { "blocked" }));
+    }
+    if time.elapsed_secs() > 12.0 && !*done {
+        *done = true;
+        println!("TURRETS {} yaw {yaw} pitch {pitch}: {}", fs.name, report.join(" | "));
     }
 }
 

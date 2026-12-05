@@ -26,7 +26,7 @@ impl Plugin for UniversePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SliceQueue>()
             .add_systems(Startup, (spawn_worlds, spawn_traffic, spawn_wreck).after(crate::station::spawn_station))
-            .add_systems(Update, (fly_traffic.in_set(FlyTrafficSet), traffic_guns, drift_bodies, debug_commandeer, globe_brain, commandeer_globe, sphere_ray, wreck_ships, slice_ships, restore_sliced, globe_death, fade_scars, globe_bar).chain().after(ShipSim).after(crate::law::LawSet));
+            .add_systems(Update, (fly_traffic.in_set(FlyTrafficSet), traffic_guns, drift_bodies, debug_commandeer, globe_brain, commandeer_globe, sphere_ray, wreck_ships, slice_ships, restore_sliced, globe_death, fade_scars, globe_bar, list_threats).chain().after(ShipSim).after(crate::law::LawSet));
     }
 }
 
@@ -480,6 +480,7 @@ pub(crate) fn spawn_wreck(mut commands: Commands, mut meshes: ResMut<Assets<Mesh
                 max_speed: 15.0,
                 accepts: vec![crate::ship::HullClass::Freighter, crate::ship::HullClass::Fighter],
                 occupant: None,
+                extra: 0.0,
             },
         ));
         commands.entity(decks[1]).insert(Name::new("Liner Astraea, upper deck"));
@@ -822,6 +823,30 @@ fn enemy_of(t: &Traffic, me: Vec3, law: &crate::law::Law, you: &crate::law::Play
         }
     }
     (globe_alive && me.distance(globe) < 6000.0).then_some((globe, Vec3::ZERO, 700.0))
+}
+
+/// Who's out to kill you: the sphere, unless it's yours, and the patrol
+/// cutters, while they're after you.
+fn list_threats(
+    threats: Option<ResMut<crate::combat::Threats>>,
+    globe: Query<(&GlobalTransform, &Health, &Globe), Without<Traffic>>,
+    law: Res<crate::law::Law>,
+    q: Query<(&Traffic, &GlobalTransform, &Health)>,
+) {
+    let Some(mut threats) = threats else { return };
+    threats.0.clear();
+    for (gt, hp, g) in &globe {
+        if hp.alive() && !g.yours {
+            threats.0.push((gt.translation(), Vec3::ZERO, 40.0));
+        }
+    }
+    if law.space > 0.0 {
+        for (t, gt, hp) in &q {
+            if t.armed && hp.alive() {
+                threats.0.push((gt.translation(), t.vel, t.len * 0.3));
+            }
+        }
+    }
 }
 
 /// Patrol cutters fire on the sphere when they're lined up on it.

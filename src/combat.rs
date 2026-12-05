@@ -31,6 +31,11 @@ impl Health {
     }
 }
 
+/// Whatever is out to kill you right now, for guns set to fire on their
+/// own: (position, velocity, size), world space.
+#[derive(Resource, Default)]
+pub struct Threats(pub Vec<(Vec3, Vec3, f32)>);
+
 /// A sphere (at this entity's global position) that belongs to `owner`.
 #[derive(Component)]
 pub struct HitSphere {

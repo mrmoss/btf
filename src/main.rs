@@ -98,7 +98,18 @@ fn main() {
                     }),
                     ..default()
                 })
-                .set(AssetPlugin { file_path: assets_dir().to_string_lossy().into_owned(), ..default() }),
+                .set(AssetPlugin { file_path: assets_dir().to_string_lossy().into_owned(), ..default() })
+                // (BTF_HEADLESS: no GPU at all, for build-time checks.)
+                .set(bevy::render::RenderPlugin {
+                    render_creation: {
+                        let mut w = bevy::render::settings::WgpuSettings::default();
+                        if std::env::var_os("BTF_HEADLESS").is_some() {
+                            w.backends = None;
+                        }
+                        w.into()
+                    },
+                    ..default()
+                }),
         )
         .add_plugins(law::LawPlugin)
         .add_plugins(rig::RigPlugin)
