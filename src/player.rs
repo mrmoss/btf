@@ -105,6 +105,11 @@ pub struct Controls {
     pub overview: bool,
     pub blueprint: bool,
     pub close_blueprint: bool,
+    /// The outfitter's studio: where its camera's orbit starts (yaw about
+    /// you, fixed when it opened, so turning your body doesn't swing it),
+    /// and how fast you'd be going (you walk on the spot there).
+    pub studio_yaw: f32,
+    pub studio_speed: f32,
 }
 
 pub const EYE_STANDING: f32 = 1.65;
@@ -292,7 +297,8 @@ impl PlayerLook {
         let mut m = match self.species {
             1 => crate::alien::Morph::tessari(self.seed),
             2 => crate::alien::Morph::vorr(self.seed),
-            3 => crate::alien::Morph::ixil(self.seed),
+            // (The Ixil aren't built like people at all: you can't be one.)
+            3 => crate::alien::Morph::oruun(self.seed),
             4 => crate::alien::Morph::random(self.unknown_seed(universe)),
             5 => crate::alien::Morph::oruun(self.seed),
             6 => crate::alien::Morph::silent(self.seed),
@@ -362,7 +368,7 @@ fn change_body(
         let s = seed.0 ^ rolls.wrapping_mul(0x9E3779B9);
         let r = |k: i32| crate::textures::hash3(s as i32, k, 5, 5);
         look.seed = s;
-        look.species = if r(1) < 0.5 { 0 } else { 1 + (r(2) * 4.0) as u8 % 4 };
+        look.species = if r(1) < 0.5 { 0 } else { [1u8, 2, 5, 6][(r(2) * 4.0) as usize % 4] };
         *body_type = [BodyType::Male, BodyType::Female, BodyType::Androgynous][(r(3) * 3.0) as usize % 3];
         for e in &body {
             commands.entity(e).despawn();
@@ -547,7 +553,7 @@ fn walk(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<AccumulatedMouseMotion>,
-    controls: Res<Controls>,
+    mut controls: ResMut<Controls>,
     gear: Res<crate::gear::Gear>,
     decks: Query<(Entity, &Deck, &GlobalTransform)>,
     parents: Query<&ChildOf, Without<Player>>,
@@ -618,6 +624,24 @@ fn walk(
     let target = if input == Vec2::ZERO { 0.0 } else { 1.0 };
     p.moving += (target - p.moving) * (dt * 8.0).min(1.0);
     p.bob += dt * speed * 2.4 * p.moving;
+    if controls.customize {
+        // The studio: walk, run, crouch and jump on the spot. You turn to
+        // face the way you're pushing (as the camera sees it); the floor
+        // doesn't move.
+        controls.studio_speed = if input == Vec2::ZERO { 0.0 } else { speed };
+        if input != Vec2::ZERO {
+            let cy = p.yaw + controls.studio_yaw + controls.spin;
+            let dir = Quat::from_rotation_y(cy) * Vec3::new(input.x, 0.0, -input.y);
+            let want = (-dir.x).atan2(-dir.z);
+            let diff = (want - p.body_yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            p.body_yaw += diff * (dt * 10.0).min(1.0);
+        }
+        p.stand = 0.0;
+        let y = deck.ground_y(tf.translation.xz());
+        tf.translation.y = y + p.hop;
+        return;
+    }
+    controls.studio_speed = 0.0;
     // Gun up (just fired, or aiming with RMB): face the aim. Otherwise walk
     // like you would empty-handed.
     if !controls.external || (gear.item != crate::gear::Item::Hands && gear.ready > 0.0) {
@@ -901,7 +925,8 @@ fn camera_rig(
                 (n.len() == 3).then(|| Quat::from_rotation_y(n[0]) * Vec3::new(0.0, n[1], n[2]))
             });
             let front = front || custom_cam.is_some();
-            let want = if let Some(c) = custom_cam { c } else if controls.customize { Quat::from_rotation_y(by + controls.spin) * Quat::from_rotation_x(-controls.tilt) * Vec3::new(0.0, 0.05, if controls.zoom > 0.0 { controls.zoom } else { 2.5 }) } else if back_cam { Quat::from_rotation_y(0.7) * Vec3::new(0.0, 0.1, 2.0) } else if side_cam { Quat::from_rotation_y(-1.57) * Vec3::new(0.0, 0.0, 1.5) } else if front { Quat::from_rotation_y(-2.4) * Vec3::new(0.0, 0.1, 2.2) } else { rot * Vec3::new(0.45, 0.2, 2.8) };
+            let _ = by;
+            let want = if let Some(c) = custom_cam { c } else if controls.customize { Quat::from_rotation_y(controls.studio_yaw + controls.spin) * Quat::from_rotation_x(-controls.tilt) * Vec3::new(0.0, 0.05, if controls.zoom > 0.0 { controls.zoom } else { 2.5 }) } else if back_cam { Quat::from_rotation_y(0.7) * Vec3::new(0.0, 0.1, 2.0) } else if side_cam { Quat::from_rotation_y(-1.57) * Vec3::new(0.0, 0.0, 1.5) } else if front { Quat::from_rotation_y(-2.4) * Vec3::new(0.0, 0.1, 2.2) } else { rot * Vec3::new(0.45, 0.2, 2.8) };
             let len = want.length();
             let dir = want / len;
             let mut reach = len;
@@ -921,7 +946,8 @@ fn camera_rig(
                         continue;
                     }
                 }
-                if !camera_clear(deck, in_deck + Vec3::Y * lift) {
+                // (The studio has no walls.)
+                if !controls.customize && !camera_clear(deck, in_deck + Vec3::Y * lift) {
                     reach = (d - 0.25).max(0.2);
                     break;
                 }

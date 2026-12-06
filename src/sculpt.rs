@@ -45,10 +45,6 @@ pub enum Face {
     Vorr,
     /// Wide at the eyes, huge dark eyes round the sides, a narrow mantis face,
     /// a low banded carapace.
-    Ixil,
-    /// Their first look (an uncatalogued roll they kept: brow shelf, ridged
-    /// nose, temple lobes, large eyes), but the cranium a raised dome ringed
-    /// by a rim, like a wheel.
     Oruun,
     /// Tall and gaunt: a high ribbed dome, a smooth mask of a face with no
     /// nose or mouth to speak of, thin slit eyes.
@@ -197,7 +193,7 @@ impl Face {
                 o.push(Op::Scale { c: v(0.0, -0.03, 0.08), k: v(1.5, 0.9, 0.75), r: v(0.03, 0.035, 0.05) });
                 o.push(Op::Scale { c: v(0.0, -0.09, 0.03), k: v(1.2, 1.0, 1.08), r: v(0.12, 0.06, 0.12) });
             }
-            Face::Ixil => {
+            Face::Oruun => {
                 o.push(Op::Clamp { c: v(0.0, 0.01, -0.06), r: v(0.08, 0.12, 0.13), keep: 0.01 });
                 // Wide across the eyes.
                 o.push(Op::Scale { c: v(0.0, 0.005, -0.03), k: v(1.4, 1.0, 1.0), r: v(0.2, 0.08, 0.2) });
@@ -213,9 +209,6 @@ impl Face {
                 o.push(Op::Keel { width: 0.01, amt: 0.008, z0: -0.3, z1: 0.03, y0: 0.0 });
                 // Hard ridges either side of the mouth, where mandibles would be.
                 pair(&mut o, Op::Push { c: v(0.024, -0.08, 0.045), r: v(0.01, 0.03, 0.02), off: v(0.006, 0.0, 0.005) });
-            }
-            Face::Oruun => {
-                features(ORUUN_SEED, &mut o, true);
             }
             Face::Silent => {
                 // No nose, no mouth: the lower face smoothed into a mask.
@@ -249,9 +242,6 @@ impl Face {
 
 /// An uncatalogued species' head: a cranium, a brow, a nose, cheeks, a jaw
 /// and eyes, each picked and sized by the seed. Returns what it picked.
-/// The uncatalogued roll the Oruun were first given (kept, but for its cranium).
-pub const ORUUN_SEED: u32 = 7070;
-
 fn features(seed: u32, o: &mut Vec<Op>, wheel: bool) -> Vec<&'static str> {
     let r = |k: i32| hash3(seed as i32, k, 61, 907);
     let mut names = Vec::new();

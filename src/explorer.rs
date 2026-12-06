@@ -553,8 +553,10 @@ fn panel(
     kids: Query<&Children>,
     levels: Query<(), With<FleetLevel>>,
     ports: Query<&DockingPort>,
+    controls: Res<crate::player::Controls>,
 ) {
-    **node = if ex.blueprint { Visibility::Hidden } else { Visibility::Inherited };
+    // (Out of the way of the outfitter's panel.)
+    **node = if ex.blueprint || controls.customize { Visibility::Hidden } else { Visibility::Inherited };
     let mut s = String::from("SHIP EXPLORER\n");
     if ex.overview {
         s += "arrows / [ ]  pick   PgUp/PgDn  race   Home  all\ndrag  orbit   wheel  zoom   ENTER  board\nF2  blueprint   F1  walk\n\n";
@@ -588,7 +590,7 @@ fn panel(
                 lv.len(),
                 collars,
                 doc.primary,
-                crate::fleet::arms::secondary_name(*r, arms.is_some_and(|a| a.laser)),
+                format!("{}{}", crate::fleet::arms::secondary_name(*r, arms.is_some_and(|a| a.laser)), if arms.is_some_and(|a| a.third.is_some()) { " / TWIN LASER" } else { "" }),
                 arms.map(|a| a.mounts.len()).unwrap_or(0),
                 doc.defence,
                 hp.map(|h| h.max).unwrap_or(0.0),
@@ -800,6 +802,8 @@ fn script(time: Res<Time>, mut controls: ResMut<Controls>, mut menu: ResMut<crat
                 "Home" => KeyCode::Home,
                 "B" => KeyCode::KeyB,
                 "T" => KeyCode::KeyT,
+                "Z" => KeyCode::KeyZ,
+                "R" => KeyCode::KeyR,
                 "F" => KeyCode::KeyF,
                 // (W is held for three seconds: thrust.)
                 "W" => KeyCode::KeyW,
@@ -825,6 +829,9 @@ fn script(time: Res<Time>, mut controls: ResMut<Controls>, mut menu: ResMut<crat
             menu.esc = true;
         } else if k == KeyCode::Pause {
             controls.grabbed = true;
+        } else if k == KeyCode::KeyV {
+            // (Scripted: the player's own key handling is off.)
+            controls.external = !controls.external;
         } else if k == KeyCode::ScrollLock {
             *lmb = t + 1.5;
             mouse.press(MouseButton::Left);

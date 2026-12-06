@@ -14,6 +14,7 @@
 pub mod ancient;
 pub mod arms;
 pub mod batch;
+pub mod canopy;
 pub mod cockpit;
 pub mod deco;
 pub mod furnish;
@@ -22,6 +23,7 @@ pub mod human;
 pub mod jet;
 pub mod ixil;
 pub mod greeble;
+pub mod habitats;
 pub mod oruun;
 pub mod kit;
 pub mod plan;
@@ -45,7 +47,7 @@ pub struct FleetPlugin;
 
 impl Plugin for FleetPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((arms::ArmsPlugin, cockpit::CockpitPlugin)).add_systems(Startup, spawn_fleet.after(crate::ship::spawn_ship).after(crate::station::spawn_station))
+        app.add_plugins((arms::ArmsPlugin, cockpit::CockpitPlugin, canopy::CanopyPlugin)).add_systems(Startup, spawn_fleet.after(crate::ship::spawn_ship).after(crate::station::spawn_station))
             .add_systems(PostStartup, interiors_unshadowed)
             .add_systems(Update, (cull, debug_board, debug_dock, dump_plans, trace, ancient::watch, lamps, bow_feed, ops_feed, jet::pad_blocks))
             .add_systems(PostUpdate, debug_view.before(bevy::transform::TransformSystems::Propagate));
@@ -110,6 +112,7 @@ fn roster() -> Vec<(Design, Vec3, f32, Race, Class)> {
         (small::human_bomber, s + Vec3::new(-910.0, 25.0, 510.0), face, Race::Human, Class::Bomber),
         (small::human_runabout, s + Vec3::new(-900.0, 35.0, 575.0), face - 0.25, Race::Human, Class::Runabout),
         (stations::human_outpost, s + Vec3::new(-2300.0, 0.0, 250.0), 0.4, Race::Human, Class::Station),
+        (habitats::human, s + Vec3::new(-3400.0, -150.0, 900.0), 0.3, Race::Human, Class::Station),
         // Tessari, port side, high and further back.
         (tessari::courier, s + Vec3::new(-1000.0, 260.0, -560.0), face - 0.2, Race::Tessari, Class::Small),
         (tessari::barque, s + Vec3::new(-1140.0, 250.0, -660.0), face, Race::Tessari, Class::Cargo),
@@ -119,6 +122,7 @@ fn roster() -> Vec<(Design, Vec3, f32, Race, Class)> {
         (small::tessari_bomber, s + Vec3::new(-910.0, 255.0, -565.0), face, Race::Tessari, Class::Bomber),
         (small::tessari_runabout, s + Vec3::new(-900.0, 265.0, -630.0), face - 0.3, Race::Tessari, Class::Runabout),
         (stations::tessari_spire, s + Vec3::new(-2300.0, 320.0, -900.0), 0.0, Race::Tessari, Class::Station),
+        (habitats::tessari, s + Vec3::new(-3500.0, 500.0, -1700.0), -0.2, Race::Tessari, Class::Station),
         // Vorr, starboard side, low.
         (vorr::tusk, s + Vec3::new(1000.0, 30.0, 520.0), face - 0.3, Race::Vorr, Class::Small),
         (vorr::barge, s + Vec3::new(1130.0, 0.0, 420.0), face, Race::Vorr, Class::Cargo),
@@ -128,6 +132,7 @@ fn roster() -> Vec<(Design, Vec3, f32, Race, Class)> {
         (small::vorr_bomber, s + Vec3::new(910.0, 25.0, 510.0), face, Race::Vorr, Class::Bomber),
         (small::vorr_runabout, s + Vec3::new(900.0, 35.0, 575.0), face + 0.25, Race::Vorr, Class::Runabout),
         (stations::vorr_fortress, s + Vec3::new(2300.0, 0.0, 250.0), -0.5, Race::Vorr, Class::Station),
+        (habitats::vorr, s + Vec3::new(3400.0, -150.0, 900.0), -0.3, Race::Vorr, Class::Station),
         // Ixil, starboard side, high and further back.
         (ixil::needle, s + Vec3::new(1000.0, 260.0, -560.0), face + 0.4, Race::Ixil, Class::Small),
         (ixil::brood, s + Vec3::new(1140.0, 250.0, -660.0), face, Race::Ixil, Class::Cargo),
@@ -137,6 +142,7 @@ fn roster() -> Vec<(Design, Vec3, f32, Race, Class)> {
         (small::ixil_bomber, s + Vec3::new(910.0, 255.0, -565.0), face, Race::Ixil, Class::Bomber),
         (small::ixil_runabout, s + Vec3::new(900.0, 265.0, -630.0), face + 0.3, Race::Ixil, Class::Runabout),
         (stations::ixil_node, s + Vec3::new(2350.0, 340.0, -900.0), 0.0, Race::Ixil, Class::Station),
+        (habitats::ixil, s + Vec3::new(3500.0, 520.0, -1700.0), 0.2, Race::Ixil, Class::Station),
         // The Oruun, beneath the station, small craft forward, their own
         // waystation deepest.
         (oruun::fighter as Design, s + Vec3::new(-360.0, -560.0, 300.0), face + 0.2, Race::Oruun, Class::Fighter),
@@ -147,6 +153,7 @@ fn roster() -> Vec<(Design, Vec3, f32, Race, Class)> {
         (oruun::line_ship, s + Vec3::new(180.0, -650.0, 150.0), face, Race::Oruun, Class::Warship),
         (oruun::homeship, s + Vec3::new(480.0, -700.0, 0.0), face, Race::Oruun, Class::Big),
         (oruun::station, s + Vec3::new(-300.0, -950.0, -250.0), 0.0, Race::Oruun, Class::Station),
+        (habitats::oruun, s + Vec3::new(200.0, -1500.0, -1300.0), 0.0, Race::Oruun, Class::Station),
         // The Ancients, high over it all, adrift.
         (ancient::skiff as Design, s + Vec3::new(-300.0, 820.0, 200.0), 0.9, Race::Ancient, Class::Small),
         (small::ancient_fighter, s + Vec3::new(-180.0, 800.0, 260.0), 1.4, Race::Ancient, Class::Fighter),

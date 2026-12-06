@@ -469,12 +469,15 @@ pub(crate) fn load(assets: &AssetServer, materials: &mut Assets<StandardMaterial
         race: Race::Ancient,
         // Outside, dressed stone: dark basalt blocks, polished black trim,
         // a paler stone for the carving.
-        hull: plated(materials, Plating::Stone, Color::srgb(0.26, 0.26, 0.27), 0.1, 0.75, 0.0),
-        hull_dark: plain(materials, Color::srgb(0.018, 0.02, 0.024), 0.25, 0.15),
-        accent: plated(materials, Plating::Stone, Color::srgb(0.5, 0.48, 0.44), 0.1, 0.7, 0.0),
+        // (Filmed with the dust of ages: the stone dulled and browned, the
+        // black trim long past polished.)
+        hull: plated(materials, Plating::Stone, Color::srgb(0.25, 0.235, 0.22), 0.05, 0.9, 0.0),
+        hull_dark: plain(materials, Color::srgb(0.04, 0.037, 0.034), 0.15, 0.6),
+        accent: plated(materials, Plating::Stone, Color::srgb(0.42, 0.39, 0.34), 0.05, 0.88, 0.0),
         metal: plain(materials, Color::srgb(0.06, 0.065, 0.07), 0.4, 0.3),
-        glow: glow(materials, LinearRgba::rgb(0.15, 0.9, 0.8)),
-        window: glow(materials, LinearRgba::rgb(0.05, 0.3, 0.28)),
+        // (Its seams barely lit after all this time.)
+        glow: glow(materials, LinearRgba::rgb(0.04, 0.26, 0.23)),
+        window: glow(materials, LinearRgba::rgb(0.02, 0.12, 0.11)),
         pane: pane(materials, LinearRgba::rgb(0.03, 0.2, 0.18)),
         pane_dark: pane_dark.clone(),
         shutter: plain(materials, Color::srgb(0.018, 0.02, 0.024), 0.25, 0.15),

@@ -310,12 +310,23 @@ fn build_sounds(mut commands: Commands, mut assets: ResMut<Assets<AudioSource>>)
         }));
     }
     {
-        // Needle: thin, high, quick, with a ring on it.
-        let mut a = 0.0f32;
-        add(Sfx::Needle, synth(0.2, |t, _| {
-            let f = sweep(3000.0, 1300.0, t, 0.2);
+        // Needle (the Silent's stare): nothing bright about it. A low,
+        // dissonant pair of tones beating against each other, a cold glassy
+        // shimmer far above them (ring-modulated, so it never quite sits in
+        // tune), and a breath of filtered static sucked in rather than out.
+        let mut n = Noise(53);
+        let (mut bp, mut lp) = (Bp { low: 0.0, band: 0.0 }, Lp(0.0));
+        let (mut a, mut b2, mut c) = (0.0f32, 0.0f32, 0.0f32);
+        add(Sfx::Needle, synth(0.65, |t, _| {
+            let f = sweep(92.0, 61.0, t, 0.65);
             a = (a + f / RATE as f32).fract();
-            (a * tau).sin() * (1.0 + 0.4 * (t * 90.0 * tau).sin()) * (t * 400.0).min(1.0) * (-t * 18.0).exp() * 0.5
+            b2 = (b2 + f * 1.059 / RATE as f32).fract();
+            c = (c + sweep(2900.0, 3400.0, t, 0.65) / RATE as f32).fract();
+            let low = lp.run((a * tau).sin() + (b2 * tau).sin() * 0.8 + ((a * 2.0) * tau).sin() * 0.25, 0.2);
+            let glass = (c * tau).sin() * (t * 173.0 * tau).sin() * 0.22;
+            let breath = bp.run(n.next(), 1400.0 + 900.0 * t, 0.5) * (t / 0.65) * 0.5;
+            let env = (t * 18.0).min(1.0) * (1.0 - t / 0.65).max(0.0).powf(1.5);
+            ((low * 1.2 + glass + breath) * env * 1.4).tanh() * 0.85
         }));
     }
     {
@@ -416,13 +427,26 @@ fn build_sounds(mut commands: Commands, mut assets: ResMut<Assets<AudioSource>>)
         }));
     }
     {
-        // Cut: a harsh, heavy beam, falling.
-        let mut a = 0.0f32;
-        let mut lp = Lp(0.0);
-        add(Sfx::Cut, synth(0.7, |t, _| {
-            let f = sweep(900.0, 200.0, t, 0.7);
-            a = (a + f / RATE as f32).fract();
-            lp.run(a * 2.0 - 1.0, 0.25) * (t * 200.0).min(1.0) * (-t * 4.5).exp() * 0.9
+        // Cut (the Silent's burst): a deep, slow-swelling tear. A detuned
+        // cluster of saws a hair apart grinding down through a resonant
+        // filter, a sub drop under it, and a metallic ring-mod shriek that
+        // rises as everything else sinks.
+        let (mut lp, mut bp) = (Lp(0.0), Bp { low: 0.0, band: 0.0 });
+        let mut ph = [0.0f32; 4];
+        let (mut sub, mut ring) = (0.0f32, 0.0f32);
+        add(Sfx::Cut, synth(1.3, |t, _| {
+            let f = sweep(150.0, 41.0, t, 1.1);
+            let mut saw = 0.0;
+            for (k, d) in [0.985f32, 1.0, 1.013, 1.502].iter().enumerate() {
+                ph[k] = (ph[k] + f * d / RATE as f32).fract();
+                saw += ph[k] * 2.0 - 1.0;
+            }
+            let growl = bp.run(saw, 180.0 + 900.0 * (-t * 3.0).exp(), 0.25);
+            sub = (sub + f * 0.5 / RATE as f32).fract();
+            ring = (ring + sweep(700.0, 2300.0, t, 1.3) / RATE as f32).fract();
+            let shriek = (ring * tau).sin() * (sub * tau * 3.0).sin() * 0.25 * (t / 1.3);
+            let env = (t * 9.0).min(1.0) * (1.0 - t / 1.3).max(0.0).powf(1.1);
+            ((growl * 1.4 + lp.run((sub * tau).sin(), 0.3) * 1.1 + shriek) * env * 1.5).tanh() * 0.9
         }));
     }
     {

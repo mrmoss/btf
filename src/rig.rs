@@ -938,7 +938,7 @@ pub(crate) fn choose_anims(
     npcs: Query<&crate::bazaar::Npc>,
     guards: Query<(&crate::law::Guard, &crate::law::Gait)>,
     health: Query<&crate::combat::Health>,
-    (fp, consoles, law, roles, frozen, seated): (Query<(), With<FirstPersonRig>>, Query<(), With<crate::boarding::AtConsole>>, Res<crate::law::Law>, Query<&crate::boarding::Role>, Query<&Frozen>, Query<(), With<crate::boarding::Seated>>),
+    (fp, consoles, law, roles, frozen, seated, controls): (Query<(), With<FirstPersonRig>>, Query<(), With<crate::boarding::AtConsole>>, Res<crate::law::Law>, Query<&crate::boarding::Role>, Query<&Frozen>, Query<(), With<crate::boarding::Seated>>, Res<crate::player::Controls>),
     mut last: Local<HashMap<Entity, Vec3>>,
     mut smooth: Local<HashMap<Entity, (f32, u8)>>,
 ) {
@@ -951,7 +951,11 @@ pub(crate) fn choose_anims(
         // Speed over the deck, from how far the owner moved this frame.
         let pos = transforms.get(owner).map(|t| t.translation).unwrap_or_default();
         let prev = last.insert(owner, pos).unwrap_or(pos);
-        let raw = ((pos - prev).xz().length() / dt).min(12.0);
+        let mut raw = ((pos - prev).xz().length() / dt).min(12.0);
+        // (In the outfitter's studio you walk on the spot.)
+        if controls.customize && player.contains(owner) {
+            raw = controls.studio_speed;
+        }
         // Smoothed, so frame-to-frame jitter doesn't flick between clips.
         let (speed, gait) = smooth.entry(owner).or_insert((0.0, 0));
         *speed += (raw - *speed) * (dt * 8.0).min(1.0);
@@ -1167,12 +1171,12 @@ fn skin_outfits(
                     100..200 => Color::srgb(0.42, 0.66, 1.0),
                     200..300 => Color::srgb(1.0, 0.85, 0.62),
                     // Ixil: dark green chitin, glossy.
-                    300..400 => Color::srgb(0.16, 0.34, 0.2),
+                    300..400 => Color::srgb(0.17, 0.27, 0.17),
                     // Silent: dark slate with a green sheen.
-                    200_000..200_100 => Color::srgb(0.3, 0.42, 0.38),
+                    200_000..200_100 => Color::srgb(0.07, 0.08, 0.085),
                     _ => Color::from(m.skin.to_linear() * 1.8),
                 };
-                let rough = if (300..400).contains(&m.key) { 0.3 } else if (200_000..200_100).contains(&m.key) { 0.45 } else { base.perceptual_roughness };
+                let rough = if (300..400).contains(&m.key) { 0.78 } else if (200_000..200_100).contains(&m.key) { 0.3 } else { base.perceptual_roughness };
                 commands.entity(e).insert(MeshMaterial3d(materials.add(StandardMaterial { base_color: tint, perceptual_roughness: rough, ..base })));
             }
             continue;

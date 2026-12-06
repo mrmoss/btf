@@ -15,9 +15,13 @@ use crate::ship::Deck;
 
 pub struct WanderPlugin;
 
+/// Where walkers are moved (before anything follows them).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WalkSet;
+
 impl Plugin for WanderPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Grids>().add_systems(Update, (walk, droid_motion).chain()).add_systems(PostUpdate, droid_cam.after(crate::origin::recentre));
+        app.init_resource::<Grids>().add_systems(Update, (walk, droid_motion).chain().in_set(WalkSet)).add_systems(PostUpdate, (watch::<Droid>("BTF_DROIDCAM", 1.6), watch::<crate::ixil::IxilRig>("BTF_IXILCAM", 3.2)).after(crate::origin::recentre));
     }
 }
 
@@ -423,26 +427,32 @@ fn droid_motion(time: Res<Time>, mut droids: Query<(&mut Droid, &Transform, &Wal
     }
 }
 
-/// BTF_DROIDCAM=<n>: the camera watches the n-th droid from a couple of
-/// metres off (for screenshots).
+/// BTF_DROIDCAM=<n> (or BTF_IXILCAM=<n>): the camera watches the n-th
+/// nearest droid (or Ixil) from a couple of metres off (for screenshots).
 #[allow(clippy::type_complexity)]
-fn droid_cam(
-    droids: Query<(Entity, &GlobalTransform), With<Droid>>,
-    mut cam: Query<(&mut Transform, &mut GlobalTransform, &ChildOf), (With<crate::player::PlayerCamera>, Without<Droid>)>,
-    globals: Query<&GlobalTransform, (Without<Droid>, Without<crate::player::PlayerCamera>)>,
-    player: Query<&GlobalTransform, (With<crate::player::Player>, Without<Droid>, Without<crate::player::PlayerCamera>)>,
+pub(crate) fn watch<T: Component>(
+    var: &'static str,
+    dist: f32,
+) -> impl FnMut(
+    Query<(Entity, &GlobalTransform), With<T>>,
+    Query<(&mut Transform, &mut GlobalTransform, &ChildOf), (With<crate::player::PlayerCamera>, Without<T>)>,
+    Query<&GlobalTransform, (Without<T>, Without<crate::player::PlayerCamera>)>,
+    Query<&GlobalTransform, (With<crate::player::Player>, Without<T>, Without<crate::player::PlayerCamera>)>,
 ) {
-    let Some(k) = std::env::var("BTF_DROIDCAM").ok().and_then(|v| v.parse::<usize>().ok()) else { return };
-    let Ok((mut tf, mut cgt, parent)) = cam.single_mut() else { return };
-    let Ok(pgt) = globals.get(parent.parent()) else { return };
-    let mut all: Vec<_> = droids.iter().collect();
-    let me = player.iter().next().map(|g| g.translation()).unwrap_or_default();
-    all.sort_by(|a, b| a.1.translation().distance(me).total_cmp(&b.1.translation().distance(me)));
-    let Some((_, gt)) = all.get(k % all.len().max(1)) else { return };
-    let at = gt.translation();
-    let up = gt.up().as_vec3();
-    let eye = at + gt.rotation() * Vec3::new(1.2, 0.0, -1.6) + up * 0.9;
-    let want = Transform::from_translation(eye).looking_at(at + up * 0.35, up);
-    *tf = Transform::from_matrix(pgt.affine().inverse() * want.to_matrix());
-    *cgt = GlobalTransform::from(want);
+    let k = std::env::var(var).ok().and_then(|v| v.parse::<usize>().ok());
+    move |things, mut cam, globals, player| {
+        let Some(k) = k else { return };
+        let Ok((mut tf, mut cgt, parent)) = cam.single_mut() else { return };
+        let Ok(pgt) = globals.get(parent.parent()) else { return };
+        let me = player.iter().next().map(|g| g.translation()).unwrap_or_default();
+        let mut all: Vec<_> = things.iter().collect();
+        all.sort_by(|a, b| a.1.translation().distance(me).total_cmp(&b.1.translation().distance(me)));
+        let Some((_, gt)) = all.get(k % all.len().max(1)) else { return };
+        let at = gt.translation();
+        let up = gt.up().as_vec3();
+        let eye = at + gt.rotation() * (Vec3::new(0.75, 0.0, -1.0) * dist) + up * dist * 0.55;
+        let want = Transform::from_translation(eye).looking_at(at + up * dist * 0.22, up);
+        *tf = Transform::from_matrix(pgt.affine().inverse() * want.to_matrix());
+        *cgt = GlobalTransform::from(want);
+    }
 }

@@ -146,64 +146,54 @@ impl Morph {
         }
     }
 
-    /// Chitinous insectoids: glossy dark green, compound eyes, mandibles, antennae.
-    pub fn ixil(variant: u32) -> Self {
+    /// The Oruun (the Wheelborn): chitin-skinned and four-armed, with a
+    /// mantis head of great dark eyes; matte, earthy green hide, and short,
+    /// thick-thighed legs on wide flat feet: patient walkers, slow to move.
+    pub fn oruun(variant: u32) -> Self {
         Self {
             key: 300 + variant % 2,
             head: 1.08,
-            chest: 0.86,
+            chest: 0.9,
             arms: 1.1,
-            legs: 1.0,
+            legs: 0.92,
             hands: 1.25,
-            skin: Color::srgb(0.1, 0.22, 0.14),
+            skin: Color::srgb(0.12, 0.2, 0.13),
             pattern: Pattern::Scales,
-            pattern_color: Color::srgb(0.05, 0.12, 0.08),
-            gloss: 0.85,
+            pattern_color: Color::srgb(0.06, 0.11, 0.07),
+            gloss: 0.15,
             cloth_hue: if variant % 2 == 0 { 220.0 } else { 280.0 },
-            // Huge glossy black eyes in a sculpted mantis head; a second
-            // pair of arms, rigged and animated (limbs.rs).
+            // Huge dark eyes in a sculpted mantis head; a second pair of
+            // arms, rigged and animated (limbs.rs).
             extras: vec![Extra::GlowEyes(Color::srgb(0.02, 0.025, 0.03))],
-            girth: 0.85,
+            // (Heavy in the hips and thighs.)
+            girth: 1.25,
             arms4: true,
-            neck: 1.15,
+            neck: 1.1,
             tail: None,
-            face: crate::sculpt::Face::Ixil,
-            // Three long hooked digits; legs that bend the other way.
+            face: crate::sculpt::Face::Oruun,
             fingers3: true,
-            finger: 1.45,
-            feet: 0.85,
-            digitigrade: true,
+            finger: 1.4,
+            feet: 1.4,
+            digitigrade: false,
         }
     }
 
-    /// The Oruun (the Wheelborn): the look they were first rolled (an
-    /// uncatalogued species, seed 7070: body, hide, colouring, brow, nose,
-    /// temples, eyes), with its own cranium: a dome ringed by a wheel rim.
-    pub fn oruun(variant: u32) -> Self {
-        let _ = variant;
-        let mut m = Self::random(crate::sculpt::ORUUN_SEED);
-        m.face = crate::sculpt::Face::Oruun;
-        // Broad, heavy-fingered hands and wide flat feet: patient walkers.
-        (m.fingers3, m.finger, m.feet, m.digitigrade) = (false, 1.25, 1.3, false);
-        m
-    }
-
     /// The Silent, makers of the green sphere: tall, gaunt and long-necked,
-    /// dark slate hide with a green sheen, a smooth mask of a face, thin
-    /// slits of green light for eyes.
+    /// obsidian hide veined with green, arms to the knee, a great smooth
+    /// mask of a face, thin slits of green light for eyes.
     pub fn silent(variant: u32) -> Self {
         Self {
             // (The slender body, the sealed suit cut: see rig.rs / clothes.rs.)
             key: 200_000 + (variant % 2) * 4,
-            head: 1.02,
-            chest: 0.84,
-            arms: 1.14,
-            legs: 1.12,
-            hands: 1.3,
-            skin: Color::srgb(0.16, 0.2, 0.19),
-            pattern: Pattern::Scales,
-            pattern_color: Color::srgb(0.08, 0.12, 0.1),
-            gloss: 0.55,
+            head: 1.12,
+            chest: 0.8,
+            arms: 1.28,
+            legs: 1.1,
+            hands: 1.35,
+            skin: Color::srgb(0.05, 0.055, 0.06),
+            pattern: Pattern::Stripes,
+            pattern_color: Color::srgb(0.1, 0.35, 0.16),
+            gloss: 0.7,
             cloth_hue: 120.0,
             extras: vec![Extra::GlowEyes(Color::srgb(0.35, 1.0, 0.45))],
             girth: 0.8,
@@ -211,11 +201,11 @@ impl Morph {
             neck: 1.35,
             tail: None,
             face: crate::sculpt::Face::Silent,
-            // Long spindly fingers; high-heeled, backward-kneed legs.
+            // Long spindly fingers, arms that hang to the knee.
             fingers3: false,
-            finger: 1.5,
+            finger: 1.6,
             feet: 0.8,
-            digitigrade: true,
+            digitigrade: false,
         }
     }
 

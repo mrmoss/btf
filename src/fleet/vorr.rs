@@ -97,8 +97,9 @@ pub fn barge(cx: &mut Ctx, at: Transform) -> Built {
         .void(10.0)
         .void(74.0)
         .hall(r(Ops, 10.0))
-        .spine(18.0, vec![r(Quarters, 6.0).win(), r(StairsTop, 8.0), r(Armory, 4.0)], vec![r(Quarters, 6.0).win(), r(Cabin, 8.0).win(), r(Brig, 4.0)]);
-    let l2 = Level::new(&kit, DECK * 2.0, 36.0).hall(r(Bridge, 8.0).win()).hall(r(Cabin, 6.0));
+        .spine(18.0, vec![r(Quarters, 6.0).win(), r(StairsTop, 8.0), r(Armory, 4.0)], vec![r(Quarters, 6.0).win(), r(Lift, 8.0), r(Brig, 4.0)]);
+    // (The bridge deck: up the lift from the quarters.)
+    let l2 = Level::new(&kit, DECK * 2.0, 36.0).hall(r(Bridge, 8.0).win()).spine(8.0, vec![r(Cabin, 8.0)], vec![r(Lift, 8.0)]);
     let spec = Spec { name: "DEEP CHEWER", title: "VORR ORE BARGE DEEP CHEWER", blurb: "A Vorr ore barge: it eats asteroids at the front and keeps what it likes. Smells of rock dust and hot metal.", hull: hull.clone(), levels: vec![l0, l1, l2], abandoned: false, crew: 8, seed: 302, flyable: false };
     let built = build(cx, &kit, &spec, at, POI);
     let mut x = Ext::new(&kit, &built);

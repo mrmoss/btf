@@ -164,7 +164,7 @@ pub(crate) fn spawn_person(
         }
         Species::Tessari => ("TESSARI", "Tall, long-lived traders and physicians. Their crest colour signals family, not mood. Probably."),
         Species::Vorr => ("VORR", "Heavy-worlders. Loud, honest, and very hard to cheat. Their tusks are filed for formal occasions."),
-        Species::Ixil => ("IXIL", "Hive-born but working solo. Exquisite tailors and hagglers. The clicking is laughter."),
+        Species::Ixil => ("IXIL", "Six legs, a carapace like wet black glass, a long head that doesn't seem to have a face until it turns toward you. Nobody has ever heard one speak."),
         Species::Human => ("HUMAN", "Dock worker on shift. Looks like they haven't slept in two days."),
         Species::Guard => ("STATION SECURITY", "Armoured, armed and paid to keep the peace. Leave them be and they'll leave you be."),
         Species::Bloom => ("BLOOM", "A floating colony organism in a pressure veil. Communicates in light. Nobody is sure what it buys."),
@@ -191,6 +191,10 @@ pub(crate) fn spawn_person(
             commands.spawn((Mesh3d(meshes.add(tube(&p, &profile(&[Vec2::splat(0.04), Vec2::splat(0.02), Vec2::splat(0.005)], p.len()), 6))), MeshMaterial3d(glow.clone()), Transform::default(), NotShadowCaster, ChildOf(body)));
         }
         commands.spawn((PointLight { color: Color::srgb(0.5, 0.9, 1.0), intensity: 3_000.0, range: 5.0, ..default() }, Transform::default(), ChildOf(body)));
+        return root;
+    }
+    if species == Species::Ixil {
+        crate::ixil::spawn(commands, meshes, materials, root, seed);
         return root;
     }
     if species == Species::Strider {
@@ -256,7 +260,7 @@ pub(crate) fn spawn_person(
         physique,
     };
     let parts = humanoid::spawn_parts(commands, meshes, root, &look, Transform::default(), &Vec::new());
-    let rigged = !matches!(species, Species::Bloom | Species::Strider);
+    let rigged = !matches!(species, Species::Bloom | Species::Strider | Species::Ixil);
     if rigged {
         // A real body: a worker's or spacer's clothes, or a guard's uniform.
         // Aliens are the same body, morphed: proportions, skin, head features.
@@ -276,7 +280,6 @@ pub(crate) fn spawn_person(
         let morph = match species {
             Species::Tessari => Some(crate::alien::Morph::tessari((h(8) * 9.0) as u32)),
             Species::Vorr => Some(crate::alien::Morph::vorr((h(8) * 9.0) as u32)),
-            Species::Ixil => Some(crate::alien::Morph::ixil((h(8) * 9.0) as u32)),
             Species::Random(seed) => Some(crate::alien::Morph::random(seed)),
             Species::Oruun => Some(crate::alien::Morph::oruun((h(8) * 9.0) as u32)),
             Species::Silent => Some(crate::alien::Morph::silent((h(8) * 9.0) as u32)),
@@ -467,8 +470,8 @@ pub(crate) fn spawn_bazaar(
         }
     }
     // The crowd.
-    // Two species unique to this universe walk among the regulars.
-    let (r1, r2) = (Species::Random(seed.0.wrapping_mul(2654435761)), Species::Random(seed.0.wrapping_mul(40503).wrapping_add(17)));
+    let (r1, r2) = (Species::Ixil, Species::Oruun);
+    let _ = seed;
     let kinds = [Species::Human, Species::Tessari, Species::Vorr, Species::Strider, Species::Human, r1, Species::Human, Species::Bloom, Species::Tessari, r2, Species::Strider, Species::Vorr, Species::Vorr, Species::Human, r1, r2];
     for k in 0..20 {
         let sp = kinds[k % kinds.len()];

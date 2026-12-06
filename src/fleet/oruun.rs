@@ -27,7 +27,7 @@ use crate::ship::Thrusters;
 const POI: Color = Color::srgb(1.0, 0.78, 0.45);
 
 /// The dark blue of their solar wings.
-fn solar_mat(cx: &mut Ctx) -> Handle<StandardMaterial> {
+pub(super) fn solar_mat(cx: &mut Ctx) -> Handle<StandardMaterial> {
     cx.materials.add(StandardMaterial { base_color: Color::srgb(0.05, 0.07, 0.14), metallic: 0.8, perceptual_roughness: 0.25, ..default() })
 }
 
@@ -76,7 +76,7 @@ pub(super) fn gyre(x: &mut Ext, at: Vec3, hub: f32, r: f32, t: f32, n: usize, ra
 
 /// A solar wing on a truss, out from `root` toward `side` (±1), `panels`
 /// panels each `w` wide and `chord` long.
-fn solar(x: &mut Ext, mat: &Handle<StandardMaterial>, root: Vec3, side: f32, panels: usize, w: f32, chord: f32) {
+pub(super) fn solar(x: &mut Ext, mat: &Handle<StandardMaterial>, root: Vec3, side: f32, panels: usize, w: f32, chord: f32) {
     let kit = x.kit;
     let span = panels as f32 * (w + w * 0.04) + w * 0.3;
     x.add(Cuboid::new(span, chord * 0.05, chord * 0.05), &kit.hull_dark, Transform::from_translation(root + Vec3::X * side * span * 0.5));
@@ -89,7 +89,7 @@ fn solar(x: &mut Ext, mat: &Handle<StandardMaterial>, root: Vec3, side: f32, pan
 
 /// Radiator fins, `n` of them, standing off `at` toward `up`, each `h` tall
 /// and `len` long, `gap` apart along Z.
-fn radiators(x: &mut Ext, at: Vec3, up: Vec3, n: usize, h: f32, len: f32, gap: f32) {
+pub(super) fn radiators(x: &mut Ext, at: Vec3, up: Vec3, n: usize, h: f32, len: f32, gap: f32) {
     let kit = x.kit;
     let rot = Quat::from_rotation_arc(Vec3::Y, up.normalize());
     for i in 0..n {
@@ -100,7 +100,7 @@ fn radiators(x: &mut Ext, at: Vec3, up: Vec3, n: usize, h: f32, len: f32, gap: f
 }
 
 /// A dish on a short mast at `at`, looking along `dir`.
-fn dish(x: &mut Ext, at: Vec3, dir: Vec3, r: f32) {
+pub(super) fn dish(x: &mut Ext, at: Vec3, dir: Vec3, r: f32) {
     let kit = x.kit;
     let d = dir.normalize();
     x.add(Cylinder::new(r * 0.12, r * 1.2), &kit.hull_dark, Transform::from_translation(at + d * r * 0.6).with_rotation(Quat::from_rotation_arc(Vec3::Y, d)));
@@ -109,7 +109,7 @@ fn dish(x: &mut Ext, at: Vec3, dir: Vec3, r: f32) {
 
 /// An amber guide ring round a mouth at `at` facing along Z, with red and
 /// white beacons round it (`n` of them).
-fn guide_ring(x: &mut Ext, at: Vec3, r: f32, n: usize) {
+pub(super) fn guide_ring(x: &mut Ext, at: Vec3, r: f32, n: usize) {
     let kit = x.kit;
     x.glow(Torus { minor_radius: r * 0.02 + 0.05, major_radius: r }.mesh().major_resolution(64).minor_resolution(6).build(), &kit.glow, Transform::from_translation(at).with_rotation(along()));
     for i in 0..n {
@@ -119,7 +119,7 @@ fn guide_ring(x: &mut Ext, at: Vec3, r: f32, n: usize) {
 }
 
 /// Drum bands down a spine: a raised band at each z.
-fn drums(x: &mut Ext, body: &Volume, zs: &[f32], w: f32) {
+pub(super) fn drums(x: &mut Ext, body: &Volume, zs: &[f32], w: f32) {
     let (a, b) = (x.kit.hull_dark.clone(), x.kit.accent.clone());
     for (i, z) in zs.iter().enumerate() {
         x.rib(body, *z, w, 1.035, if i % 2 == 0 { &a } else { &b });
@@ -128,7 +128,7 @@ fn drums(x: &mut Ext, body: &Volume, zs: &[f32], w: f32) {
 
 /// Running lights in a ring round a spine at `z` (fixed: the spine
 /// doesn't turn).
-fn lamp_ring(x: &mut Ext, body: &Volume, z: f32, n: usize, r: f32) {
+pub(super) fn lamp_ring(x: &mut Ext, body: &Volume, z: f32, n: usize, r: f32) {
     let kit = x.kit;
     for i in 0..n {
         let (p, nrm) = body.surface(z, i as f32 / n as f32 * TAU);
@@ -502,18 +502,19 @@ pub fn homeship(cx: &mut Ctx, at: Transform) -> Built {
 pub fn station(cx: &mut Ctx, at: Transform) -> Built {
     let kit = cx.fa.kit(Race::Oruun).clone();
     let cy = 5.0;
+    // (A waypost, now: their great habitats are the ones people live on.)
     let body = Volume::new(
         &[
-            k(-150.0, 3.0, 3.0, cy),
-            k(-146.0, 12.0, 12.0, cy),
-            k(-140.0, 15.0, 15.0, cy),
-            k(-40.0, 15.0, 15.0, cy),
-            k(-37.0, 18.0, 18.0, cy),
-            k(-25.0, 18.0, 18.0, cy),
-            k(-22.0, 15.0, 15.0, cy),
-            k(140.0, 15.0, 15.0, cy),
-            k(145.0, 8.0, 8.0, cy),
-            k(148.0, 3.0, 3.0, cy),
+            k(-60.0, 3.0, 3.0, cy),
+            k(-57.0, 11.0, 11.0, cy),
+            k(-52.0, 13.0, 13.0, cy),
+            k(-20.0, 13.0, 13.0, cy),
+            k(-18.0, 15.0, 15.0, cy),
+            k(-10.0, 15.0, 15.0, cy),
+            k(-8.0, 13.0, 13.0, cy),
+            k(52.0, 13.0, 13.0, cy),
+            k(56.0, 7.0, 7.0, cy),
+            k(58.0, 3.0, 3.0, cy),
         ],
         2.0,
     );
@@ -521,59 +522,53 @@ pub fn station(cx: &mut Ctx, at: Transform) -> Built {
     let mut levels = Vec::new();
     for d in 0..3 {
         let y = d as f32 * 3.4;
-        let mut l = Level::new(&kit, y, -138.0).wmax(12.0).hmax(13.0);
+        let mut l = Level::new(&kit, y, -50.0).wmax(10.0).hmax(11.0);
         l = l.hall(match d {
-            0 => r(Cargo, 12.0),
-            1 => r(Ops, 12.0).win(),
-            _ => r(Lounge, 12.0).win(),
+            0 => r(Cargo, 10.0),
+            1 => r(Ops, 10.0).win(),
+            _ => r(Lounge, 10.0).win(),
         });
-        let (mut p, mut s) = (vec![r(Storage, 12.0), r(Airlock, 12.0).lock(-1), r(Quarters, 12.0).win(), r(Lift, 12.0)], vec![r(Mess, 12.0).win(), r(Airlock, 12.0).lock(1), r(Galley, 12.0), r(Lift, 12.0)]);
+        let (mut p, mut s) = (vec![r(Storage, 10.0), r(Airlock, 10.0).lock(-1), r(Lift, 10.0)], vec![r(Mess, 10.0).win(), r(Airlock, 10.0).lock(1), r(Lift, 10.0)]);
         if d == 0 {
-            p[0] = r(Stairs, 12.0);
+            p[0] = r(Stairs, 10.0);
         } else {
-            p[1] = r(Quarters, 12.0).win();
-            s[1] = r(Cabin, 12.0).win();
+            p[1] = r(Quarters, 10.0).win();
+            s[1] = r(Cabin, 10.0).win();
             if d == 1 {
-                p[0] = r(StairsTop, 12.0);
+                p[0] = r(StairsTop, 10.0);
+            } else {
+                p[0] = r(Medbay, 10.0);
             }
         }
-        l = l.spine(48.0, p, s);
+        l = l.spine(30.0, p, s);
         l = match d {
-            0 => l.hall(r(Hold, 30.0).tall(1)),
-            1 => l.void(30.0),
-            _ => l.hall(r(Garden, 30.0).win()),
+            0 => l.hall(r(Hold, 16.0).tall(1)),
+            1 => l.void(16.0),
+            _ => l.hall(r(Garden, 16.0).win()),
         };
-        let (mut p, mut s) = (vec![r(Lift, 12.0), r(Cargo, 12.0).lock(-1), r(Medbay, 12.0), r(Storage, 12.0)], vec![r(Lift, 12.0), r(Cargo, 12.0).lock(1), r(Armory, 12.0), r(Brig, 12.0)]);
-        if d > 0 {
-            p[1] = r(Cabin, 12.0).win();
-            s[1] = r(Lab, 12.0).win();
-        }
-        l = l.spine(48.0, p, s);
-        l = if d == 0 { l.hall(r(Engineering, 30.0).tall(2)) } else { l.void(30.0) };
+        l = if d == 0 { l.hall(r(Engineering, 14.0).tall(2)) } else { l.void(14.0) };
         levels.push(l);
     }
-    let spec = Spec { name: "THE HUB AT RESTING", title: "ORUUN WAYSTATION THE HUB AT RESTING", blurb: "An Oruun waystation. Trade, tea, and a log hall where every ship that has ever called here is written down, by hand, with what it carried.", hull: hull.clone(), levels, abandoned: false, crew: 18, seed: 806, flyable: false };
+    let spec = Spec { name: "THE HUB AT RESTING", title: "ORUUN WAYPOST THE HUB AT RESTING", blurb: "An Oruun waypost. Trade, tea, and a log hall where every ship that has ever called here is written down, by hand, with what it carried.", hull: hull.clone(), levels, abandoned: false, crew: 18, seed: 806, flyable: false };
     let built = build(cx, &kit, &spec, at, POI);
     let mat = solar_mat(cx);
     let mut x = Ext::new(&kit, &built);
-    drums(&mut x, &body, &[-144.0, -120.0, -90.0, -38.0, -24.0, 20.0, 60.0, 139.0], 2.0);
+    drums(&mut x, &body, &[-56.0, -40.0, -19.0, -9.0, 20.0, 50.0], 1.6);
     // The hangar ring at its nose, like the orbital's.
-    guide_ring(&mut x, Vec3::new(0.0, cy, -150.5), 9.0, 16);
-    lamp_ring(&mut x, &body, -142.0, 24, 0.45);
+    guide_ring(&mut x, Vec3::new(0.0, cy, -60.5), 8.0, 16);
+    lamp_ring(&mut x, &body, -54.0, 20, 0.4);
     for s in [-1.0f32, 1.0] {
-        solar(&mut x, &mat, Vec3::new(s * 14.8, cy, 120.0), s, 5, 30.0, 26.0);
+        solar(&mut x, &mat, Vec3::new(s * 12.8, cy, 42.0), s, 3, 16.0, 14.0);
     }
-    radiators(&mut x, Vec3::new(0.0, cy + 15.0, 30.0), Vec3::Y, 5, 26.0, 8.0, 10.0);
-    dish(&mut x, Vec3::new(0.0, cy + 14.8, -80.0), Vec3::new(0.0, 1.0, -0.2), 7.0);
-    dish(&mut x, Vec3::new(10.0, cy - 11.0, 0.0), Vec3::new(1.0, -1.0, 0.0), 5.0);
-    gyre(&mut x, Vec3::new(0.0, cy, 72.0), 15.6, 120.0, 6.0, 8, 0.05, 806);
-    gyre(&mut x, Vec3::new(0.0, cy, 100.0), 15.6, 90.0, 5.0, 8, -0.06, 807);
+    radiators(&mut x, Vec3::new(0.0, cy + 13.0, 10.0), Vec3::Y, 4, 14.0, 6.0, 7.0);
+    dish(&mut x, Vec3::new(0.0, cy + 12.8, -36.0), Vec3::new(0.0, 1.0, -0.2), 5.0);
+    gyre(&mut x, Vec3::new(0.0, cy, 34.0), 13.6, 40.0, 3.0, 6, 0.08, 806);
     // A lattice mast with its beacon.
-    x.add(Cylinder::new(0.6, 28.0), &kit.hull_dark, Transform::from_xyz(0.0, cy + 27.0, 130.0));
-    for k in 0..5 {
-        x.add(Cuboid::new(3.0, 0.3, 0.3), &kit.metal, Transform::from_xyz(0.0, cy + 16.0 + k as f32 * 5.5, 130.0));
+    x.add(Cylinder::new(0.5, 18.0), &kit.hull_dark, Transform::from_xyz(0.0, cy + 21.0, 48.0));
+    for k in 0..4 {
+        x.add(Cuboid::new(2.4, 0.25, 0.25), &kit.metal, Transform::from_xyz(0.0, cy + 14.0 + k as f32 * 4.5, 48.0));
     }
-    x.beacons.push((Vec3::new(0.0, cy + 41.0, 136.0), 1.0, true, 0.0));
+    x.beacons.push((Vec3::new(0.0, cy + 30.0, 48.0), 0.8, true, 0.0));
     x.finish(cx, false);
     built
 }

@@ -161,9 +161,11 @@ fn update(
     let down = def.disabled;
     text.0 .0 = match race {
         Race::Human => format!(
-            "{} // HELM\n{name}\n----------------------------\nGUN  {:<15}{}\n{}  {:<15}{}\nARM  {:<15}{}\nHULL {:>3.0}%          {}\nVEL  {speed:>5.1} M/S\n{}",
-            d.maker, d.primary, bar(race, r1, 8), if arms.laser { "LSR" } else { "MSL" }, super::arms::secondary_name(race, arms.laser), bar(race, r2, 8), d.defence, dtext, hull * 100.0, bar(race, hull, 8),
-            if down { "*** DRIVES AND GUNS OFFLINE ***" } else if arms.laser { "LMB GUN    B LASERS" } else { "LMB GUN    B MISSILES" }
+            "{} // HELM\n{name}\n----------------------------\nGUN  {:<15}{}\n{}  {:<15}{}\n{}ARM  {:<15}{}\nHULL {:>3.0}%          {}\nVEL  {speed:>5.1} M/S\n{}",
+            d.maker, d.primary, bar(race, r1, 8), if arms.laser { "LSR" } else { "MSL" }, super::arms::secondary_name(race, arms.laser), bar(race, r2, 8),
+            arms.ready3().map(|r3| format!("LSR  {:<15}{}\n", "TWIN LASER", bar(race, r3, 8))).unwrap_or_default(),
+            d.defence, dtext, hull * 100.0, bar(race, hull, 8),
+            if down { "*** DRIVES AND GUNS OFFLINE ***" } else if arms.third.is_some() { "LMB GUN  B MISSILES  R LASERS" } else if arms.laser { "LMB GUN    B LASERS" } else { "LMB GUN    B MISSILES" }
         ),
         Race::Tessari => format!(
             "{}\n~ {name} ~\n\n{:<12} {}\n{:<12} {}\n{:<12} {}\nthe hull      {}\nwe move at {speed:.0}\n\n{}",
@@ -199,6 +201,10 @@ fn update(
     };
     // Whether the turrets are choosing their own targets (T).
     if !down && arms.mounts.iter().any(|m| !m.fixed) {
-        text.0 .0.push_str(if arms.auto { "\n[T] TURRETS: AUTO" } else { "\n[T] turrets: on your sight" });
+        text.0 .0.push_str(if arms.auto { "\n[T] TURRETS: AUTO" } else if arms.target.is_some() { "\n[T] turrets: on the target" } else { "\n[T] turrets: on your sight" });
+    }
+    // Big ships fight by target: lock one and every gun that bears fires on it.
+    if !down && arms.big {
+        text.0 .0.push_str(if arms.target.is_some() { "\n[Z] next target  [SHIFT+Z] let go" } else { "\n[Z] lock target" });
     }
 }

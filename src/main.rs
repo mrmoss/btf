@@ -33,6 +33,7 @@ mod origin;
 mod jungle;
 mod limbs;
 mod wander;
+mod ixil;
 mod pace;
 mod sites;
 mod physics;
@@ -136,7 +137,7 @@ fn main() {
         .add_plugins(sites::SitesPlugin)
         .add_plugins(clothes::ClothesPlugin)
         .add_plugins(sculpt::SculptPlugin)
-        .add_plugins((limbs::LimbsPlugin, wander::WanderPlugin))
+        .add_plugins((limbs::LimbsPlugin, wander::WanderPlugin, ixil::IxilPlugin))
         .add_plugins(fleet::FleetPlugin)
         .add_plugins(critters::CrittersPlugin)
         .add_plugins(skins::SkinsPlugin)

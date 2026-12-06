@@ -286,7 +286,7 @@ fn fit_out(
                 0 => Species::Tessari,
                 1 => Species::Vorr,
                 2 => Species::Human,
-                3 => Species::Random(seed.0.wrapping_mul(2654435761)),
+                3 => Species::Oruun,
                 4 => Species::Vorr,
                 _ => Species::Human,
             }

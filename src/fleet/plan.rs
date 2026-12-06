@@ -650,6 +650,19 @@ pub(crate) fn build(cx: &mut Ctx, kit: &Kit, spec: &Spec, at: Transform, poi: Co
         warn!("fleet ship {} has no rooms: its hull is too thin for its levels", spec.name);
     }
     link_lifts(spec, &levels, &out.rooms, &mut decks);
+    // A station flown from its bridge: the helm is there, under the ops
+    // band (the seat at an ops table elsewhere is just a seat).
+    if cx.station && cx.helm {
+        if let Some(bl) = out.rooms.iter().find(|r| r.kind == Kind::Bridge).map(|r| r.level) {
+            if decks.get(bl).is_some_and(|d| !d.chairs.is_empty()) {
+                for (li, d) in decks.iter_mut().enumerate() {
+                    if li != bl {
+                        d.chairs.clear();
+                    }
+                }
+            }
+        }
+    }
     for &(x, r, under) in &out.overheads {
         for (li, deck) in decks.iter_mut().enumerate() {
             let lv = &spec.levels[li];
@@ -1781,5 +1794,73 @@ fn link_lifts(spec: &Spec, levels: &[Entity], rooms: &[Placed], decks: &mut [Dec
             let _ = ya;
             decks[a.level].hatches.push(Hatch { pos: pad, label, target: Some(levels[o.level]), arrive });
         }
+    }
+    // Every deck must be reachable on foot from the first: by stairs (a
+    // flight up from one deck to the top of it on the next) or by lift.
+    let n = spec.levels.len();
+    let overlap = |a: &Placed, b: &Placed| a.min.z < b.max.z - 0.5 && b.min.z < a.max.z - 0.5;
+    let mut links: Vec<(usize, usize)> = Vec::new();
+    for a in rooms {
+        for b in rooms {
+            let stair = a.kind == Kind::Stairs && b.kind == Kind::StairsTop && b.level == a.level + 1 && overlap(a, b);
+            let lift = a.kind == Kind::Lift && b.kind == Kind::Lift && a.level < b.level && a.side == b.side && overlap(a, b);
+            if stair || lift {
+                links.push((a.level, b.level));
+            }
+        }
+    }
+    // (A deck beside another, through a passage in a strut: a pod's.)
+    for l in 0..n {
+        let gated = spec.levels[l].segs.iter().any(|(_, sg)| match sg {
+            Seg::Hall(r) => !r.gates.is_empty(),
+            Seg::Spine(a, b) => a.iter().chain(b).any(|r| !r.gates.is_empty()),
+            _ => false,
+        });
+        if let Some(o) = (0..n).find(|&o| o != l && gated && (spec.levels[o].y - spec.levels[l].y).abs() < 0.5 && spec.levels[o].x.abs() < 0.5) {
+            links.push((o, l));
+        }
+    }
+    let reach = |links: &[(usize, usize)]| {
+        let mut seen = vec![false; n];
+        let mut todo = vec![0usize];
+        while let Some(l) = todo.pop() {
+            if l >= n || seen[l] {
+                continue;
+            }
+            seen[l] = true;
+            for &(a, b) in links {
+                if a == l {
+                    todo.push(b);
+                }
+                if b == l {
+                    todo.push(a);
+                }
+            }
+        }
+        seen
+    };
+    let mut seen = reach(&links);
+    for l in 1..n {
+        if seen[l] {
+            continue;
+        }
+        warn!("{}: deck {} has no stairs or lift to it; giving it a ladder", spec.name, l + 1);
+        // A service ladder from the nearest deck below that's reachable,
+        // where their rooms overlap most.
+        let Some(lo) = (0..l).rev().find(|&k| seen[k]) else { continue };
+        let pick = |lv: usize| rooms.iter().filter(move |r| r.level == lv && !matches!(r.kind, Kind::Airlock | Kind::Stairs | Kind::StairsTop));
+        let best = pick(l).flat_map(|a| pick(lo).map(move |b| (a, b))).filter(|(a, b)| overlap(a, b)).max_by(|x, y| {
+            let o = |(a, b): &(&Placed, &Placed)| a.max.z.min(b.max.z) - a.min.z.max(b.min.z);
+            o(x).total_cmp(&o(y))
+        });
+        let Some((a, b)) = best else { continue };
+        let z = (a.min.z.max(b.min.z) + a.max.z.min(b.max.z)) * 0.5;
+        let (xa, xb) = (a.center().x - spec.levels[l].x, b.center().x - spec.levels[lo].x);
+        let up: &'static str = Box::leak(format!("CLIMB THE LADDER UP TO DECK {}", l + 1).into_boxed_str());
+        let down: &'static str = Box::leak(format!("CLIMB THE LADDER DOWN TO DECK {}", lo + 1).into_boxed_str());
+        decks[lo].hatches.push(Hatch { pos: Vec3::new(xb, 0.0, z), label: up, target: Some(levels[l]), arrive: Vec3::new(xa, 0.0, z + 0.9) });
+        decks[l].hatches.push(Hatch { pos: Vec3::new(xa, 0.0, z), label: down, target: Some(levels[lo]), arrive: Vec3::new(xb, 0.0, z + 0.9) });
+        links.push((lo, l));
+        seen = reach(&links);
     }
 }

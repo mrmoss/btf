@@ -12,7 +12,7 @@ pub struct CustomizePlugin;
 
 impl Plugin for CustomizePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Outfitter>().add_systems(Update, outfitter.before(crate::player::PlayerSet));
+        app.init_resource::<Outfitter>().add_systems(Update, (outfitter.before(crate::player::PlayerSet), studio));
     }
 }
 
@@ -41,19 +41,23 @@ fn outfitter(
     mouse: Res<bevy::input::mouse::AccumulatedMouseMotion>,
     scroll: Res<bevy::input::mouse::AccumulatedMouseScroll>,
     universe: Res<crate::alien::UniverseSeed>,
+    mut opened: Local<bool>,
 ) {
     let Some(mut look) = look else { return };
     if keys.just_pressed(KeyCode::KeyI) && !controls.scripted && (controls.customize || player.mode == Mode::Walking) {
         controls.customize = !controls.customize;
         if controls.customize {
             controls.external = true;
+            controls.studio_yaw = player.body_yaw - player.yaw + std::f32::consts::PI;
             // (It replaces the explorer's blueprint, if that's up.)
             controls.close_blueprint = controls.blueprint;
         }
     }
-    if std::env::var_os("BTF_OUTFITTER").is_some() && !controls.customize && time.elapsed_secs() > 2.0 && time.elapsed_secs() < 2.1 {
+    if std::env::var_os("BTF_OUTFITTER").is_some() && !controls.customize && !*opened && time.elapsed_secs() > 2.0 {
+        *opened = true;
         controls.customize = true;
         controls.external = true;
+        controls.studio_yaw = player.body_yaw - player.yaw + std::f32::consts::PI;
     }
     if !controls.customize {
         for (e, _) in &panel {
@@ -85,7 +89,13 @@ fn outfitter(
                 let i = order.iter().position(|b| *b == *body).unwrap_or(0) as i32;
                 force.0 = Some(order[(i + step).rem_euclid(3) as usize]);
             }
-            1 => look.species = cycle(look.species, 7),
+            1 => {
+                // (No Ixil: they aren't built like people at all.)
+                look.species = cycle(look.species, 7);
+                if look.species == 3 {
+                    look.species = cycle(look.species, 7);
+                }
+            }
             // Head shapes: every one an uncatalogued species of its own.
             2 => {
                 if look.species == 4 {
@@ -159,4 +169,100 @@ fn outfitter(
             ));
         }
     }
+}
+
+/// The studio's own lights and backdrop (gone when the outfitter closes).
+#[derive(Component)]
+struct StudioPart;
+
+/// The studio sees only layer 1: you (your meshes are put on it too), its
+/// backdrop and its lights. The ship goes away while you look yourself over.
+const STUDIO: usize = 1;
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn studio(
+    mut commands: Commands,
+    controls: Res<Controls>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    player: Single<Entity, With<Player>>,
+    parts: Query<Entity, With<StudioPart>>,
+    mut anchor: Local<Option<Entity>>,
+    cams: Query<(Entity, Has<bevy::camera::visibility::RenderLayers>), With<crate::player::PlayerCamera>>,
+    children: Query<&Children>,
+    unlayered: Query<(), (With<Mesh3d>, Without<bevy::camera::visibility::RenderLayers>)>,
+    mut skybox: Query<&mut bevy::core_pipeline::Skybox, With<crate::player::PlayerCamera>>,
+) {
+    use bevy::camera::visibility::RenderLayers;
+    let me = *player;
+    if !controls.customize {
+        if anchor.is_some() {
+            for e in &parts {
+                commands.entity(e).try_despawn();
+            }
+            *anchor = None;
+            for (cam, _) in &cams {
+                commands.entity(cam).try_remove::<RenderLayers>();
+            }
+            for mut sky in &mut skybox {
+                sky.brightness = 900.0;
+            }
+        }
+        return;
+    }
+    // You, on both layers (what you're wearing arrives as it loads).
+    for e in children.iter_descendants(me) {
+        if unlayered.contains(e) {
+            commands.entity(e).try_insert(RenderLayers::from_layers(&[0, STUDIO]));
+        }
+    }
+    for (cam, layered) in &cams {
+        if !layered {
+            commands.entity(cam).try_insert(RenderLayers::layer(STUDIO));
+        }
+    }
+    for mut sky in &mut skybox {
+        sky.brightness = 0.0;
+    }
+    // The lights turn with the camera, so you're always lit from where
+    // you're looked at: a warm key to one side, a cool fill to the other,
+    // and a hard rim from behind to pick out the silhouette.
+    let yaw = controls.studio_yaw + controls.spin;
+    if let Some(a) = *anchor {
+        commands.entity(a).try_insert(Transform::from_rotation(Quat::from_rotation_y(yaw)));
+        return;
+    }
+    let layer = RenderLayers::layer(STUDIO);
+    let a = commands.spawn((StudioPart, Transform::from_rotation(Quat::from_rotation_y(yaw)), Visibility::default(), ChildOf(me))).id();
+    *anchor = Some(a);
+    let spot = |c: Color, lm: f32, at: Vec3, shadows: bool| {
+        (
+            StudioPart,
+            SpotLight { color: c, intensity: lm, range: 14.0, radius: 0.4, shadows_enabled: shadows, outer_angle: 0.75, inner_angle: 0.35, ..default() },
+            Transform::from_translation(at).looking_at(Vec3::new(0.0, 1.1, 0.0), Vec3::Y),
+            layer.clone(),
+            ChildOf(a),
+        )
+    };
+    commands.spawn(spot(Color::srgb(1.0, 0.9, 0.78), 900_000.0, Vec3::new(2.2, 2.9, 2.4), true));
+    commands.spawn(spot(Color::srgb(0.7, 0.8, 1.0), 260_000.0, Vec3::new(-2.6, 1.6, 2.0), false));
+    commands.spawn(spot(Color::srgb(0.85, 0.95, 1.0), 1_100_000.0, Vec3::new(-0.6, 2.6, -2.6), false));
+    commands.spawn(spot(Color::srgb(1.0, 0.75, 0.5), 500_000.0, Vec3::new(1.8, 2.0, -2.4), false));
+    // A floor to stand on and a soft backdrop all round.
+    let floor = materials.add(StandardMaterial { base_color: Color::srgb(0.16, 0.17, 0.19), perceptual_roughness: 0.55, metallic: 0.1, ..default() });
+    commands.spawn((StudioPart, Mesh3d(meshes.add(Cylinder::new(1.6, 0.06))), MeshMaterial3d(floor), Transform::from_xyz(0.0, -0.03, 0.0), layer.clone(), ChildOf(me)));
+    let ring = materials.add(StandardMaterial { base_color: Color::srgb(0.9, 0.55, 0.2), emissive: LinearRgba::rgb(3.0, 1.4, 0.4), unlit: true, ..default() });
+    commands.spawn((StudioPart, Mesh3d(meshes.add(Torus::new(1.58, 1.62))), MeshMaterial3d(ring), Transform::from_xyz(0.0, 0.005, 0.0), layer.clone(), ChildOf(me)));
+    let mut back = Mesh::from(Sphere::new(40.0).mesh().uv(48, 24));
+    // (Darker below the horizon, a faint glow above it.)
+    if let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) = back.attribute(Mesh::ATTRIBUTE_POSITION).cloned() {
+        let cols: Vec<[f32; 4]> = pos.iter().map(|p| {
+            let k = (p[1] / 40.0 * 0.5 + 0.5).clamp(0.0, 1.0);
+            let c = Vec3::new(0.012, 0.014, 0.02).lerp(Vec3::new(0.06, 0.075, 0.1), k.powf(0.8));
+            [c.x, c.y, c.z, 1.0]
+        }).collect();
+        back.insert_attribute(Mesh::ATTRIBUTE_COLOR, cols);
+    }
+    let bmat = materials.add(StandardMaterial { base_color: Color::WHITE, unlit: true, cull_mode: None, ..default() });
+    commands.spawn((StudioPart, Mesh3d(meshes.add(back)), MeshMaterial3d(bmat), Transform::from_xyz(0.0, 1.0, 0.0), layer.clone(), bevy::light::NotShadowCaster, ChildOf(me)));
 }
