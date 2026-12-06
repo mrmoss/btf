@@ -41,11 +41,17 @@ pub(crate) fn hangar_craft(cx: &mut Ctx, carrier: &Built, race: Race) {
         let (w, l) = (hi.x - lo.x, hi.z - lo.z);
         let mut pads = Vec::new();
         if dir.z != 0.0 {
-            // A flight deck, open at the bow: two abreast just inside it.
+            // A flight deck, open at the bow: two just inside it, one each
+            // side of the centreline; staggered, one a length behind the
+            // other, where the deck's long enough, so there's a way round
+            // each of them on foot.
             let s = ((w * 0.5 - 0.3) / SPAN).min(0.4);
             let z = lo.z + 2.5 + LEN * s * 0.5;
-            for x in [-0.25f32, 0.25] {
-                pads.push((Vec3::new((lo.x + hi.x) * 0.5 + x * w, 0.0, z), s, w * 0.25 - 0.1));
+            let behind = LEN * s + 2.0;
+            let stagger = l > 2.5 + LEN * s * 2.0 + 2.0 + 6.0;
+            for (i, x) in [-0.25f32, 0.25].into_iter().enumerate() {
+                let dz = if stagger { i as f32 * behind } else { 0.0 };
+                pads.push((Vec3::new((lo.x + hi.x) * 0.5 + x * w, 0.0, z + dz), s, w * 0.25 - 0.1));
             }
         } else {
             // A hangar with its mouth in a side wall: a row along it.
@@ -75,6 +81,10 @@ struct Shape {
     top: f32,
     seat: Vec3,
     body: Volume,
+    /// Its footprint, for walking round it parked: (z from, z to, half
+    /// width) strips along it, nose to -Z, as wide as what's below head
+    /// height there (the fuselage at the nose and tail, the wings amidships).
+    foot: Vec<(f32, f32, f32)>,
 }
 
 fn shape(race: Race, s: f32) -> Shape {
@@ -87,6 +97,7 @@ fn shape(race: Race, s: f32) -> Shape {
             bottom: HALF_H * s,
             top: HALF_H * s,
             seat: Vec3::new(0.0, -0.4, -2.0) * f,
+            foot: [(-12.0, -6.0, 1.6), (-6.0, 6.0, 4.8), (6.0, 12.2, 1.35)].map(|(a, b, w)| (a * s, b * s, w * s)).to_vec(),
             body: Volume::new(&[k(-11.5 * s, 0.4 * s, 0.4 * s, 0.0), k(-6.0 * s, 1.5 * s, 1.3 * s, 0.0), k(0.0, 2.0 * s, 1.8 * s, 0.3 * s), k(8.0 * s, 1.6 * s, 1.4 * s, 0.0), k(11.5 * s, 1.0 * s, 1.0 * s, 0.0)], 2.5),
         },
         // The Vorr's: an armoured wedge.
@@ -96,6 +107,7 @@ fn shape(race: Race, s: f32) -> Shape {
             bottom: 0.8 * f,
             top: 1.3 * f,
             seat: Vec3::new(0.0, -0.3, -1.2) * f,
+            foot: [(-5.0, -3.3, 0.95), (-3.3, -2.4, 1.25), (-2.4, 2.6, 2.25), (2.6, 4.8, 1.25)].map(|(a, b, w)| (a * f, b * f, w * f)).to_vec(),
             body: vorr_body(f),
         },
         _ => Shape {
@@ -104,6 +116,7 @@ fn shape(race: Race, s: f32) -> Shape {
             bottom: 0.7 * f,
             top: 1.0 * f,
             seat: Vec3::new(0.0, -0.35, -1.6) * f,
+            foot: [(-4.9, -3.0, 0.65), (-3.0, -1.2, 0.95), (-1.2, 3.7, 2.3), (3.7, 4.8, 0.9)].map(|(a, b, w)| (a * f, b * f, w * f)).to_vec(),
             body: sleek_body(f),
         },
     }
@@ -220,22 +233,30 @@ fn park(cx: &mut Ctx, carrier: &Built, li: usize, race: Race, p: Vec3, dir: Vec3
         ))
         .id();
     cx.c.entity(root).insert(ChildOf(port));
-    // You can't walk through it while it's parked: a collider on the deck
-    // round it (wings and all), as tall as it is, flattened while the pad
-    // is empty.
-    let across_dir = Vec3::Y.cross(dir).normalize_or(Vec3::X);
-    let (a, b) = (dir * len * 0.5 + across_dir * sh.span * 0.5, dir * len * 0.5 - across_dir * sh.span * 0.5);
-    let ext = Vec2::new(a.x.abs().max(b.x.abs()), a.z.abs().max(b.z.abs()));
-    let foot = Rect::from_corners(p.xz() - ext, p.xz() + ext);
+    // You can't walk through it while it's parked: colliders on the deck
+    // round it (a strip at a time, so you can walk up beside its nose and
+    // tail), as tall as it is, flattened while the pad is empty.
+    let foot: Vec<Rect> = sh
+        .foot
+        .iter()
+        .map(|&(z0, z1, w)| {
+            let c = [Vec3::new(-w, 0.0, z0), Vec3::new(w, 0.0, z0), Vec3::new(-w, 0.0, z1), Vec3::new(w, 0.0, z1)].map(|c| p + yaw * c);
+            let (lo, hi) = c.iter().fold((Vec2::MAX, Vec2::MIN), |(lo, hi), c| (lo.min(c.xz()), hi.max(c.xz())));
+            Rect::from_corners(lo, hi)
+        })
+        .collect();
     let top = lift + sh.top;
     let level = carrier.levels[li];
     cx.c.entity(level).queue(move |mut e: EntityWorldMut| {
         let Some(mut deck) = e.get_mut::<Deck>() else { return };
         let idx = deck.boxes.len();
-        deck.boxes.push(foot);
-        deck.tops.push(top);
+        let n = foot.len();
+        for r in foot {
+            deck.boxes.push(r);
+            deck.tops.push(top);
+        }
         e.world_scope(|w| {
-            w.entity_mut(port).insert(PadBlock { level, idx, top });
+            w.entity_mut(port).insert(PadBlock { level, idx, n, top });
         });
     });
     cx.c.spawn((
@@ -248,12 +269,14 @@ fn park(cx: &mut Ctx, carrier: &Built, li: usize, race: Race, p: Vec3, dir: Vec3
     }
 }
 
-/// The collider a parked craft stands in on its pad's deck (`idx` in the
-/// deck's boxes): as tall as the craft while it's there, flat when it's gone.
+/// The colliders a parked craft stands in on its pad's deck (`n` of the
+/// deck's boxes from `idx`): as tall as the craft while it's there, flat
+/// when it's gone.
 #[derive(Component)]
 pub struct PadBlock {
     pub level: Entity,
     pub idx: usize,
+    pub n: usize,
     pub top: f32,
 }
 
@@ -263,8 +286,10 @@ pub(crate) fn pad_blocks(pads: Query<(Entity, &DockingPort, &PadBlock)>, craft: 
         let here = port.occupant.is_some_and(|o| craft.get(o).is_ok_and(|c| c.parent() == pe));
         let want = if here { pb.top } else { 0.0 };
         if let Ok(mut d) = decks.get_mut(pb.level) {
-            if d.tops.get(pb.idx).is_some_and(|t| *t != want) {
-                d.tops[pb.idx] = want;
+            for i in pb.idx..pb.idx + pb.n {
+                if d.tops.get(i).is_some_and(|t| *t != want) {
+                    d.tops[i] = want;
+                }
             }
         }
     }

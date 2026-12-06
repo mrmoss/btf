@@ -1,7 +1,8 @@
 //! Graphics settings and the ESC menu that changes them.
 //!
 //! ESC opens the menu (and frees the mouse); ESC again, or RESUME, closes it
-//! and takes the mouse back. Changes apply at once and are saved to
+//! and takes the mouse back. ESC first puts away anything else that's up (the
+//! outfitter, a shop, the explorer's blueprint). Changes apply at once and are saved to
 //! `settings.txt` in the user's config folder (`~/.config/btf` on Linux).
 //!
 //! The defaults are the game as it always looked. Test and screenshot runs
@@ -16,13 +17,15 @@ use std::{
 };
 
 use bevy::{
-    anti_alias::{fxaa::Fxaa, smaa::Smaa},
+    anti_alias::{contrast_adaptive_sharpening::ContrastAdaptiveSharpening, fxaa::Fxaa, smaa::Smaa},
     app::AppExit,
-    camera::Exposure,
+    camera::{visibility::RenderLayers, Exposure, RenderTarget},
+    core_pipeline::tonemapping::{DebandDither, Tonemapping},
     light::{DirectionalLightShadowMap, PointLightShadowMap, ShadowFilteringMethod},
     post_process::bloom::Bloom,
     prelude::*,
-    window::{Monitor, MonitorSelection, PresentMode, PrimaryMonitor, VideoModeSelection, WindowMode},
+    render::render_resource::TextureFormat,
+    window::{Monitor, MonitorSelection, PresentMode, PrimaryMonitor, VideoModeSelection, WindowMode, WindowRef},
 };
 
 use crate::player::{Controls, PlayerCamera};
@@ -37,10 +40,13 @@ impl Plugin for SettingsPlugin {
             .add_systems(
                 Update,
                 (
-                    (toggle_menu, click, sync_external).chain().before(crate::player::cursor_grab),
-                    (apply_window, apply_camera, apply_shadows, apply_misc, save, refresh_menu).after(sync_external),
+                    (click, sync_external).chain().before(crate::player::cursor_grab),
+                    (apply_window, apply_camera, apply_shadows, apply_misc, apply_scale, save, refresh_menu).after(sync_external),
                 ),
             )
+            // (ESC first thing, before anything else reads the keys: while
+            // the menu is up the game doesn't see them.)
+            .add_systems(PreUpdate, toggle_menu.after(bevy::input::InputSystems))
             .add_systems(Last, fps_cap.after(crate::pace::frame_end));
     }
 }
@@ -90,6 +96,11 @@ pub struct Settings {
     pub brightness: f32,
     /// HUD and menu size, percent.
     pub ui_scale: u32,
+    /// The 3D picture is drawn at this percent of the screen's size (after
+    /// `resolution`, in borderless) and scaled up to fill it.
+    pub render_scale: u32,
+    /// Sharpening of the scaled-up picture (AMD's CAS), 0 to 3.
+    pub sharpen: u32,
 }
 
 impl Default for Settings {
@@ -106,6 +117,8 @@ impl Default for Settings {
             fov: 75,
             brightness: 0.0,
             ui_scale: 100,
+            render_scale: 100,
+            sharpen: 2,
         }
     }
 }
@@ -128,6 +141,9 @@ fn config_path() -> Option<PathBuf> {
 
 const FPS_CAPS: [u32; 8] = [0, 30, 60, 90, 120, 144, 165, 240];
 const UI_SCALES: [u32; 7] = [75, 90, 100, 110, 125, 150, 200];
+/// Render scales on offer (FSR's names for most of them).
+const RENDER_SCALES: [u32; 7] = [50, 59, 67, 75, 85, 90, 100];
+const SHARPEN: [f32; 4] = [0.0, 0.3, 0.55, 0.85];
 const DISPLAYS: [Display; 3] = [Display::Windowed, Display::Borderless, Display::Fullscreen];
 const AAS: [Aa; 5] = [Aa::Off, Aa::Fxaa, Aa::Smaa, Aa::Msaa2, Aa::Msaa4];
 const SHADOWS: [Shadows; 5] = [Shadows::Off, Shadows::Low, Shadows::Medium, Shadows::High, Shadows::Ultra];
@@ -154,6 +170,10 @@ impl Settings {
         }
         if let Ok(p) = std::env::var("BTF_PACE") {
             s.pacing = matches!(p.as_str(), "1" | "30");
+        }
+        // (BTF_SCALE=<percent>: a render scale for test runs.)
+        if let Some(v) = std::env::var("BTF_SCALE").ok().and_then(|v| v.parse::<u32>().ok()) {
+            s.render_scale = v.clamp(25, 100);
         }
         s
     }
@@ -197,6 +217,8 @@ impl Settings {
                 "fov" => self.fov = v.parse().unwrap_or(75u32).clamp(50, 120),
                 "brightness" => self.brightness = v.parse().unwrap_or(0.0f32).clamp(-2.0, 2.0),
                 "ui_scale" => self.ui_scale = v.parse().unwrap_or(100u32).clamp(50, 300),
+                "render_scale" => self.render_scale = v.parse().unwrap_or(100u32).clamp(25, 100),
+                "sharpening" => self.sharpen = v.parse().unwrap_or(2u32).min(3),
                 _ => {}
             }
         }
@@ -221,7 +243,8 @@ impl Settings {
         format!(
             "# BTF graphics settings (also changed in game: ESC)\n\
              display = {display}\nresolution = {res}\nvsync = {}\nfps_cap = {}\nframe_pacing = {}\n\
-             antialiasing = {aa}\nshadows = {shadows}\nbloom = {}\nfov = {}\nbrightness = {}\nui_scale = {}\n",
+             antialiasing = {aa}\nshadows = {shadows}\nbloom = {}\nfov = {}\nbrightness = {}\nui_scale = {}\n\
+             render_scale = {}\nsharpening = {}\n",
             onoff(self.vsync),
             self.fps_cap,
             onoff(self.pacing),
@@ -229,6 +252,8 @@ impl Settings {
             self.fov,
             self.brightness,
             self.ui_scale,
+            self.render_scale,
+            self.sharpen,
         )
     }
 }
@@ -352,6 +377,100 @@ fn apply_camera(
             if p.fov != fov {
                 p.fov = fov;
             }
+        }
+    }
+}
+
+/// Drawing the 3D picture smaller than the screen: the player's camera
+/// renders into an image that size, and a 2D camera shows it stretched over
+/// the window (filtered, then sharpened by CAS), with the HUD drawn over it
+/// at full resolution. At native size the camera draws to the window itself.
+#[derive(Default)]
+struct Upscale {
+    image: Option<Handle<Image>>,
+    size: UVec2,
+    blit: Option<(Entity, Entity)>,
+}
+
+/// The layer the scaled-up picture lives on (only its own camera sees it).
+const BLIT_LAYER: usize = 31;
+
+/// The size the 3D picture is drawn at, for a window this size (physical
+/// pixels); `None` at native.
+pub fn render_size(settings: &Settings, window: UVec2) -> Option<UVec2> {
+    if window.min_element() == 0 {
+        return None;
+    }
+    let mut f = settings.render_scale as f32 / 100.0;
+    if settings.display == Display::Borderless {
+        if let Some(r) = settings.resolution {
+            f *= (r.x as f32 / window.x as f32).min(r.y as f32 / window.y as f32).min(1.0);
+        }
+    }
+    let want = (window.as_vec2() * f).round().as_uvec2().max(UVec2::splat(160));
+    (f < 0.999 && want != window).then_some(want)
+}
+
+fn apply_scale(
+    mut commands: Commands,
+    settings: Res<Settings>,
+    window: Single<&Window>,
+    mut images: ResMut<Assets<Image>>,
+    cams: Query<Entity, With<PlayerCamera>>,
+    mut sprites: Query<&mut Sprite>,
+    mut up: Local<Upscale>,
+) {
+    let Some(cam) = cams.iter().next() else { return };
+    let phys = window.physical_size();
+    let Some(size) = render_size(&settings, phys) else {
+        if let Some((blit, sprite)) = up.blit.take() {
+            commands.entity(blit).despawn();
+            commands.entity(sprite).despawn();
+            commands.entity(cam).insert(RenderTarget::Window(WindowRef::Primary));
+            *up = Upscale::default();
+        }
+        return;
+    };
+    let strength = SHARPEN[settings.sharpen.min(3) as usize];
+    let cas = ContrastAdaptiveSharpening { enabled: strength > 0.0, sharpening_strength: strength, denoise: false };
+    if up.image.is_none() || up.size != size {
+        let image = images.add(Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None));
+        if let Some(old) = up.image.replace(image.clone()) {
+            images.remove(&old);
+        }
+        up.size = size;
+        commands.entity(cam).insert(RenderTarget::Image(image.clone().into()));
+        match up.blit {
+            Some((_, sprite)) => {
+                if let Ok(mut s) = sprites.get_mut(sprite) {
+                    s.image = image;
+                }
+            }
+            None => {
+                let blit = commands
+                    .spawn((
+                        Camera2d,
+                        Camera { order: 1, clear_color: ClearColorConfig::Custom(Color::BLACK), ..default() },
+                        Tonemapping::None,
+                        DebandDither::Disabled,
+                        Msaa::Off,
+                        cas.clone(),
+                        RenderLayers::layer(BLIT_LAYER),
+                    ))
+                    .id();
+                let sprite = commands.spawn((Sprite { image, custom_size: Some(window.size()), ..default() }, RenderLayers::layer(BLIT_LAYER))).id();
+                up.blit = Some((blit, sprite));
+            }
+        }
+    }
+    if let Some((blit, sprite)) = up.blit {
+        if let Ok(mut s) = sprites.get_mut(sprite) {
+            if s.custom_size != Some(window.size()) {
+                s.custom_size = Some(window.size());
+            }
+        }
+        if settings.is_changed() {
+            commands.entity(blit).insert(cas);
         }
     }
 }
@@ -500,6 +619,8 @@ pub struct Menu {
     pub open: bool,
     /// Closed this frame: take the mouse back.
     pub just_closed: bool,
+    /// An ESC from a test script (its keys come too late in the frame).
+    pub esc: bool,
 }
 
 #[derive(Component)]
@@ -518,9 +639,11 @@ enum Row {
     Fov,
     Brightness,
     UiScale,
+    RenderScale,
+    Sharpen,
 }
 
-const ROWS: [Row; 11] = [Row::Display, Row::Resolution, Row::Vsync, Row::FpsCap, Row::Pacing, Row::Aa, Row::Shadows, Row::Bloom, Row::Fov, Row::Brightness, Row::UiScale];
+const ROWS: [Row; 13] = [Row::Display, Row::Resolution, Row::RenderScale, Row::Sharpen, Row::Vsync, Row::FpsCap, Row::Pacing, Row::Aa, Row::Shadows, Row::Bloom, Row::Fov, Row::Brightness, Row::UiScale];
 
 impl Row {
     fn label(self) -> &'static str {
@@ -536,13 +659,15 @@ impl Row {
             Row::Fov => "FIELD OF VIEW",
             Row::Brightness => "BRIGHTNESS",
             Row::UiScale => "HUD SCALE",
+            Row::RenderScale => "RENDER SCALE",
+            Row::Sharpen => "UPSCALE SHARPENING",
         }
     }
 
     fn hint(self) -> &'static str {
         match self {
             Row::Display => "Borderless switches fastest; exclusive fullscreen can run faster on some systems.",
-            Row::Resolution => "Window size, or the screen mode in exclusive fullscreen. Lower is faster.",
+            Row::Resolution => "Window size; the screen mode in exclusive fullscreen; in borderless, the size the game draws at, scaled up to fill the screen. Lower is faster.",
             Row::Vsync => "Off lowers input lag but can tear.",
             Row::FpsCap => "Saves power and heat; keeps a weak machine steady.",
             Row::Pacing => "When 60 can't be held, holds an even 30 instead of a jittery 40s.",
@@ -552,6 +677,8 @@ impl Row {
             Row::Fov => "Wider shows more, at some cost.",
             Row::Brightness => "Camera exposure, in stops.",
             Row::UiScale => "Size of the HUD and this menu.",
+            Row::RenderScale => "Draw the 3D picture smaller and scale it up to the screen (the HUD stays sharp). The biggest speed-up there is.",
+            Row::Sharpen => "Sharpens the scaled-up picture (AMD FidelityFX CAS). Only used below 100% render scale.",
         }
     }
 
@@ -565,8 +692,8 @@ impl Row {
             }
             .into(),
             Row::Resolution => match (s.display, s.resolution) {
-                (Display::Borderless, _) => "DESKTOP".into(),
-                (Display::Fullscreen, None) => "DESKTOP".into(),
+                (Display::Borderless, Some(r)) => format!("{} x {} (SCALED)", r.x, r.y),
+                (Display::Borderless, None) | (Display::Fullscreen, None) => "DESKTOP".into(),
                 (Display::Windowed, None) => "DEFAULT".into(),
                 (_, Some(r)) => {
                     let known = sizes.contains(&Some(r));
@@ -589,6 +716,19 @@ impl Row {
             Row::Fov => format!("{} DEG", s.fov),
             Row::Brightness => format!("{:+.2} EV", s.brightness),
             Row::UiScale => format!("{}%", s.ui_scale),
+            Row::RenderScale => {
+                let name = match s.render_scale {
+                    100 => " (NATIVE)",
+                    85 => " (ULTRA QUALITY)",
+                    75 => " (QUALITY)",
+                    67 => " (BALANCED)",
+                    59 => " (PERFORMANCE)",
+                    50 => " (FASTEST)",
+                    _ => "",
+                };
+                format!("{}%{name}", s.render_scale)
+            }
+            Row::Sharpen => ["OFF", "LOW", "MEDIUM", "HIGH"][s.sharpen.min(3) as usize].into(),
         }
     }
 
@@ -596,14 +736,12 @@ impl Row {
         match self {
             Row::Display => s.display = cycle(&DISPLAYS, s.display, dir),
             Row::Resolution => {
-                if s.display != Display::Borderless {
-                    // (A saved size this monitor doesn't list steps from the nearest.)
-                    let cur = s.resolution.filter(|r| sizes.contains(&Some(*r))).or_else(|| {
-                        let r = s.resolution?;
-                        sizes.iter().flatten().min_by_key(|x| (x.as_ivec2() - r.as_ivec2()).abs().element_sum()).copied()
-                    });
-                    s.resolution = cycle(sizes, cur, dir);
-                }
+                // (A saved size this monitor doesn't list steps from the nearest.)
+                let cur = s.resolution.filter(|r| sizes.contains(&Some(*r))).or_else(|| {
+                    let r = s.resolution?;
+                    sizes.iter().flatten().min_by_key(|x| (x.as_ivec2() - r.as_ivec2()).abs().element_sum()).copied()
+                });
+                s.resolution = cycle(sizes, cur, dir);
             }
             Row::Vsync => s.vsync = !s.vsync,
             Row::FpsCap => s.fps_cap = cycle(&FPS_CAPS, s.fps_cap, dir),
@@ -614,6 +752,11 @@ impl Row {
             Row::Fov => s.fov = (s.fov as i32 + dir * 5).clamp(50, 120) as u32,
             Row::Brightness => s.brightness = (s.brightness + dir as f32 * 0.25).clamp(-2.0, 2.0),
             Row::UiScale => s.ui_scale = cycle(&UI_SCALES, s.ui_scale, dir),
+            Row::RenderScale => {
+                let cur = *RENDER_SCALES.iter().min_by_key(|x| x.abs_diff(s.render_scale)).unwrap_or(&100);
+                s.render_scale = cycle(&RENDER_SCALES, cur, dir);
+            }
+            Row::Sharpen => s.sharpen = (s.sharpen as i32 + dir).rem_euclid(4) as u32,
         }
     }
 }
@@ -722,11 +865,36 @@ fn spawn_menu(mut commands: Commands) {
         });
 }
 
-fn toggle_menu(keys: Res<ButtonInput<KeyCode>>, controls: Res<Controls>, mut menu: ResMut<Menu>, mut root: Single<&mut Visibility, With<MenuRoot>>) {
+/// ESC puts away whatever's on top: the settings menu, then the outfitter
+/// (I), a shop's panel, the explorer's blueprint (F2); with nothing up, it
+/// opens the menu (in the explorer's overview too). While the menu is up the
+/// game sees no keys at all.
+fn toggle_menu(
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut controls: ResMut<Controls>,
+    mut menu: ResMut<Menu>,
+    shop: Option<ResMut<crate::bazaar::ShopUi>>,
+    mut root: Single<&mut Visibility, With<MenuRoot>>,
+) {
     menu.just_closed = false;
-    if keys.just_pressed(KeyCode::Escape) && !controls.scripted {
-        menu.open = !menu.open;
-        menu.just_closed = !menu.open;
+    let esc = keys.just_pressed(KeyCode::Escape) || std::mem::take(&mut menu.esc);
+    if esc && (!controls.scripted || controls.overview) {
+        let mut shop = shop;
+        if menu.open {
+            menu.open = false;
+            menu.just_closed = true;
+        } else if controls.customize {
+            controls.customize = false;
+        } else if let Some(s) = shop.as_mut().filter(|s| s.open.is_some()) {
+            s.open = None;
+        } else if controls.blueprint {
+            controls.close_blueprint = true;
+        } else {
+            menu.open = true;
+        }
+    }
+    if menu.open {
+        keys.reset_all();
     }
     root.set_if_neq(if menu.open { Visibility::Inherited } else { Visibility::Hidden });
 }

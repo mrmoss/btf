@@ -337,7 +337,7 @@ pub fn skiff(cx: &mut Ctx, at: Transform) -> Built {
     // looking out through the lens.)
     let body = Volume::new(&[k(-26.5, 7.0, 6.5, 5.0), k(-24.5, 10.0, 9.5, 5.0), k(-14.0, 12.0, 11.0, 5.0), k(16.0, 11.0, 10.5, 5.0), k(30.0, 4.0, 4.0, 5.0)], 2.2).faceted(8);
     let hull = Hull::new(vec![body.clone()]);
-    let lv = Level::new(&kit, 0.0, -24.0).h(9.0).cw(3.0).bow_win().hall(r(Cockpit, 10.0)).hall(r(Vault, 22.0).lock(-1)).hall(r(Machine, 10.0));
+    let lv = Level::new(&kit, 0.0, -24.0).h(9.0).cw(3.0).bow_one().hall(r(Cockpit, 10.0)).hall(r(Vault, 22.0).lock(-1)).hall(r(Machine, 10.0));
     let spec = Spec { name: "THE SHARD", title: "ANCIENT SKIFF", blurb: "A small craft, to them. Airless. The cockpit seat is cut out of the hull's own stone, and fits you better than it should.", hull: hull.clone(), levels: vec![lv], abandoned: true, crew: 0, seed: 501, flyable: true };
     let built = build(cx, &kit, &spec, at, POI);
     let mut x = Ext::new(&kit, &built);

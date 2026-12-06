@@ -152,8 +152,8 @@ fn build_item(commands: &mut Commands, meshes: &mut Assets<Mesh>, ga: &GearAsset
     match item {
         Item::Pistol => {
             // Imported sidearm model, laid over where the grip sits.
-            model = Some((ga.pistol.clone(), crate::guns::ES_PISTOL.model_transform()));
-            barrel_end = crate::guns::ES_PISTOL.muzzle_item();
+            model = Some((ga.pistol.clone(), crate::guns::PISTOL.model_transform()));
+            barrel_end = crate::guns::PISTOL.muzzle_item();
         }
         Item::Carbine => {
             // Imported PBR rifle.
@@ -295,7 +295,7 @@ pub fn spawn_gear(
     let relic_bone = materials.add(StandardMaterial { base_color: Color::srgb(0.6, 0.58, 0.5), perceptual_roughness: 0.3, ..default() });
     let relic_core = materials.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::rgb(0.3, 2.5, 2.0), ..default() });
     let screen = materials.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::rgb(0.15, 0.9, 0.35), ..default() });
-    let pistol = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::guns::ES_PISTOL.path));
+    let pistol = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::guns::PISTOL.path));
     let carbine = assets.load(GltfAssetLabel::Scene(0).from_asset(crate::guns::ES_RIFLE.path));
     let ga = GearAssets { dark, grey, relic_bone, relic_core, screen, pistol, carbine };
     let unlit = |materials: &mut Assets<StandardMaterial>, c: LinearRgba| {
@@ -504,7 +504,8 @@ fn use_gear(
     let dt = time.delta_secs();
     gear.cooldown = (gear.cooldown - dt).max(0.0);
     gear.ready = (gear.ready - dt).max(0.0);
-    if mouse.pressed(MouseButton::Right) && gear.item != Item::Hands {
+    // (Debug: BTF_READY holds the gun up.)
+    if (mouse.pressed(MouseButton::Right) || std::env::var_os("BTF_READY").is_some()) && gear.item != Item::Hands {
         gear.ready = 2.5;
     }
     if let Some(r) = &mut gear.result {

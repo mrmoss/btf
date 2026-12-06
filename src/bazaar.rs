@@ -123,6 +123,11 @@ pub(crate) enum Species {
     /// Six-legged, four-armed, nothing like a person: a long carapace with an
     /// upright torso at the front.
     Strider,
+    /// The Wheelborn.
+    Oruun,
+    /// The Silent, makers of the green sphere: tall, gaunt, a smooth mask
+    /// of a face.
+    Silent,
 }
 
 struct Palette {
@@ -164,6 +169,8 @@ pub(crate) fn spawn_person(
         Species::Guard => ("STATION SECURITY", "Armoured, armed and paid to keep the peace. Leave them be and they'll leave you be."),
         Species::Bloom => ("BLOOM", "A floating colony organism in a pressure veil. Communicates in light. Nobody is sure what it buys."),
         Species::Strider => ("STRIDER", "Six legs, four hands, eyes on stalks. Patient, precise, and very good with machinery."),
+        Species::Oruun => ("ORUUN", "The Wheelborn. Slow to speak, slower to decide, and they never forget a debt. They count time in turns of the wheel."),
+        Species::Silent => ("SILENT", "Tall and still, with a face like a mask and slits of green light for eyes. It watches you. It has no mouth to speak with, and it doesn't seem to need one."),
     };
     commands.entity(root).insert(Scannable::new(name, blurb, 1.2));
     if species == Species::Bloom {
@@ -271,6 +278,8 @@ pub(crate) fn spawn_person(
             Species::Vorr => Some(crate::alien::Morph::vorr((h(8) * 9.0) as u32)),
             Species::Ixil => Some(crate::alien::Morph::ixil((h(8) * 9.0) as u32)),
             Species::Random(seed) => Some(crate::alien::Morph::random(seed)),
+            Species::Oruun => Some(crate::alien::Morph::oruun((h(8) * 9.0) as u32)),
+            Species::Silent => Some(crate::alien::Morph::silent((h(8) * 9.0) as u32)),
             _ => None,
         };
         let alien = morph.is_some();

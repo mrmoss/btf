@@ -8,6 +8,9 @@
 //! a column per class, bows level, so you can compare them on one screen.
 //!
 //! - F1: overview (fly the camera over the lineup) / walk (back aboard).
+//! - ESC: the settings menu (from the overview too); with the blueprint up,
+//!   ESC puts it away first. The mouse is free in the overview and over the
+//!   blueprint, and taken back when you're walking again.
 //! - F2: blueprint of the selected ship (overview) or the one you're on:
 //!   every deck, rooms named, you marked. Click anywhere on a deck to walk
 //!   there.
@@ -48,8 +51,9 @@ impl Plugin for ExplorerPlugin {
         app.init_resource::<Ex>()
             .insert_resource(crate::fleet::arms::TestRange)
             .add_systems(Startup, (lineup.after(crate::fleet::spawn_fleet), setup_ui))
-            .add_systems(Update, (script.before(crate::player::PlayerSet), input, labels, panel, blueprint, markers, click).chain())
-            .add_systems(PostUpdate, camera.before(TransformSystems::Propagate));
+            .add_systems(Update, (script.before(crate::player::PlayerSet), input, share, labels, panel, blueprint, markers, click).chain())
+            .add_systems(PostUpdate, camera.before(TransformSystems::Propagate))
+            .add_systems(PostUpdate, pin_camera.after(crate::origin::recentre));
     }
 }
 
@@ -319,6 +323,16 @@ fn input(
         *started = true;
         set_overview(true, &mut ex, &mut controls, &mut cursor);
     }
+    // (ESC put the blueprint away.)
+    if controls.close_blueprint {
+        controls.close_blueprint = false;
+        ex.blueprint = false;
+        ex.bp_ship = None;
+    }
+    // F1 and F2 put the outfitter away.
+    if keys.just_pressed(KeyCode::F1) || keys.just_pressed(KeyCode::F2) {
+        controls.customize = false;
+    }
     if keys.just_pressed(KeyCode::F1) {
         let on = !ex.overview;
         set_overview(on, &mut ex, &mut controls, &mut cursor);
@@ -405,6 +419,16 @@ fn input(
     }
 }
 
+/// Tell the rest of the game what's up (the mouse is freed for both).
+fn share(ex: Res<Ex>, mut controls: ResMut<Controls>) {
+    if controls.overview != ex.overview {
+        controls.overview = ex.overview;
+    }
+    if controls.blueprint != ex.blueprint {
+        controls.blueprint = ex.blueprint;
+    }
+}
+
 /// The overview camera: eases toward what's selected; drag to orbit,
 /// wheel to zoom.
 fn camera(
@@ -416,28 +440,49 @@ fn camera(
     mut cam: Single<(&mut Transform, &ChildOf), With<PlayerCamera>>,
     globals: Query<&GlobalTransform, Without<PlayerCamera>>,
     origin: Res<crate::origin::Origin>,
+    menu: Res<crate::settings::Menu>,
 ) {
     if !ex.overview {
         return;
     }
     let dt = time.delta_secs();
-    if (mouse.pressed(MouseButton::Left) || mouse.pressed(MouseButton::Right)) && !ex.blueprint {
+    // (Not while the settings menu is up: the mouse is working that.)
+    let free = !ex.blueprint && !menu.open;
+    if (mouse.pressed(MouseButton::Left) || mouse.pressed(MouseButton::Right)) && free {
         ex.yaw -= motion.delta.x * 0.005;
         ex.pitch = (ex.pitch + motion.delta.y * 0.005).clamp(-1.4, 1.4);
     }
-    if scroll.delta.y != 0.0 && !ex.blueprint {
+    if scroll.delta.y != 0.0 && free {
         ex.want.1 = (ex.want.1 * (1.0 - scroll.delta.y.clamp(-3.0, 3.0) * 0.12)).clamp(8.0, 20_000.0);
     }
     let k = (dt * 4.0).min(1.0);
     ex.target = ex.target.lerp(ex.want.0, k);
     ex.dist += (ex.want.1 - ex.dist) * k;
-    let dir = Quat::from_rotation_y(ex.yaw) * Quat::from_rotation_x(-ex.pitch) * Vec3::NEG_Z;
-    let target = ex.target - origin.0;
-    let eye = target - dir * ex.dist;
     let (ref mut ctf, parent) = *cam;
     let Ok(pgt) = globals.get(parent.parent()) else { return };
-    let want = Transform::from_translation(eye).looking_at(target, Vec3::Y);
+    let want = view(&ex, origin.0);
     **ctf = Transform::from_matrix(pgt.affine().inverse() * want.to_matrix());
+}
+
+/// The overview camera in render space.
+fn view(ex: &Ex, origin: Vec3) -> Transform {
+    let dir = Quat::from_rotation_y(ex.yaw) * Quat::from_rotation_x(-ex.pitch) * Vec3::NEG_Z;
+    let target = ex.target - origin;
+    let eye = target - dir * ex.dist;
+    Transform::from_translation(eye).looking_at(target, Vec3::Y)
+}
+
+/// The camera hangs off you, and you're aboard a ship that drifts and
+/// turns: placed through last frame's pose of your ship, the camera, a
+/// kilometre or more out, swung with every small turn of it (the far view
+/// shook). So once everything has moved, it's pinned where it belongs.
+fn pin_camera(ex: Res<Ex>, origin: Res<crate::origin::Origin>, mut cam: Query<&mut GlobalTransform, With<PlayerCamera>>) {
+    if !ex.overview {
+        return;
+    }
+    for mut g in &mut cam {
+        *g = GlobalTransform::from(view(&ex, origin.0));
+    }
 }
 
 /// Names over the ships, and over each race's row.
@@ -446,6 +491,7 @@ fn labels(
     mut commands: Commands,
     ex: Res<Ex>,
     camera: Single<(&Camera, &GlobalTransform), With<PlayerCamera>>,
+    window: Single<&Window>,
     ships: Query<(&FleetShip, &GlobalTransform)>,
     mut existing: Query<(&Label, &mut Node, &mut Visibility, &mut TextColor, &mut TextFont), Without<RowLabel>>,
     mut rows: Query<(&RowLabel, &mut Node, &mut Visibility), Without<Label>>,
@@ -461,13 +507,16 @@ fn labels(
     }
     let (cam, cgt) = *camera;
     let show = ex.overview && !ex.blueprint;
+    // (Drawn smaller than the window when the render scale is down: its
+    // viewport points scale up to the window's.)
+    let k = cam.logical_viewport_size().map_or(1.0, |v| window.width() / v.x.max(1.0));
     let sel = ex.list.get(ex.sel).map(|x| x.0);
     for (l, mut node, mut vis, mut col, mut font) in &mut existing {
         let Ok((s, gt)) = ships.get(l.0) else { continue };
         let top = gt.transform_point(Vec3::new((s.bounds.0.x + s.bounds.1.x) * 0.5, s.bounds.1.y + 2.0, (s.bounds.0.z + s.bounds.1.z) * 0.5));
         let race = ex.list.iter().find(|x| x.0 == l.0).map(|x| x.1).unwrap_or(Race::Human);
         let on = sel == Some(l.0);
-        match cam.world_to_viewport(cgt, top) {
+        match cam.world_to_viewport(cgt, top).map(|p| p * k) {
             Ok(p) if show && (cgt.translation() - top).dot(cgt.forward().as_vec3()) < 0.0 => {
                 *vis = Visibility::Inherited;
                 node.left = px(p.x - 30.0);
@@ -483,7 +532,7 @@ fn labels(
         let first = ex.list.iter().find(|x| x.1 == RACES[r.0]).and_then(|x| ships.get(x.0).ok());
         let Some((s, gt)) = first else { continue };
         let at = gt.transform_point(Vec3::new(s.bounds.0.x - 60.0, 0.0, s.bounds.0.z));
-        match cam.world_to_viewport(cgt, at) {
+        match cam.world_to_viewport(cgt, at).map(|p| p * k) {
             Ok(p) if show && (cgt.translation() - at).dot(cgt.forward().as_vec3()) < 0.0 => {
                 *vis = Visibility::Inherited;
                 node.left = px(p.x - 40.0);
@@ -539,7 +588,7 @@ fn panel(
                 lv.len(),
                 collars,
                 doc.primary,
-                doc.secondary,
+                crate::fleet::arms::secondary_name(*r, arms.is_some_and(|a| a.laser)),
                 arms.map(|a| a.mounts.len()).unwrap_or(0),
                 doc.defence,
                 hp.map(|h| h.max).unwrap_or(0.0),
@@ -688,8 +737,9 @@ fn click(
     mut player: Single<(Entity, &mut Transform, &mut Player)>,
     decks: Query<&Deck, With<FleetLevel>>,
     row: Single<&Children, With<BpRow>>,
+    menu: Res<crate::settings::Menu>,
 ) {
-    if !ex.blueprint || !mouse.just_pressed(MouseButton::Left) {
+    if !ex.blueprint || menu.open || !mouse.just_pressed(MouseButton::Left) {
         return;
     }
     for (rcp, col) in &images {
@@ -714,8 +764,10 @@ fn click(
 }
 
 /// Testing: BTF_EXPLORE_SCRIPT="3:F2,5:Right,..." presses keys at those
-/// seconds (F1-F4, Left/Right/Up/Down, Enter, Home, B, F, W held 3 s, L, N, V).
-fn script(time: Res<Time>, mut controls: ResMut<Controls>, mut mouse: ResMut<ButtonInput<MouseButton>>, mut lmb: Local<f32>, mut keys: ResMut<ButtonInput<KeyCode>>, mut held: Local<Vec<(KeyCode, f32)>>, mut done: Local<usize>) {
+/// seconds (F1-F4, Left/Right/Up/Down, Enter, Home, B, F, W held 3 s, L, N, V,
+/// Esc, I).
+#[allow(clippy::too_many_arguments)]
+fn script(time: Res<Time>, mut controls: ResMut<Controls>, mut menu: ResMut<crate::settings::Menu>, mut mouse: ResMut<ButtonInput<MouseButton>>, mut lmb: Local<f32>, mut keys: ResMut<ButtonInput<KeyCode>>, mut held: Local<Vec<(KeyCode, f32)>>, mut done: Local<usize>) {
     let Ok(v) = std::env::var("BTF_EXPLORE_SCRIPT") else { return };
     let t = time.elapsed_secs();
     if *lmb > 0.0 && t > *lmb {
@@ -754,6 +806,8 @@ fn script(time: Res<Time>, mut controls: ResMut<Controls>, mut mouse: ResMut<But
                 "L" => KeyCode::KeyL,
                 "V" => KeyCode::KeyV,
                 "N" => KeyCode::KeyN,
+                "Esc" => KeyCode::Escape,
+                "I" => KeyCode::KeyI,
                 // (Pretend the mouse is captured, so weapons fire.)
                 "Grab" => KeyCode::Pause,
                 // (Hold the left mouse button for a second and a half.)
@@ -767,7 +821,9 @@ fn script(time: Res<Time>, mut controls: ResMut<Controls>, mut mouse: ResMut<But
         if t < at {
             break;
         }
-        if k == KeyCode::Pause {
+        if k == KeyCode::Escape {
+            menu.esc = true;
+        } else if k == KeyCode::Pause {
             controls.grabbed = true;
         } else if k == KeyCode::ScrollLock {
             *lmb = t + 1.5;

@@ -28,7 +28,7 @@ impl Plugin for OriginPlugin {
 
 const STEP: f32 = 1000.0;
 
-fn recentre(
+pub(crate) fn recentre(
     mut origin: ResMut<Origin>,
     mut roots: Query<&mut Transform, Without<ChildOf>>,
     mut globals: Query<&mut GlobalTransform, Without<crate::player::PlayerCamera>>,

@@ -9,7 +9,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use super::{
     kit::Race,
-    plan::{Built, Env, Geo, Kind, Post},
+    plan::{Built, Env, Geo, Kind, Post, Seg},
 };
 use crate::{
     boarding::Role,
@@ -820,11 +820,37 @@ fn medbay(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built) {
 }
 
 /// The reactor at the middle, consoles round the walls.
+/// The catwalk crossing a tall hall (from a level above): its height over
+/// this floor and its half-width.
+fn catwalk(env: &Env, g: &Geo) -> Option<(f32, f32)> {
+    let here = env.spec.levels.get(g.level)?;
+    for lv in env.spec.levels.iter().skip(g.level + 1) {
+        let mut z = lv.z0;
+        for (len, seg) in &lv.segs {
+            if matches!(seg, Seg::Void) && (z - g.z0).abs() < 0.5 {
+                return Some((lv.y - here.y, lv.cw));
+            }
+            z += len;
+        }
+    }
+    None
+}
+
 fn engineering(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built) {
     let k = env.kit;
-    let c = g.c();
-    let h = g.h;
+    let mut c = g.c();
+    let mut h = g.h;
     let r = (g.w().min(g.l()) * 0.16).clamp(0.45, 2.2);
+    // A catwalk crosses overhead: the reactor stands beside it (or, with no
+    // room, stops short under it).
+    if let Some((y, cw)) = catwalk(env, g) {
+        let x = cw + 0.6 + r * 1.4;
+        if x + r * 1.4 + 0.3 < g.x1 {
+            c.x = x;
+        } else {
+            h = h.min(y - 0.8);
+        }
+    }
     let at = Vec3::new(c.x, 0.0, c.y);
     match k.race {
         Race::Ixil | Race::Silent => {
@@ -961,10 +987,14 @@ fn hold(b: &mut Builder, env: &Env, g: &Geo) {
         for x in [g.x0 + 0.6, g.x1 - 0.6] {
             b.boxed(Vec3::new(x - 0.25, y - 0.4, g.z0 + 0.3), Vec3::new(x + 0.25, y, g.z1 - 0.3), &k.hazard, 2.0);
         }
-        let z = g.z0 + g.l() * (0.3 + rnd(g.seed, 9) * 0.4);
-        b.boxed(Vec3::new(g.x0 + 0.6, y - 0.9, z - 0.4), Vec3::new(g.x1 - 0.6, y - 0.4, z + 0.4), &k.hazard, 2.0);
-        b.boxed(Vec3::new(-0.6, y - 1.6, z - 0.6), Vec3::new(0.6, y - 0.9, z + 0.6), &k.metal, 1.0);
-        b.mesh(Cylinder::new(0.03, 3.0), &k.metal, Transform::from_xyz(0.0, y - 3.1, z));
+        // (Its bridge and trolley only where no catwalk crosses: they'd
+        // hang across it.)
+        if catwalk(env, g).is_none() {
+            let z = g.z0 + g.l() * (0.3 + rnd(g.seed, 9) * 0.4);
+            b.boxed(Vec3::new(g.x0 + 0.6, y - 0.9, z - 0.4), Vec3::new(g.x1 - 0.6, y - 0.4, z + 0.4), &k.hazard, 2.0);
+            b.boxed(Vec3::new(-0.6, y - 1.6, z - 0.6), Vec3::new(0.6, y - 0.9, z + 0.6), &k.metal, 1.0);
+            b.mesh(Cylinder::new(0.03, 3.0), &k.metal, Transform::from_xyz(0.0, y - 3.1, z));
+        }
     }
     // Floor markings down the aisle.
     let mut z = g.z0 + 1.0;

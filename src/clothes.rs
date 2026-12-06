@@ -26,7 +26,7 @@ pub struct ClothesPlugin;
 
 impl Plugin for ClothesPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<GarmentCache>().add_systems(Startup, load_kit).add_systems(Update, dress_bodies);
+        app.init_resource::<GarmentCache>().add_systems(Startup, load_kit).add_systems(Update, dress_bodies.in_set(DressBodies));
     }
 }
 
@@ -743,7 +743,11 @@ impl Cloth {
 
 /// Something already dressed.
 #[derive(Component)]
-struct Clothed;
+pub(crate) struct Clothed;
+
+/// Where bodies are dressed (the alien sculpts go before, extra arms after).
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct DressBodies;
 
 /// A garment (a skinned mesh, but not a body to dress or paint).
 #[derive(Component)]

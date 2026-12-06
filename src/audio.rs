@@ -337,24 +337,24 @@ fn build_sounds(mut commands: Commands, mut assets: ResMut<Assets<AudioSource>>)
         }));
     }
     {
-        // Plasma (the Ixil): something living spat across space. A wet,
-        // throaty gulp: a train of glottal clicks dropping in pitch through
-        // a formant that wobbles like a bubbling throat, a squelch on the
-        // front, and a low gurgle trailing after.
+        // Plasma (the Ixil): something living spat across space. A short,
+        // wet spit: a few throaty clicks dropping in pitch through a soft
+        // formant, a squelch on the front, and only a breath of gurgle
+        // after (the old one bubbled on too long).
         let mut n = Noise(57);
         let (mut bp, mut bp2, mut bp3) = (Bp { low: 0.0, band: 0.0 }, Bp { low: 0.0, band: 0.0 }, Bp { low: 0.0, band: 0.0 });
         let mut lp = Lp(0.0);
         let mut a = 0.0f32;
-        add(Sfx::Plasma, synth(0.6, |t, _| {
-            let f = sweep(150.0, 48.0, t, 0.4);
+        add(Sfx::Plasma, synth(0.42, |t, _| {
+            let f = sweep(170.0, 70.0, t, 0.3);
             a = (a + f / RATE as f32).fract();
             let click = (-a * 12.0).exp() * 2.0 - 0.33;
-            let throat = bp.run(click, 620.0 + 380.0 * (t * 31.0 * tau).sin() - 300.0 * t, 0.16);
+            let throat = bp.run(click, 680.0 + 110.0 * (t * 14.0 * tau).sin() - 300.0 * t, 0.22);
             let x = n.next();
-            let squelch = bp2.run(x, sweep(2400.0, 500.0, t, 0.08), 0.35) * (-t * 22.0).exp();
-            let gurgle = bp3.run(lp.run(x, 0.2), 260.0 + 90.0 * (t * 23.0 * tau).sin(), 0.12) * (t * 6.0).min(1.0) * (-t * 5.0).exp();
-            let env = (t * 250.0).min(1.0) * (-t * 5.5).exp();
-            ((throat * 1.6 * env + squelch * 0.9 + gurgle * 1.4) * 1.3).tanh() * 0.85
+            let squelch = bp2.run(x, sweep(2600.0, 600.0, t, 0.07), 0.35) * (-t * 24.0).exp();
+            let gurgle = bp3.run(lp.run(x, 0.2), 300.0, 0.2) * (t * 8.0).min(1.0) * (-t * 12.0).exp();
+            let env = (t * 250.0).min(1.0) * (-t * 9.0).exp();
+            ((throat * 1.5 * env + squelch * 1.0 + gurgle * 0.35) * 1.3).tanh() * 0.85
         }));
     }
     {

@@ -161,9 +161,9 @@ fn update(
     let down = def.disabled;
     text.0 .0 = match race {
         Race::Human => format!(
-            "{} // HELM\n{name}\n----------------------------\nGUN  {:<15}{}\nMSL  {:<15}{}\nARM  {:<15}{}\nHULL {:>3.0}%          {}\nVEL  {speed:>5.1} M/S\n{}",
-            d.maker, d.primary, bar(race, r1, 8), d.secondary, bar(race, r2, 8), d.defence, dtext, hull * 100.0, bar(race, hull, 8),
-            if down { "*** DRIVES AND GUNS OFFLINE ***" } else { "LMB GUN    B MISSILES" }
+            "{} // HELM\n{name}\n----------------------------\nGUN  {:<15}{}\n{}  {:<15}{}\nARM  {:<15}{}\nHULL {:>3.0}%          {}\nVEL  {speed:>5.1} M/S\n{}",
+            d.maker, d.primary, bar(race, r1, 8), if arms.laser { "LSR" } else { "MSL" }, super::arms::secondary_name(race, arms.laser), bar(race, r2, 8), d.defence, dtext, hull * 100.0, bar(race, hull, 8),
+            if down { "*** DRIVES AND GUNS OFFLINE ***" } else if arms.laser { "LMB GUN    B LASERS" } else { "LMB GUN    B MISSILES" }
         ),
         Race::Tessari => format!(
             "{}\n~ {name} ~\n\n{:<12} {}\n{:<12} {}\n{:<12} {}\nthe hull      {}\nwe move at {speed:.0}\n\n{}",

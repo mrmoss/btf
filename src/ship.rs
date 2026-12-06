@@ -1642,7 +1642,7 @@ fn doors(
     time: Res<Time>,
     mut sfx: ResMut<crate::audio::SfxQueue>,
     player: Query<&GlobalTransform, (With<crate::player::Player>, Without<Door>)>,
-    people: Query<&GlobalTransform, (With<crate::combat::Health>, With<crate::projectile::Bleeds>, Without<Door>, Without<crate::player::Player>)>,
+    people: Query<&GlobalTransform, (Or<((With<crate::combat::Health>, With<crate::projectile::Bleeds>), With<crate::wander::Walker>)>, Without<Door>, Without<crate::player::Player>)>,
     mut doors: Query<(&mut Door, &mut Transform, &ChildOf)>,
     decks: Query<(&GlobalTransform, Option<&Deck>), Without<crate::player::Player>>,
 ) {
@@ -1653,7 +1653,8 @@ fn doors(
     for (mut door, mut tf, parent) in &mut doors {
         let Ok((pg, deck)) = decks.get(parent.parent()) else { continue };
         let world = pg.transform_point(door.closed);
-        let near = door.outer || walkers.iter().any(|w| (*w - world).length() < 2.4);
+        // (Close: running down a corridor shouldn't open every door you pass.)
+        let near = door.outer || walkers.iter().any(|w| (*w - world).length() < 1.6);
         let mut target = if near { 1.0 } else { 0.0 };
         if let Some(i) = door.airlock {
             let a = deck.and_then(|d| d.airlocks.get(i));
@@ -1665,7 +1666,8 @@ fn doors(
                 target = 0.0;
             }
         }
-        let speed = 2.5;
+        // Quick enough to be open by the time you reach it.
+        let speed = 4.0;
         if (door.t == 0.0 && target > 0.0) || (door.t == 1.0 && target < 1.0) {
             sfx.play(crate::audio::Sfx::Door, world, 0.5);
         }

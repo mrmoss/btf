@@ -24,7 +24,7 @@ struct Outfitter {
 #[derive(Component)]
 struct Panel;
 
-const ROWS: [&str; 10] = ["BODY", "SPECIES", "OUTFIT", "HELMET", "ARMOUR", "BOOTS", "MAIN COLOUR", "TRIM COLOUR", "PLATE COLOUR", "LIGHTS"];
+const ROWS: [&str; 12] = ["BODY", "SPECIES", "HEAD SHAPE", "ARMS", "OUTFIT", "HELMET", "ARMOUR", "BOOTS", "MAIN COLOUR", "TRIM COLOUR", "PLATE COLOUR", "LIGHTS"];
 
 #[allow(clippy::too_many_arguments)]
 fn outfitter(
@@ -40,12 +40,15 @@ fn outfitter(
     mut panel: Query<(Entity, &mut Text), With<Panel>>,
     mouse: Res<bevy::input::mouse::AccumulatedMouseMotion>,
     scroll: Res<bevy::input::mouse::AccumulatedMouseScroll>,
+    universe: Res<crate::alien::UniverseSeed>,
 ) {
     let Some(mut look) = look else { return };
     if keys.just_pressed(KeyCode::KeyI) && !controls.scripted && (controls.customize || player.mode == Mode::Walking) {
         controls.customize = !controls.customize;
         if controls.customize {
             controls.external = true;
+            // (It replaces the explorer's blueprint, if that's up.)
+            controls.close_blueprint = controls.blueprint;
         }
     }
     if std::env::var_os("BTF_OUTFITTER").is_some() && !controls.customize && time.elapsed_secs() > 2.0 && time.elapsed_secs() < 2.1 {
@@ -58,13 +61,15 @@ fn outfitter(
         }
         return;
     }
-    // The mouse turns the camera round you (up/down tilts it).
-    controls.spin -= mouse.delta.x * 0.0033;
-    controls.tilt = (controls.tilt - mouse.delta.y * 0.0022).clamp(-0.5, 0.9);
-    // The wheel zooms.
-    let z = if controls.zoom > 0.0 { controls.zoom } else { 2.5 };
-    let k = if scroll.unit == bevy::input::mouse::MouseScrollUnit::Pixel { 0.004 } else { 0.25 };
-    controls.zoom = (z - scroll.delta.y * k).clamp(0.7, 5.0);
+    // The mouse turns the camera round you (up/down tilts it); the wheel
+    // zooms. (Not while it's free, working the settings menu.)
+    if controls.grabbed {
+        controls.spin -= mouse.delta.x * 0.0033;
+        controls.tilt = (controls.tilt - mouse.delta.y * 0.0022).clamp(-0.5, 0.9);
+        let z = if controls.zoom > 0.0 { controls.zoom } else { 2.5 };
+        let k = if scroll.unit == bevy::input::mouse::MouseScrollUnit::Pixel { 0.004 } else { 0.25 };
+        controls.zoom = (z - scroll.delta.y * k).clamp(0.7, 5.0);
+    }
     if keys.just_pressed(KeyCode::ArrowDown) {
         state.row = (state.row + 1) % ROWS.len();
     }
@@ -80,21 +85,48 @@ fn outfitter(
                 let i = order.iter().position(|b| *b == *body).unwrap_or(0) as i32;
                 force.0 = Some(order[(i + step).rem_euclid(3) as usize]);
             }
-            1 => look.species = cycle(look.species, 4),
-            2 => look.outfit = cycle(look.outfit, PLAYER_OUTFITS),
-            3 => look.helmet = cycle(look.helmet, HELMET_NAMES.len()),
-            4 => look.armour = cycle(look.armour, ARMOUR_NAMES.len()),
-            5 => look.boots = cycle(look.boots, BOOT_NAMES.len()),
-            6 => look.primary = cycle(look.primary, PALETTE.len()),
-            7 => look.secondary = cycle(look.secondary, PALETTE.len()),
-            8 => look.plate = cycle(look.plate, PALETTE.len()),
+            1 => look.species = cycle(look.species, 7),
+            // Head shapes: every one an uncatalogued species of its own.
+            2 => {
+                if look.species == 4 {
+                    look.variant = cycle(look.variant, 256);
+                } else {
+                    look.species = 4;
+                }
+            }
+            3 => {
+                if look.species != 0 {
+                    look.arms = cycle(look.arms, 3);
+                }
+            }
+            4 => look.outfit = cycle(look.outfit, PLAYER_OUTFITS),
+            5 => look.helmet = cycle(look.helmet, HELMET_NAMES.len()),
+            6 => look.armour = cycle(look.armour, ARMOUR_NAMES.len()),
+            7 => look.boots = cycle(look.boots, BOOT_NAMES.len()),
+            8 => look.primary = cycle(look.primary, PALETTE.len()),
+            9 => look.secondary = cycle(look.secondary, PALETTE.len()),
+            10 => look.plate = cycle(look.plate, PALETTE.len()),
             _ => look.lights = cycle(look.lights, LIGHTS.len()),
         }
     }
     let helmet = if look.helmet == 0 { format!("{} ({})", HELMET_NAMES[0], HELMET_NAMES[default_helmet(look.outfit) as usize]) } else { HELMET_NAMES[look.helmet as usize].to_string() };
+    let morph = look.morph(universe.0);
+    let species = if look.species == 4 { format!("{} (UNKNOWN)", crate::alien::species_name(look.unknown_seed(universe.0))) } else { look.species_name().to_string() };
+    let head = match morph.face {
+        crate::sculpt::Face::None => "HUMAN".to_string(),
+        f @ crate::sculpt::Face::Unknown(_) => format!("#{} {}", look.variant, f.describe().to_uppercase()),
+        _ => format!("{} (RIGHT: UNKNOWN)", look.species_name()),
+    };
+    let arms = match (look.species, look.arms, morph.arms4) {
+        (0, ..) => "TWO".to_string(),
+        (_, 0, four) => format!("SPECIES ({})", if four { "FOUR" } else { "TWO" }),
+        (_, _, four) => if four { "FOUR" } else { "TWO" }.to_string(),
+    };
     let values = [
         body.label().to_string(),
-        look.species_name().to_string(),
+        species,
+        head,
+        arms,
         player_outfit(look.outfit).0.to_string(),
         helmet,
         ARMOUR_NAMES[look.armour as usize].to_string(),

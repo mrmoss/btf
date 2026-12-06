@@ -27,8 +27,9 @@ pub const RIFLE_B: GunSpec = GunSpec { path: "models/weapons/rifle_b.glb", scale
 pub const RIFLE_C: GunSpec = GunSpec { path: "models/weapons/rifle_c.glb", scale: 0.85, yaw: 0.0, grip: Vec3::new(0.0, 0.14, 0.2), fore: Some(Vec3::new(0.0, 0.24, -0.25)), butt: Some(Vec3::new(0.0, 0.2, 0.48)), muzzle: Vec3::new(0.0, 0.25, -0.49) };
 /// Quaternius Sci-Fi Essentials guns (CC0, low-poly): barrel along -X.
 pub const ES_RIFLE: GunSpec = GunSpec { path: "models/weapons/essentials/Gun_Rifle.gltf", scale: 0.95, yaw: -std::f32::consts::FRAC_PI_2, grip: Vec3::new(0.06, -0.02, 0.0), fore: Some(Vec3::new(-0.3, 0.03, 0.0)), butt: Some(Vec3::new(0.3, 0.11, 0.0)), muzzle: Vec3::new(-0.75, 0.13, 0.0) };
-pub const ES_PISTOL: GunSpec = GunSpec { path: "models/weapons/essentials/Gun_Pistol.gltf", scale: 0.9, yaw: -std::f32::consts::FRAC_PI_2, grip: Vec3::new(0.02, -0.03, 0.0), fore: None, butt: None, muzzle: Vec3::new(-0.37, 0.12, 0.0) };
 #[allow(dead_code)]
+pub const ES_PISTOL: GunSpec = GunSpec { path: "models/weapons/essentials/Gun_Pistol.gltf", scale: 0.9, yaw: -std::f32::consts::FRAC_PI_2, grip: Vec3::new(0.02, -0.03, 0.0), fore: None, butt: None, muzzle: Vec3::new(-0.37, 0.12, 0.0) };
+/// The sidearm: a modern polymer-frame pistol (barrel along +Z).
 pub const PISTOL: GunSpec = GunSpec { path: "models/weapons/pistol.glb", scale: 0.22, yaw: std::f32::consts::PI, grip: Vec3::new(0.0, 0.25, -0.36), fore: None, butt: None, muzzle: Vec3::new(0.0, 0.55, 0.49) };
 
 #[allow(dead_code)]

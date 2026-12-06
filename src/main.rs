@@ -31,6 +31,8 @@ mod moon;
 mod ordnance;
 mod origin;
 mod jungle;
+mod limbs;
+mod wander;
 mod pace;
 mod sites;
 mod physics;
@@ -49,6 +51,7 @@ mod shipyard;
 mod skins;
 mod rig;
 mod snake;
+mod sculpt;
 mod station;
 mod textures;
 mod trex;
@@ -132,6 +135,8 @@ fn main() {
         .add_plugins(pace::PacePlugin)
         .add_plugins(sites::SitesPlugin)
         .add_plugins(clothes::ClothesPlugin)
+        .add_plugins(sculpt::SculptPlugin)
+        .add_plugins((limbs::LimbsPlugin, wander::WanderPlugin))
         .add_plugins(fleet::FleetPlugin)
         .add_plugins(critters::CrittersPlugin)
         .add_plugins(skins::SkinsPlugin)

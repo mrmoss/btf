@@ -151,12 +151,14 @@ pub struct Level {
     pub hmax: f32,
     /// Windows in the forward bulkhead.
     pub bow_win: bool,
+    /// ...as one wide pane, no mullions (behind a lens: see `glass_eyes`).
+    pub bow_one: bool,
     pub segs: Vec<(f32, Seg)>,
 }
 
 impl Level {
     pub fn new(kit: &Kit, y: f32, z0: f32) -> Self {
-        Self { y, x: 0.0, h: kit.ceiling, z0, cw: kit.corridor, wmax: 9.0, hmax: 40.0, bow_win: false, segs: Vec::new() }
+        Self { y, x: 0.0, h: kit.ceiling, z0, cw: kit.corridor, wmax: 9.0, hmax: 40.0, bow_win: false, bow_one: false, segs: Vec::new() }
     }
     pub fn at_x(mut self, x: f32) -> Self {
         self.x = x;
@@ -180,6 +182,12 @@ impl Level {
     }
     pub fn bow_win(mut self) -> Self {
         self.bow_win = true;
+        self
+    }
+    /// The bow window in one pane, nothing across it.
+    pub fn bow_one(mut self) -> Self {
+        self.bow_win = true;
+        self.bow_one = true;
         self
     }
     pub fn spine(mut self, len: f32, port: Vec<Room>, stbd: Vec<Room>) -> Self {
@@ -837,11 +845,11 @@ fn spawn_crew(cx: &mut Ctx, kit: &Kit, spec: &Spec, out: &Built) {
         Race::Tessari => if k % 6 == 4 { Species::Human } else { Species::Tessari },
         Race::Vorr => Species::Vorr,
         Race::Ixil => Species::Ixil,
-        // The Wheelborn: one people, always the same look.
-        Race::Oruun => Species::Random(7070),
+        // The Wheelborn.
+        Race::Oruun => Species::Oruun,
         Race::Ancient => Species::Random(spec.seed),
-        // (The sphere's own crew.)
-        Race::Silent => Species::Ixil,
+        // (The sphere's own crew: whatever they are, nothing like a person.)
+        Race::Silent => Species::Silent,
     };
     let rank = |r: Role| match r {
         Role::Captain | Role::Pilot => 0,
@@ -872,6 +880,35 @@ fn spawn_crew(cx: &mut Ctx, kit: &Kit, spec: &Spec, out: &Built) {
         if p.role == Role::Pilot {
             cx.c.entity(who).insert(crate::boarding::AtConsole);
         }
+        // Some of the crew don't stay put: off round the ship now and then,
+        // and back to their post.
+        let roam = (spec.seed as usize + k * 5) % 3 == 0;
+        if roam && !p.seated && rank(p.role) > 0 && kit.race != Race::Silent {
+            cx.c.entity(who).insert(crate::wander::Walker::crew(p.at, p.yaw, spec.seed.wrapping_mul(31).wrapping_add(k as u32)));
+        }
+    }
+    // And the droids that keep it running: more on a bigger ship.
+    if kit.race == Race::Silent || out.posts.is_empty() {
+        return;
+    }
+    let n = (1 + out.rooms.len() / 7).min(4);
+    let glow = match kit.race {
+        Race::Human => Color::srgb(0.3, 0.8, 1.0),
+        Race::Tessari => Color::srgb(1.0, 0.8, 0.35),
+        Race::Vorr => Color::srgb(1.0, 0.35, 0.15),
+        Race::Ixil => Color::srgb(0.4, 1.0, 0.5),
+        Race::Oruun => Color::srgb(0.75, 0.5, 1.0),
+        _ => Color::srgb(0.6, 0.9, 1.0),
+    };
+    for d in 0..n {
+        let p = &out.posts[(d * 7 + spec.seed as usize) % out.posts.len()];
+        let kind = match (spec.seed as usize + d) % 3 {
+            0 => crate::wander::DroidKind::Trundle,
+            1 => crate::wander::DroidKind::Column,
+            _ => crate::wander::DroidKind::Sweeper,
+        };
+        let at = p.at + Vec3::new(0.6, 0.0, 0.6) * if d % 2 == 0 { 1.0 } else { -1.0 };
+        crate::wander::spawn_droid(cx.c, cx.meshes, cx.materials, out.levels[p.level], Vec3::new(at.x, 0.0, at.z), kind, kit.hull.clone(), kit.metal.clone(), glow, spec.seed.wrapping_mul(97).wrapping_add(d as u32));
     }
 }
 
@@ -1210,6 +1247,9 @@ fn lay_level(b: &mut Builder, env: &Env, li: usize, out: &mut Built, glows: &mut
             let mut n = ((2.0 * ext - 1.0) / 1.6).floor().max(1.0) as i32;
             if n % 2 == 0 {
                 n += 1;
+            }
+            if lv.bow_one {
+                n = 1;
             }
             let span = (2.0 * ext - 1.0) / n as f32;
             for k in 0..n {

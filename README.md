@@ -27,7 +27,11 @@ The original 2D C++ prototype lives in `legacy/`.
 cargo run --release      # first build takes a few minutes
 ```
 
-Click the window to capture the mouse, `Esc` to release it.
+Click the window to capture the mouse, `Esc` to release it. `Esc` always
+puts away whatever's on top first (the outfitter, a shop, the explorer's
+blueprint); with nothing else up it opens the settings menu, and while that's
+open the game takes no keys. The mouse is freed for the menu, the explorer's
+overview and its blueprint, and captured again when the last of them goes.
 
 ### Ship explorer (debug)
 
@@ -40,7 +44,8 @@ lined up in one review, a row per race and a column per class (fighter,
 bomber, runabout, small craft, cargo, warship, capital, station), bows level.
 
 - `F1`: overview (camera over the lineup) / walk (you, aboard).
-- `F2`: blueprint of the selected ship, or the one you're on: every deck, rooms named, you marked. Click a deck to walk there.
+- `F2`: blueprint of the selected ship, or the one you're on: every deck, rooms named, you marked. Click a deck to walk there (the mouse is freed for it, walking too). `Esc` puts it away.
+- `F1` and `F2` put the outfitter (`I`) away, and `I` the blueprint; `Esc` opens the settings menu from the overview too.
 - Overview: arrows or `[` `]` pick a ship, `PgUp`/`PgDn` a race, `Home` the whole lineup, drag to orbit, wheel to zoom, `Enter` to board.
 - Walking: `F3`/`F4` board the previous / next ship; `F5` takes you to its helm seat (then `F` to sit and fly). Boarding always puts you on the bridge, just behind the helm, facing forward (or in the collar, for anything without a helm).
 - The range: set a ship's turrets loose (`T` at the helm) and six target drones (orange, a glowing ring round each) start circling it at all heights, near and far; each one shot down comes back a few seconds later somewhere else, and they go when you call the turrets back.
@@ -57,6 +62,7 @@ On foot
 | V | toggle third person (RMB drag orbits the camera) |
 | F | take a helm seat, use a ladder, pick something up, or trade at a bazaar counter |
 | 1–5 | hands / pistol / scanner / carbine / relic (once found) |
+| | (the pistol is held in both hands, aimed or carried low; right mouse raises it) |
 | LMB | fire, or hold to scan what's under the crosshair |
 | Q | use a medkit |
 | L | helmet lamp |
@@ -82,12 +88,14 @@ At the helm (freighter, fighter, or the station's ops room)
 | G | dock / land (slowly, inside a port's zone) / release |
 | V | chase camera |
 | Mouse wheel | in the chase camera: pull it in or out (0.35x to 8x), to see more of a big ship (not in the seat's own view) |
-| T | fleet craft: turrets on their own (they pick their own targets, and keep at it if you leave the seat) / back on your sight |
+| T | fleet craft: turrets on their own (they pick their own targets, and keep at it if you leave the seat) / back on your sight. A secondary launcher that turns (the LONG VOYAGE's missile turret, say) is set loose with them and fires its salvos on its own, at the nearest thing in its reach (shorter for slow mines and spheres); one fixed in the hull still waits for B |
 | F | leave the helm (the ship keeps coasting, attitude held) |
 
 Anywhere: **M** cycles minimap range, **F11** toggles fullscreen, **F10** toggles frame pacing, **Esc** opens the settings menu (and frees the mouse; Esc again resumes).
 
-Settings (Esc): display mode (windowed / borderless / exclusive fullscreen), resolution, vsync, frame rate limit, frame pacing, anti-aliasing (off / FXAA / SMAA / MSAA 2x / 4x), shadows (off / low / medium / high / ultra), bloom, field of view, brightness and HUD scale. The defaults are the game's normal look. They apply at once and are saved to `~/.config/btf/settings.txt` (`%APPDATA%\btf` on Windows). For a slow machine: shadows LOW or OFF, FXAA, a lower resolution, and a 30 or 60 fps limit.
+Settings (Esc): display mode (windowed / borderless / exclusive fullscreen), resolution, render scale, upscale sharpening, vsync, frame rate limit, frame pacing, anti-aliasing (off / FXAA / SMAA / MSAA 2x / 4x), shadows (off / low / medium / high / ultra), bloom, field of view, brightness and HUD scale. The defaults are the game's normal look. They apply at once and are saved to `~/.config/btf/settings.txt` (`%APPDATA%\btf` on Windows).
+
+Resolution is the window's size in a window and the screen mode in exclusive fullscreen; in borderless fullscreen it's the size the game draws at, scaled up to fill the screen. Render scale (50% to 100%, named like FSR's presets: 85% ultra quality, 75% quality, 67% balanced, 59% performance) draws the 3D picture smaller still and scales it up, filtered and then sharpened with AMD's contrast-adaptive sharpening (CAS; off / low / medium / high); the HUD is always drawn at full resolution on top. For a slow machine: render scale 67% or 75%, shadows LOW or OFF, FXAA, and a 60 fps limit. (`BTF_SCALE=<percent>` sets the render scale for a test run.)
 
 Frame pacing (F10, off by default): when the game can't hold 60 fps it holds
 an even 30 instead (the HUD says PACED), which some find steadier on a 60 Hz
@@ -196,14 +204,16 @@ under it.
     dims, glyphs cut along the hull, a gate of pylons and lintel at the
     stern. No air. Their seats are cut from the same stone, sized for
     someone about your height. Their small craft (the SHARD, SPLINTER and PAIRED)
-    look out through round glass ports set flush in the stone of the prow
-    (the PAIRED's two run together, so the helm between them sees straight
-    out).
+    each look out through one great round glass port set flush in the stone
+    of the prow, a single pane behind it, nothing across the view.
   - **The Silent**: globes, or globes strung on a neck. Near-black green,
     glossy, banded with dark armour seamed with green light, and on every
     one an eye: a flat bow face ringed like an iris round a lens. Nothing
     sticks out. No glass and no running lights; their crews watch you and
-    say nothing.
+    say nothing. Nobody has seen one of them: what crews their ships is a
+    dark glossy orb the size of a head, banded like the ships, a seam of
+    green light round it and one green eye, hanging in the air at the
+    posts where people would stand. Them, or their machines.
 
   Nothing big carries wings or tail fins (none of them will ever fly in
   air); only fighters, shuttles and runabouts, which can land, do.
@@ -332,9 +342,17 @@ under it.
   Resolute's open at the bow, the Vorr hangars through a lined tunnel in
   the starboard flank, edged in hazard light), and once clear it's yours.
   Fly back in, G over a free pad to land, and F climbs you out beside it.
+  Parked, each one blocks only what it really covers, a strip at a time
+  (narrow at the nose and tail, its wings amidships), so you can walk up
+  beside it; the Resolute's two in each pod are staggered, one a length
+  behind the other on the other side of the deck, so there's a way past
+  both on foot.
 
   Catwalks over tall halls are a ceiling to the hall below: you can't jump
-  up into them. A shrine's pool has a low rim you can step up onto.
+  up into them. Nothing hangs across them: a hold under a catwalk keeps its
+  crane rails along the walls but no bridge or trolley over the middle, and
+  a reactor in a tall engine room stands beside the catwalk (or, with no room
+  beside it, stops short underneath), never through it. A shrine's pool has a low rim you can step up onto.
 
   A hull beaten to nothing loses its drives and guns. While you fly a race's
   craft the HUD takes their colours, frame and voice (`src/fleet/cockpit.rs`).
@@ -426,8 +444,13 @@ Every alien is the same rigged human body, modded when the game starts
 (`src/alien.rs`): bone proportions, skin colour and pattern painted through a
 skin mask, recoloured clothes, and features bolted onto the head (crests,
 horns, tusks, compound eyes, mandibles, antennae, frills, glowing eyes). The
-Tessari, Vorr and Ixil are fixed recipes. Each new game also rolls two new
-species with generated names. Set `BTF_SEED=<n>` to replay a universe.
+Tessari, Vorr, Ixil and Oruun are fixed recipes. The Oruun (the Wheelborn)
+are long-necked and broad, warm grey-ochre banded darker, with small amber
+eyes and one tall smooth dome of a head banded in tiers, like the drums on
+their ships. The Silent's crews aren't people at all (see the fleet). There
+are no human-like androids anywhere: the only machines are simple robots
+(eye drones, walkers, crawlers). Each new game also rolls two new species
+with generated names. Set `BTF_SEED=<n>` to replay a universe.
 
 ## Every game is different
 
@@ -454,7 +477,7 @@ upgrade (vest, trauma implant, bright lamp, boot jets), to try everything.
 - `BTF_AT_SITE=<m>` (with `BTF_HOVER` / `BTF_LAND`): start that far from the world's set piece. `BTF_SITEVIEW=world,dist,height,angle`: the camera frames a set piece. `BTF_HOVER_ALT=<m>`, `BTF_HOVER_LAND=1`, `BTF_HOVER_DIR=x,y,z`, `BTF_ORBIT=yaw,pitch`, `BTF_CHASE=<scale>`: hover-test placement, landing and chase camera.
 - `BTF_DUMP_MODELANIMS=1` / `BTF_DUMP_FEET=1` / `BTF_DUMP_STAND=1` / `BTF_DUMP_CROSS=1` / `BTF_DUMP_AIRLOCK=1` / `BTF_DUMP_DECK=1`: creature animation, creature ground contact, camera steadiness on foot, ground-cell handovers, airlocks after landing, your ship's floor plan.
 - `BTF_DOCKTEST=<n>`: clamps your freighter to traffic ship n's docking collar and reports the airlocks and doors; `BTF_DOCKCAM=x,y,z` looks at the junction from there (freighter-local).
-- `BTF_FLEET=<name>[,deck,x,z,yaw]`: start aboard a fleet ship (any part of its name), logging its stairs and lifts and where you are every 2 s; `BTF_FLEET_USE=1` presses F at 5 s (`=2`: and again at 9 s), `BTF_FLEET_LIGHTS=1` L at 7 s, `BTF_FLEET_LAUNCH=1` G at 8 s then W from 9 s. `BTF_HELMCHECK=1` lists every fleet ship with how many helm seats it has and where (deck, x, z), and every bow too deep in the hull for a window (`DEEPBOW`), and exits. `BTF_COLLARCHECK=1` reports any docking collar that runs into another body of its own hull. `BTF_PADS=1` lists every hangar pad, and where you step off beside it. `BTF_FLEETVIEW=<name>[,dist,yaw,pitch]` frames one from outside; `BTF_FLEETEYE=<name>,ex,ey,ez,tx,ty,tz` looks from one point to another, both in the ship's own space. `BTF_FLEETDOCK=<name>` docks your freighter at its first collar and reports what opened. `BTF_FLEETPLAN=<dir>` writes every deck's floor plan as an image and exits. `BTF_NOFLEET=1` leaves the fleet out. `BTF_NOCARVE=1` stops ships' outsides being cut away where they'd show inside. With the explorer: `BTF_EXPLORE_SCRIPT="3:F2,5:Right,6:Enter,..."` presses keys at those seconds (also `Grab` and `LMB`, to fire; `W` holds thrust for 3 s; `L` work lights, `N` marker lights, `V` view). `BTF_SHIPLIGHTS=1` turns every ship's work lights on. `BTF_SHOTLOG=1` reports anything that stops a shot just after it's fired. `BTF_FEEDSHOT=<png>` saves the bow camera's picture once while you fly a screen-cockpit ship; `BTF_OPSSHOT=<png>` saves a station's ops band picture (all six views) once, 13 s in, while you're aboard one. `BTF_HELMCHECK=1` also lists each ship's turret fit (`TURRETFIT`) and each station's ops band (`OPSBAND`). `BTF_NOVSYNC=1` turns vsync off (screenshot runs in an unfocused window otherwise crawl at a few frames a second). F5 in the explorer puts you beside the helm seat. `BTF_POSTS=<ship name>` lists its crew posts. `BTF_ITEM=2` (pistol) or `4` (carbine) starts you holding one.
+- `BTF_FLEET=<name>[,deck,x,z,yaw]`: start aboard a fleet ship (any part of its name), logging its stairs and lifts and where you are every 2 s; `BTF_FLEET_USE=1` presses F at 5 s (`=2`: and again at 9 s), `BTF_FLEET_LIGHTS=1` L at 7 s, `BTF_FLEET_LAUNCH=1` G at 8 s then W from 9 s. `BTF_HELMCHECK=1` lists every fleet ship with how many helm seats it has and where (deck, x, z), and every bow too deep in the hull for a window (`DEEPBOW`), and exits. `BTF_COLLARCHECK=1` reports any docking collar that runs into another body of its own hull. `BTF_PADS=1` lists every hangar pad, and where you step off beside it. `BTF_FLEETVIEW=<name>[,dist,yaw,pitch]` frames one from outside; `BTF_FLEETEYE=<name>,ex,ey,ez,tx,ty,tz` looks from one point to another, both in the ship's own space. `BTF_FLEETDOCK=<name>` docks your freighter at its first collar and reports what opened. `BTF_FLEETPLAN=<dir>` writes every deck's floor plan as an image and exits. `BTF_NOFLEET=1` leaves the fleet out. `BTF_NOCARVE=1` stops ships' outsides being cut away where they'd show inside. With the explorer: `BTF_EXPLORE_SCRIPT="3:F2,5:Right,6:Enter,..."` presses keys at those seconds (also `Grab` and `LMB`, to fire; `W` holds thrust for 3 s; `L` work lights, `N` marker lights, `V` view). `BTF_SHIPLIGHTS=1` turns every ship's work lights on. `BTF_SHOTLOG=1` reports anything that stops a shot just after it's fired. `BTF_FEEDSHOT=<png>` saves the bow camera's picture once while you fly a screen-cockpit ship; `BTF_OPSSHOT=<png>` saves a station's ops band picture (all six views) once, 13 s in, while you're aboard one. `BTF_HELMCHECK=1` also lists each ship's turret fit (`TURRETFIT`) and each station's ops band (`OPSBAND`). `BTF_NOVSYNC=1` turns vsync off (screenshot runs in an unfocused window otherwise crawl at a few frames a second). F5 in the explorer puts you beside the helm seat. `BTF_POSTS=<ship name>` lists its crew posts. `BTF_ITEM=2` (pistol) or `4` (carbine) starts you holding one; `BTF_READY=1` holds it up, aimed. The explorer script also knows `Esc` and `I`.
 - `BTF_WANTED=1`: security and patrols stay hostile. `BTF_SLICE=<s>`: cut your ship in two at that time.
 
 ## Credits

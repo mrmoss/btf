@@ -1,8 +1,9 @@
 //! Arms and armour. Every ship carries weapons, mounted by its size, and each
 //! race arms itself its own way:
 //!
-//! - Concord: kinetics. Mass-driver cannon and Hammer missiles; ablative
-//!   plating that takes a third off every hit.
+//! - Concord: autocannon (a stream of tracer slugs), and as the secondary
+//!   twin red lasers (held beams) on most ships, Hammer missiles on bombers,
+//!   warships and stations; ablative plating that takes a third off every hit.
 //! - Tessari: light. Lances that strike almost instantly and sunburst
 //!   charges; a veil shield that drinks hits and comes back if left alone.
 //! - Vorr: weight. Slug throwers and scrap flak; slab armour that halves
@@ -53,7 +54,7 @@ impl Plugin for ArmsPlugin {
             .init_resource::<DroneMarks>()
             .add_systems(Update, drones.before(fire_control))
             .add_systems(Startup, setup)
-            .add_systems(Update, (fire_control.after(PlayerSet).after(crate::ship::ShipSim), recover, shimmer, debug_turrets))
+            .add_systems(Update, (fire_control.after(PlayerSet).after(crate::ship::ShipSim), recover, shimmer, debug_turrets, flashes))
             .add_systems(PostUpdate, (tracers, beams).before(bevy::transform::TransformSystems::Propagate))
             .add_systems(PostUpdate, defend.before(DamageSet));
     }
@@ -70,13 +71,22 @@ pub struct Doctrine {
 
 pub fn doctrine(race: Race) -> Doctrine {
     match race {
-        Race::Human => Doctrine { maker: "CONCORD FLEET SYSTEMS", primary: "MASS DRIVER", secondary: "HAMMER MISSILE", defence: "ABLATIVE PLATING", motto: "HOLD THE LINE" },
+        Race::Human => Doctrine { maker: "CONCORD FLEET SYSTEMS", primary: "AUTOCANNON", secondary: "HAMMER MISSILE", defence: "ABLATIVE PLATING", motto: "HOLD THE LINE" },
         Race::Tessari => Doctrine { maker: "House of the Still Spire", primary: "Light Lance", secondary: "Sunburst", defence: "Veil", motto: "the way is open" },
         Race::Vorr => Doctrine { maker: "GRAK IRONWORKS", primary: "SLUG THROWER", secondary: "SCRAP FLAK", defence: "SLAB ARMOUR", motto: "BREAK THEM" },
         Race::Ixil => Doctrine { maker: "::the brood remembers::", primary: "bile bolt", secondary: "spore cluster", defence: "living hull", motto: "hunger. patience. hunger." },
         Race::Oruun => Doctrine { maker: "Wheelwrights of the Long Turn", primary: "arc caster", secondary: "tether mine", defence: "gyre field", motto: "turn, and turn, and arrive." },
         Race::Ancient => Doctrine { maker: "(unread)", primary: "THE KEENING", secondary: "THE HUSH", defence: "STONE", motto: "..." },
         Race::Silent => Doctrine { maker: "", primary: "stare", secondary: "cut", defence: "shell", motto: "" },
+    }
+}
+
+/// What a ship's secondary is called (Concord ships carry lasers or missiles).
+pub fn secondary_name(race: Race, laser: bool) -> &'static str {
+    if race == Race::Human && laser {
+        "TWIN LASER"
+    } else {
+        doctrine(race).secondary
     }
 }
 
@@ -276,6 +286,8 @@ fn clear_shot(hull: &Hull, from: Vec3, to: Vec3, reach: f32) -> bool {
 #[derive(Component)]
 pub struct Arms {
     pub race: Race,
+    /// (Concord) Its secondary is a pair of red lasers, not missiles.
+    pub laser: bool,
     pub mounts: Vec<Mount>,
     /// The secondary's own launcher.
     pub launcher: Option<Mount>,
@@ -330,7 +342,7 @@ impl Arms {
 /// Seconds between primary shots, and between secondary salvos.
 fn timing(race: Race) -> (f32, f32) {
     match race {
-        Race::Human => (0.09, 1.2),
+        Race::Human => (0.06, 1.2),
         Race::Tessari => (0.2, 2.5),
         Race::Vorr => (0.35, 1.6),
         Race::Ixil => (0.22, 2.0),
@@ -376,6 +388,8 @@ struct ArmsAssets {
     veil: Handle<StandardMaterial>,
     ball: Handle<Mesh>,
     beam: Handle<Mesh>,
+    /// Concord lasers: red.
+    laser: Handle<StandardMaterial>,
 }
 
 fn idx(r: Race) -> usize {
@@ -394,6 +408,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
     let mut glow = |c: LinearRgba| materials.add(StandardMaterial { base_color: Color::BLACK, emissive: c, ..default() });
     let round = [LinearRgba::rgb(14.0, 9.0, 3.0), LinearRgba::rgb(16.0, 13.0, 5.0), LinearRgba::rgb(20.0, 5.0, 1.0), LinearRgba::rgb(3.0, 18.0, 5.0), LinearRgba::rgb(14.0, 14.0, 22.0), LinearRgba::rgb(2.0, 8.0, 7.0), LinearRgba::rgb(3.0, 30.0, 6.0)].map(&mut glow);
     let heavy = [LinearRgba::rgb(10.0, 12.0, 18.0), LinearRgba::rgb(30.0, 26.0, 10.0), LinearRgba::rgb(26.0, 8.0, 2.0), LinearRgba::rgb(6.0, 30.0, 8.0), LinearRgba::rgb(24.0, 12.0, 3.0), LinearRgba::rgb(2.0, 8.0, 7.0), LinearRgba::rgb(5.0, 40.0, 9.0)].map(&mut glow);
+    let laser = glow(LinearRgba::rgb(40.0, 2.0, 1.5));
     let veil = materials.add(StandardMaterial {
         base_color: Color::srgba(1.0, 0.85, 0.45, 0.0),
         emissive: LinearRgba::rgb(1.2, 0.9, 0.3),
@@ -403,7 +418,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
         cull_mode: None,
         ..default()
     });
-    commands.insert_resource(ArmsAssets { round, heavy, veil, ball: meshes.add(Sphere::new(1.0).mesh().ico(3).unwrap()), beam: meshes.add(Cuboid::new(1.0, 1.0, 1.0)) });
+    commands.insert_resource(ArmsAssets { round, heavy, veil, ball: meshes.add(Sphere::new(1.0).mesh().ico(3).unwrap()), beam: meshes.add(Cuboid::new(1.0, 1.0, 1.0)), laser });
 }
 
 /// Hits smaller than this don't get through a Silent shell at all.
@@ -430,6 +445,8 @@ fn toughness(class: Class) -> f32 {
 /// down its length, health and its race's defence.
 pub(crate) fn arm(cx: &mut Ctx, built: &Built, race: Race, class: Class) {
     let kit = cx.fa.kit(race).clone();
+    // Concord: missiles on the heavy hitters, lasers on everything else.
+    let laser = race == Race::Human && !matches!(class, Class::Bomber | Class::Warship | Class::Station);
     let (mut mounts, launcher) = place(built, class);
     // (What the ship has on its hull, ship space.)
     let skin: Vec<[Vec3; 3]> = cx.skins.iter().filter(|(r, _)| *r == built.root).flat_map(|(_, t)| t.iter().copied()).collect();
@@ -465,7 +482,7 @@ pub(crate) fn arm(cx: &mut Ctx, built: &Built, race: Race, class: Class) {
     // hull till it is, or isn't fitted. (A builder's perches come first.)
     let swing = |second: bool| -> (Vec3, f32) {
         let mut p = Parts { s, ..default() };
-        model(&mut p, &kit, race, false, second);
+        model(&mut p, &kit, race, false, second, laser);
         let piv = p.pivot * s;
         let mut r = 0.0f32;
         for (_, _, mesh, _, t) in &p.list {
@@ -558,11 +575,13 @@ pub(crate) fn arm(cx: &mut Ctx, built: &Built, race: Race, class: Class) {
         let (z0, z1) = body.z_range();
         let len = z1 - z0;
         let (z, th) = (m.seed.x, m.seed.y);
-        // (Near where it was meant to be first; then further round.)
+        // (Near where it was meant to be first, on the same line along the
+        // hull (a turret meant for the spine stays on the centreline); then
+        // further round.)
         for (span, turns) in [(0.25f32, &[0.0f32, 0.15, -0.15, 0.3, -0.3][..]), (0.4, &[0.5, -0.5, 0.75, -0.75, 1.0, -1.0][..])] {
-        for k in 0..((len * span / 1.5) as i32).max(4) {
-            for sgn in [1.0f32, -1.0] {
-                for &dth in turns {
+        for &dth in turns {
+            for k in 0..((len * span / 1.5) as i32).max(4) {
+                for sgn in [1.0f32, -1.0] {
                     let zz = z + sgn * k as f32 * 1.5;
                     if zz < z0 + len * 0.06 || zz > z1 - len * 0.06 {
                         continue;
@@ -619,7 +638,7 @@ pub(crate) fn arm(cx: &mut Ctx, built: &Built, race: Race, class: Class) {
     let mut launcher = launcher;
     for (m, second) in mounts.iter_mut().map(|m| (m, false)).chain(launcher.iter_mut().map(|m| (m, true))) {
         let mut p = Parts { s, ..default() };
-        model(&mut p, &kit, race, m.fixed, second);
+        model(&mut p, &kit, race, m.fixed, second, laser);
         m.pivot = p.pivot * s;
         m.muzzle = p.muzzle * s - m.pivot;
         // What stays put goes on the hull; a turret's head and gun are
@@ -688,7 +707,7 @@ pub(crate) fn arm(cx: &mut Ctx, built: &Built, race: Race, class: Class) {
     cx.c.entity(built.root).insert((
         Health::new(hp),
         Defence { race, shield, shield_max: shield, since_hit: 99.0, radius: longest * 0.55, disabled: false },
-        Arms { race, mounts, launcher, cool: 0.0, cool2: 0.0, next: 0, auto: false, slew, hull: built.hull.clone(), reach: (hi - lo).length(), floor, near, occ },
+        Arms { race, laser, mounts, launcher, cool: 0.0, cool2: 0.0, next: 0, auto: false, slew, hull: built.hull.clone(), reach: (hi - lo).length(), floor, near, occ },
     ));
 }
 
@@ -834,7 +853,7 @@ impl Parts {
 }
 
 /// The race's gun (or, `second`, its launcher for the secondary).
-fn model(p: &mut Parts, kit: &Kit, race: Race, fixed: bool, second: bool) {
+fn model(p: &mut Parts, kit: &Kit, race: Race, fixed: bool, second: bool, laser: bool) {
     use Part::*;
     let s = p.s;
     let (id, fwd) = (Quat::IDENTITY, along()); // upright; a cylinder laid along Z
@@ -848,6 +867,17 @@ fn model(p: &mut Parts, kit: &Kit, race: Race, fixed: bool, second: bool) {
             p.add(Head, Cylinder::new(0.5 * s, 0.4 * s), &kit.hull, v(0.0, 0.35, 0.0), id);
         }
         match race {
+            Race::Human if laser => {
+                // Twin laser emitters: a housing, two short shrouded barrels,
+                // red lenses at their mouths.
+                p.add(Gun, Cuboid::new(1.2 * s, 0.6 * s, 1.3 * s), &kit.hull_dark, v(0.0, 0.75, 0.0), id);
+                for o in [-0.32f32, 0.32] {
+                    p.add(Gun, Cylinder::new(0.2 * s, 1.1 * s), &kit.metal, v(o, 0.75, -1.1), fwd);
+                    p.add(Gun, Cylinder::new(0.26 * s, 0.2 * s), &kit.accent, v(o, 0.75, -1.55), fwd);
+                    p.glow(Gun, Circle::new(0.15 * s), &kit.red, v(o, 0.75, -1.66), Quat::from_rotation_y(PI));
+                }
+                p.muzzle = v(0.0, 0.75, -1.7);
+            }
             Race::Human => {
                 p.add(Gun, Cuboid::new(1.3 * s, 0.7 * s, 1.5 * s), &kit.accent, v(0.0, 0.75, 0.0), id);
                 for (i, j) in [(-1.0f32, 0.0f32), (1.0, 0.0), (-1.0, 1.0), (1.0, 1.0), (0.0, 0.0), (0.0, 1.0)] {
@@ -1094,9 +1124,40 @@ fn fire_control(
         };
         // (How far a turret looks for something to shoot on its own.)
         let range = (speed * 2.0f32).clamp(900.0, 2400.0);
+        let reach = arms.reach;
         let marks: Vec<(Vec3, Vec3, f32)> = threats.0.iter().chain(drone_marks.0.iter()).copied().collect();
+        // The secondary's shots, and how far its launcher reaches on its own
+        // (slow mines and spheres only at what's close).
+        let speed2 = match race {
+            Race::Human => 280.0,
+            Race::Tessari => 320.0,
+            Race::Vorr => 520.0,
+            Race::Ixil => 160.0,
+            Race::Oruun => 110.0,
+            Race::Silent => 3000.0,
+            Race::Ancient => 90.0,
+        };
+        let range2 = (speed2 * 5.0f32).clamp(500.0, range);
+        // The nearest mark a mount can bear on and see, led for shots this fast.
+        let pick = |hull: &Hull, m: &Mount, speed: f32, range: f32| -> Option<Vec3> {
+            let from = gt.transform_point(m.muzzle_at());
+            marks
+                .iter()
+                .filter_map(|&(at, vel, size)| {
+                    let d = at.distance(from);
+                    if d > range + size {
+                        return None;
+                    }
+                    let lead = at + (vel - ship.vel) * (d / speed);
+                    let l = to_ship(lead);
+                    let (_, pitch) = m.lay(l);
+                    (pitch >= DEPRESS && clear_shot(hull, m.muzzle_at(), l, reach)).then_some((d, lead))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, w)| w)
+        };
         let arms = &mut *arms;
-        let (slew, reach, auto, n) = (arms.slew, arms.reach, arms.auto, arms.mounts.len());
+        let (slew, auto, n) = (arms.slew, arms.auto, arms.mounts.len());
         let pose_of = |pose: &mut Query<&mut Transform, Without<Ship>>, m: &Mount| {
             if let Some(mut t) = m.head.and_then(|h| pose.get_mut(h).ok()) {
                 t.rotation = m.rot * Quat::from_rotation_y(m.yaw);
@@ -1115,25 +1176,7 @@ fn fire_control(
                 ready[j] = yours;
                 continue;
             }
-            let mark = if auto {
-                let from = gt.transform_point(m.muzzle_at());
-                marks
-                    .iter()
-                    .filter_map(|&(at, vel, size)| {
-                        let d = at.distance(from);
-                        if d > range + size {
-                            return None;
-                        }
-                        let lead = at + (vel - ship.vel) * (d / speed);
-                        let l = to_ship(lead);
-                        let (_, pitch) = m.lay(l);
-                        (pitch >= DEPRESS && clear_shot(&arms.hull, m.muzzle_at(), l, reach)).then_some((d, lead))
-                    })
-                    .min_by(|a, b| a.0.total_cmp(&b.0))
-                    .map(|(_, w)| w)
-            } else {
-                None
-            };
+            let mark = if auto { pick(&arms.hull, m, speed, range) } else { None };
             let to = mark.map(to_ship).unwrap_or(if yours { look_l } else { rest(m) });
             let on = m.train(to, slew, dt, &arms.hull, reach, &arms.floor[j], &arms.near[j], &arms.occ);
             pose_of(&mut pose, m);
@@ -1147,18 +1190,27 @@ fn fire_control(
                 None => ready[j] = on && yours,
             }
         }
-        // The launcher lays itself on your sight too.
-        let launcher_on = match arms.launcher.as_mut() {
-            Some(m) if !m.fixed => {
-                let to = if yours { look_l } else { rest(m) };
+        // The launcher lays itself on your sight too; set loose, a launcher
+        // that turns picks its own mark like the turrets.
+        let mut launcher_mark: Option<Vec3> = None;
+        let launcher_on = match arms.launcher {
+            Some(lm) if !lm.fixed => {
+                let mark = if auto { pick(&arms.hull, &lm, speed2, range2) } else { None };
+                let m = arms.launcher.as_mut().unwrap();
+                let to = mark.map(to_ship).unwrap_or(if yours { look_l } else { rest(m) });
                 let on = m.train(to, slew, dt, &arms.hull, reach, &arms.floor[n], &arms.near[n], &arms.occ);
                 pose_of(&mut pose, m);
-                on
+                launcher_mark = mark.filter(|_| on);
+                on && mark.is_none()
             }
             Some(_) => true,
             None => false,
         };
         let shoot = |commands: &mut Commands, from: Vec3, dir: Vec3, speed: f32, dmg: f32, heavy: bool, blast: f32, scale: Vec3, mat: &Handle<StandardMaterial>| {
+            // A flash at the gun that fired, riding with the ship, so you
+            // can see where every shot comes from.
+            let size = (scale.x * 2.5).clamp(0.25, 1.6);
+            commands.spawn((Mesh3d(aa.ball.clone()), MeshMaterial3d(mat.clone()), Transform::from_translation(inv.transform_point3(from - lag)).with_scale(Vec3::splat(size)), NotShadowCaster, Flash(0.07), ChildOf(e)));
             let b = fire_carried(commands, &bullets, None, from, dir * speed, ship.vel, dmg, Some(e), heavy);
             let mut ec = commands.entity(b);
             ec.insert((MeshMaterial3d(mat.clone()), Transform::from_translation(from).looking_to(dir, if dir.y.abs() > 0.9 { Vec3::X } else { Vec3::Y }).with_scale(scale), Tracer(scale, streak)));
@@ -1169,9 +1221,11 @@ fn fire_control(
         let i = idx(race);
         let primary = |commands: &mut Commands, sfx: &mut SfxQueue, from: Vec3, dir: Vec3| match race {
             Race::Human => {
-                // Mass-driver slugs: short hot dashes, a lot of them.
-                shoot(commands, from, dir, speed, 3.0, false, 0.0, Vec3::new(0.09, 0.09, 1.0), &aa.round[i]);
-                sfx.play_on(Sfx::Driver, from, 1.0, e);
+                // Autocannon: a stream of small tracer slugs, a little spread.
+                let t = time.elapsed_secs() * 97.0;
+                let jitter = gt.rotation() * Vec3::new((t * 1.7).sin(), (t * 2.3).cos(), 0.0) * 0.004;
+                shoot(commands, from, (dir + jitter).normalize(), speed, 2.2, false, 0.0, Vec3::new(0.07, 0.07, 1.2), &aa.round[i]);
+                sfx.play_on(Sfx::Driver, from, 0.7, e);
             }
             Race::Tessari => {
                 // A laser: a long thin line of gold, there almost at once.
@@ -1236,15 +1290,40 @@ fn fire_control(
             }
         }
         let Some(lm) = arms.launcher else { continue };
-        if yours && keys.just_pressed(KeyCode::KeyB) && arms.cool2 <= 0.0 && launcher_on {
+        let fwd = gt.forward().as_vec3();
+        let up = gt.up().as_vec3();
+        let right = gt.right().as_vec3();
+        let from = gt.transform_point(lm.muzzle_at()) + lag;
+        let salvo = if let Some(w) = launcher_mark {
+            // Set loose: at its own mark.
+            (arms.cool2 <= 0.0).then_some(w)
+        } else if yours && keys.just_pressed(KeyCode::KeyB) && arms.cool2 <= 0.0 && launcher_on {
+            Some(if lm.fixed { fixed_aim(&lm) } else { look })
+        } else {
+            None
+        };
+        if let Some(to) = salvo {
             arms.cool2 = st;
-            let fwd = gt.forward().as_vec3();
-            let up = gt.up().as_vec3();
-            let right = gt.right().as_vec3();
-            let from = gt.transform_point(lm.muzzle_at()) + lag;
-            let to = if lm.fixed { fixed_aim(&lm) } else { look };
+            if std::env::var_os("BTF_AUTO").is_some() && launcher_mark.is_some() {
+                eprintln!("AUTOSECONDARY t={:.1} {:?}", time.elapsed_secs(), e);
+            }
             let dir = (to - from).normalize_or(fwd);
             match race {
+                Race::Human if arms.laser => {
+                    // Twin red lasers: two held beams, side by side.
+                    let inv = gt.affine().inverse();
+                    for o in [-1.0f32, 1.0] {
+                        let at = from + right * o * 0.4;
+                        commands.spawn((
+                            Mesh3d(aa.beam.clone()),
+                            MeshMaterial3d(aa.laser.clone()),
+                            Transform::from_translation(at).with_scale(Vec3::ZERO),
+                            NotShadowCaster,
+                            Beam { ship: e, muzzle: inv.transform_point3(at - lag), dir: gt.rotation().inverse() * dir, t: 0.0, life: 0.7, tick: 0.0, spot: None },
+                        ));
+                    }
+                    sfx.play_on(Sfx::Laser, from, 1.2, e);
+                }
                 Race::Human => {
                     // A pair of Hammers out of the tubes.
                     for o in [-1.0f32, 1.0] {
@@ -1470,6 +1549,20 @@ fn drones(
     }
 }
 
+/// A muzzle flash: gone in a moment.
+#[derive(Component)]
+struct Flash(f32);
+
+fn flashes(mut commands: Commands, time: Res<Time>, mut q: Query<(Entity, &mut Flash, &mut Transform)>) {
+    for (e, mut f, mut tf) in &mut q {
+        f.0 -= time.delta_secs();
+        tf.scale *= 0.8;
+        if f.0 <= 0.0 {
+            commands.entity(e).try_despawn();
+        }
+    }
+}
+
 /// A held beam (the Silent's stare): solid from the gun to the first thing
 /// in its way, for `life` seconds, following its ship. Its muzzle and
 /// direction are ship-local.
@@ -1566,7 +1659,7 @@ fn beams(
         // on, and thins away at the end.
         let k = (b.t / 0.05).min(1.0) * ((b.life - b.t) / 0.12).min(1.0);
         let near = from + dir * (eye - from).dot(dir).clamp(0.0, end);
-        let w = (0.09f32).max(near.distance(eye) * 0.003) * k.max(0.05);
+        let w = (0.09f32).max(near.distance(eye) * 0.0018) * k.max(0.05);
         tf.translation = from + dir * end * 0.5;
         tf.rotation = Transform::IDENTITY.looking_to(dir, if dir.y.abs() > 0.9 { Vec3::X } else { Vec3::Y }).rotation;
         tf.scale = Vec3::new(w, w, end.max(0.01));
@@ -1620,16 +1713,25 @@ fn tracers(
         let d = at.distance(eye);
         // (A round shot stays round: it just grows.)
         let round = (t.0.z - t.0.x).abs() < 0.01;
-        let w = t.0.x.max(d * 0.008);
+        // (No more than a couple of pixels across from far off: from a
+        // distant camera they used to swell to the size of a ship.)
+        let w = t.0.x.max(d * 0.0022);
         // A streak at least as long as one frame's travel, so a fast shot
         // reads as a line, not a dot hopping thirty metres at a time.
         // (`t.1`: how much it stretches with distance and speed: a laser
         // draws out into a line, a slug stays a short dash.)
-        let len = if round { w } else { t.0.z.max(d * 0.1 * t.1).max(b.vel.length() * dt * 3.0 * t.1) };
+        let len = if round { w } else { t.0.z.max(d * 0.03 * t.1).max(b.vel.length() * dt * 3.0 * t.1) };
         // (Never trailing back past the muzzle: the streak is centred.)
         let flown = (if b.heavy { 6.0 } else { 1.5 } - b.life).max(0.0) * b.vel.length();
-        // (Nor reaching back to the eye: a streak through the camera is a wedge.)
-        let len = if round { len } else { len.min(2.0 * flown).min(d * 0.8).max(t.0.z) };
+        // (Nor reaching back to the eye: a streak through the camera is a
+        // wedge. Only when the eye is near its line, though: cut short
+        // everywhere, a fast shot seen from behind the ship looked to start
+        // out in space, not at its gun.)
+        let dir = b.vel.normalize_or(Vec3::Z);
+        let off = eye - at;
+        let beside = (off - dir * off.dot(dir)).length();
+        let cap = if beside < 3.0 + d * 0.02 { d * 0.8 } else { f32::MAX };
+        let len = if round { len } else { len.min(2.0 * flown).min(cap).max(t.0.z) };
         tf.scale = Vec3::new(w, w, len);
     }
 }

@@ -69,6 +69,18 @@ pub struct Morph {
     pub neck: f32,
     /// A tail, in this colour.
     pub tail: Option<Color>,
+    /// The head's shape: the race-kit mesh itself, reshaped (sculpt.rs).
+    pub face: crate::sculpt::Face,
+    /// Hands: three digits (two big fingers and a thumb: the ring and little
+    /// fingers are merged into the middle in the mesh), and how big the
+    /// fingers are.
+    pub fingers3: bool,
+    pub finger: f32,
+    /// Foot width (1 = human).
+    pub feet: f32,
+    /// Walks high on the balls of its feet, knees forward, heels raised
+    /// (limbs.rs bends the legs over every animation).
+    pub digitigrade: bool,
 }
 
 impl Morph {
@@ -94,6 +106,12 @@ impl Morph {
             arms4: false,
             neck: 1.1,
             tail: None,
+            face: crate::sculpt::Face::Tessari,
+            // Long, elegant fingers.
+            fingers3: false,
+            finger: 1.22,
+            feet: 0.9,
+            digitigrade: false,
         }
     }
 
@@ -112,12 +130,19 @@ impl Morph {
             pattern_color: Color::srgb(0.28, 0.16, 0.08),
             gloss: 0.1,
             cloth_hue: if variant % 2 == 0 { -20.0 } else { 40.0 },
-            // Subtle: mottled spotted hide and a heavy brow ridge.
-            extras: vec![Extra::BrowPlate],
+            // Mottled spotted hide; the brow shelf and banded crown are
+            // sculpted into the head itself.
+            extras: Vec::new(),
             girth: 1.38,
             arms4: false,
             neck: 0.92,
             tail: None,
+            face: crate::sculpt::Face::Vorr,
+            // Three huge blunt digits, broad feet.
+            fingers3: true,
+            finger: 1.4,
+            feet: 1.35,
+            digitigrade: false,
         }
     }
 
@@ -125,7 +150,7 @@ impl Morph {
     pub fn ixil(variant: u32) -> Self {
         Self {
             key: 300 + variant % 2,
-            head: 1.22,
+            head: 1.08,
             chest: 0.86,
             arms: 1.1,
             legs: 1.0,
@@ -135,11 +160,62 @@ impl Morph {
             pattern_color: Color::srgb(0.05, 0.12, 0.08),
             gloss: 0.85,
             cloth_hue: if variant % 2 == 0 { 220.0 } else { 280.0 },
-            extras: vec![Extra::CompoundEyes, Extra::Mandibles, Extra::Antennae],
+            // Huge glossy black eyes in a sculpted mantis head; a second
+            // pair of arms, rigged and animated (limbs.rs).
+            extras: vec![Extra::GlowEyes(Color::srgb(0.02, 0.025, 0.03))],
             girth: 0.85,
             arms4: true,
             neck: 1.15,
             tail: None,
+            face: crate::sculpt::Face::Ixil,
+            // Three long hooked digits; legs that bend the other way.
+            fingers3: true,
+            finger: 1.45,
+            feet: 0.85,
+            digitigrade: true,
+        }
+    }
+
+    /// The Oruun (the Wheelborn): the look they were first rolled (an
+    /// uncatalogued species, seed 7070: body, hide, colouring, brow, nose,
+    /// temples, eyes), with its own cranium: a dome ringed by a wheel rim.
+    pub fn oruun(variant: u32) -> Self {
+        let _ = variant;
+        let mut m = Self::random(crate::sculpt::ORUUN_SEED);
+        m.face = crate::sculpt::Face::Oruun;
+        // Broad, heavy-fingered hands and wide flat feet: patient walkers.
+        (m.fingers3, m.finger, m.feet, m.digitigrade) = (false, 1.25, 1.3, false);
+        m
+    }
+
+    /// The Silent, makers of the green sphere: tall, gaunt and long-necked,
+    /// dark slate hide with a green sheen, a smooth mask of a face, thin
+    /// slits of green light for eyes.
+    pub fn silent(variant: u32) -> Self {
+        Self {
+            // (The slender body, the sealed suit cut: see rig.rs / clothes.rs.)
+            key: 200_000 + (variant % 2) * 4,
+            head: 1.02,
+            chest: 0.84,
+            arms: 1.14,
+            legs: 1.12,
+            hands: 1.3,
+            skin: Color::srgb(0.16, 0.2, 0.19),
+            pattern: Pattern::Scales,
+            pattern_color: Color::srgb(0.08, 0.12, 0.1),
+            gloss: 0.55,
+            cloth_hue: 120.0,
+            extras: vec![Extra::GlowEyes(Color::srgb(0.35, 1.0, 0.45))],
+            girth: 0.8,
+            arms4: false,
+            neck: 1.35,
+            tail: None,
+            face: crate::sculpt::Face::Silent,
+            // Long spindly fingers; high-heeled, backward-kneed legs.
+            fingers3: false,
+            finger: 1.5,
+            feet: 0.8,
+            digitigrade: true,
         }
     }
 
@@ -169,6 +245,11 @@ impl Morph {
             arms4: false,
             neck: 1.0,
             tail: None,
+            face: crate::sculpt::Face::None,
+            fingers3: false,
+            finger: 1.0,
+            feet: 1.0,
+            digitigrade: false,
         }
     }
 
@@ -176,16 +257,14 @@ impl Morph {
     pub fn random(seed: u32) -> Self {
         let r = |k: i32| hash3(seed as i32, k, 17, 404);
         let hue = r(0) * 360.0;
-        let skin = Color::hsl(hue, 0.25 + r(1) * 0.45, 0.25 + r(2) * 0.3);
+        let skin = Color::hsl(hue, 0.15 + r(1) * 0.3, 0.25 + r(2) * 0.25);
         let accent = Color::hsl((hue + 120.0 + r(3) * 120.0) % 360.0, 0.7, 0.5);
         // Subtle, like most aliens on screen: patterned skin, a brow ridge,
         // odd eyes; or the classic big-headed grey. No horns, no tails.
         let kind = (r(4) * 4.0) as usize % 4;
         let pattern = [Pattern::Spots, Pattern::Scales, Pattern::Stripes, Pattern::Plain][kind];
+        // (Brows, crests and ridges are sculpted into the head: sculpt.rs.)
         let mut extras = Vec::new();
-        if r(11) < 0.5 {
-            extras.push(Extra::BrowPlate);
-        }
         if kind == 3 || r(12) < 0.3 {
             extras.push(Extra::GlowEyes(if kind == 3 { Color::srgb(0.03, 0.03, 0.04) } else { accent }));
         }
@@ -207,6 +286,12 @@ impl Morph {
             arms4: false,
             neck: 0.95 + r(35) * 0.15,
             tail: None,
+            face: crate::sculpt::Face::Unknown(seed),
+            // Hands and legs of their own too.
+            fingers3: r(40) < 0.35,
+            finger: 0.9 + r(41) * 0.5,
+            feet: 0.85 + r(42) * 0.45,
+            digitigrade: r(43) < 0.3,
         }
     }
 
@@ -222,6 +307,8 @@ impl Morph {
             "spine_03" if self.girth != 1.0 => Some(Vec3::new(self.chest / self.girth.sqrt(), self.chest, self.chest / self.girth.sqrt())),
             "thigh_l" | "thigh_r" if self.girth != 1.0 => Some(Vec3::new(self.legs * self.girth.sqrt(), self.legs, self.legs * self.girth.sqrt())),
             "Head" => Some(Vec3::new(self.head, self.head / self.neck, self.head)),
+            "foot_l" | "foot_r" if self.feet != 1.0 => Some(Vec3::new(self.feet, 1.0 + (self.feet - 1.0) * 0.4, self.feet)),
+            n if self.finger != 1.0 && ["index_01", "middle_01", "ring_01", "thumb_01"].iter().any(|f| n.starts_with(f)) => Some(Vec3::splat(self.finger)),
             _ => self.bone_scale(bone).map(Vec3::splat),
         }
     }

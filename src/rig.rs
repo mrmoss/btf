@@ -139,8 +139,13 @@ pub struct RigModel {
 struct HairTint(Color);
 
 /// Bone scale to reapply after each animation frame (proportions).
-#[derive(Component)]
-struct KeepScale(Vec3);
+#[derive(Component, Clone, Copy)]
+pub(crate) struct KeepScale(pub(crate) Vec3);
+
+/// A turn laid over a bone after every animation frame (in its own frame):
+/// how digitigrade legs bend knees forward and stand on their toes.
+#[derive(Component, Clone, Copy)]
+pub(crate) struct Bend(pub(crate) Quat, pub(crate) Option<Quat>);
 
 /// An item held in a model's right hand, kept pointing where its owner aims.
 #[derive(Component)]
@@ -161,10 +166,6 @@ pub struct HeldItem {
     /// at low ready.
     pub relaxed: bool,
 }
-
-/// A second copy of an alien's body that only shows its arms: a lower pair.
-#[derive(Component)]
-struct ExtraArms;
 
 /// The copy of your body on the first-person camera: only its arms show.
 #[derive(Component)]
@@ -195,17 +196,23 @@ const FLIP: Quat = Quat::from_xyzw(0.0, 1.0, 0.0, 0.0);
 /// Model is 1.81 m tall; the humanoid is 1.78 m before physique scale.
 const MODEL_SCALE: f32 = 1.78 / 1.81;
 
-fn body_path(sex: Sex, morph: Option<&crate::alien::Morph>) -> &'static str {
-    // Tessari wear the slender race body, Vorr the heavy one (Quaternius
-    // Fantasy Races kit: same skeleton, so every animation fits).
+fn body_path(sex: Sex, kit: Kit, morph: Option<&crate::alien::Morph>) -> &'static str {
+    // Tessari and Ixil wear the slender race body, Vorr the heavy one
+    // (Quaternius Fantasy Races kit: same skeleton, so every animation
+    // fits), each head reshaped into the species' own (sculpt.rs).
     match (morph.map(|m| m.key), sex) {
-        (Some(100..200), Sex::Male) => "quaternius/races/Elf_Male.glb",
-        (Some(100..200), Sex::Female) => "quaternius/races/Elf_Female.glb",
+        (Some(100..200 | 300..400), Sex::Male) => "quaternius/races/Elf_Male.glb",
+        (Some(100..200 | 300..400), Sex::Female) => "quaternius/races/Elf_Female.glb",
         (Some(200..300), Sex::Male) => "quaternius/races/Orc_Male.glb",
         (Some(200..300), Sex::Female) => "quaternius/races/Orc_Female.glb",
-        // Ixil: the lean, long-limbed Imp body (horned, clawed).
-        (Some(300..400), _) => "quaternius/races/Imp.glb",
-        // Uncatalogued species: one of the race bodies, by their key.
+        // Uncatalogued species: the slender or the heavy body, head sculpted.
+        (Some(k), sx) if k >= 1000 && kit != Kit::Beast => match (k % 2, sx) {
+            (0, Sex::Male) => "quaternius/races/Elf_Male.glb",
+            (0, Sex::Female) => "quaternius/races/Elf_Female.glb",
+            (_, Sex::Male) => "quaternius/races/Orc_Male.glb",
+            (_, Sex::Female) => "quaternius/races/Orc_Female.glb",
+        },
+        // Beasts: one of the race bodies, by their key.
         (Some(k), sx) if k >= 1000 => match (k % 4, sx) {
             (0, _) => "quaternius/races/Imp.glb",
             (1, _) => "quaternius/races/Puglin.glb",
@@ -290,15 +297,19 @@ const LAYERED: &[&str] = &[
 
 #[derive(Resource)]
 pub struct Anims {
-    libs: [Handle<Gltf>; 2],
-    graph: Option<Handle<AnimationGraph>>,
-    nodes: HashMap<(&'static str, Part), AnimationNodeIndex>,
+    pub(crate) libs: [Handle<Gltf>; 2],
+    pub(crate) graph: Option<Handle<AnimationGraph>>,
+    pub(crate) nodes: HashMap<(&'static str, Part), AnimationNodeIndex>,
     masks_set: bool,
 }
 
 impl Anims {
-    fn node(&self, name: &'static str, part: Part) -> Option<AnimationNodeIndex> {
+    pub(crate) fn node(&self, name: &'static str, part: Part) -> Option<AnimationNodeIndex> {
         self.nodes.get(&(name, part)).or(self.nodes.get(&(name, Part::Full))).copied()
+    }
+    /// Which clip (and body part) a graph node plays.
+    pub(crate) fn clip_of(&self, node: AnimationNodeIndex) -> Option<(&'static str, Part)> {
+        self.nodes.iter().find(|(_, i)| **i == node).map(|(k, _)| *k)
     }
 }
 
@@ -380,34 +391,13 @@ fn dress(
                 morph: outfit.morph.clone(),
                 armature: None,
             },
-            SceneRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(body_path(outfit.sex, outfit.morph.as_ref())))),
+            SceneRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(body_path(outfit.sex, outfit.kit, outfit.morph.as_ref())))),
             Transform::from_xyz(0.0, lift, 0.0).with_rotation(FLIP).with_scale(Vec3::splat(MODEL_SCALE)),
             Visibility::Hidden,
             Reveal(3),
             ChildOf(person),
         ));
-        if outfit.morph.as_ref().is_some_and(|m| m.arms4) {
-            // A second pair of arms: another copy of the body, a hand-span
-            // lower, with everything but the arms folded away.
-            commands.spawn((
-                ExtraArms,
-                RigModel {
-                    person,
-                    sex: outfit.sex,
-                    kit: outfit.kit,
-                    hair: Vec::new(),
-                    helmeted: false,
-                    hair_color: outfit.hair_color,
-                    morph: outfit.morph.clone(),
-                    armature: None,
-                },
-                SceneRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(body_path(outfit.sex, outfit.morph.as_ref())))),
-                Transform::from_xyz(0.0, -0.24 + lift, 0.02).with_rotation(FLIP).with_scale(Vec3::splat(MODEL_SCALE * 0.95)),
-                Visibility::Hidden,
-                Reveal(3),
-                ChildOf(person),
-            ));
-        }
+        // (A second pair of arms is grown on the model itself: limbs.rs.)
     }
 }
 
@@ -439,7 +429,6 @@ fn bind_rig(
     parents: Query<&ChildOf>,
     meshes_q: Query<(), With<Mesh3d>>,
     fp: Query<(), With<FirstPersonRig>>,
-    extra_arms: Query<(), With<ExtraArms>>,
     others: Query<(), With<RigModel>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -508,7 +497,6 @@ fn bind_rig(
         commands.entity(armature).insert((player, AnimationGraphHandle(graph_handle.clone()), AnimWants::default()));
 
         // The block body (and its gear) goes; everything is on the real model now.
-        // (Not the meshes of any real model: an alien with extra arms has two.)
         let models_here: Vec<Entity> = children.iter_descendants(rig.person).filter(|e| others.contains(*e)).collect();
         let real: Vec<Entity> = models_here.iter().flat_map(|m| std::iter::once(*m).chain(children.iter_descendants(*m))).collect();
         for e in children.iter_descendants(rig.person) {
@@ -517,7 +505,7 @@ fn bind_rig(
             }
         }
 
-        if fp.contains(rig.person) || extra_arms.contains(model) {
+        if fp.contains(rig.person) {
             // First-person arms: fold away the head, legs and torso (the
             // collarbones are scaled back up so the arms stay full size).
             for (e, name) in &bones {
@@ -562,6 +550,21 @@ fn bind_rig(
             for (e, name) in &bones {
                 if let Some(k) = m.bone_scale3(name) {
                     commands.entity(*e).insert(KeepScale(k));
+                }
+                // Reverse-kneed: the knee bends backward like a bird's, the
+                // heel stands high off the floor and the toes stay flat (the
+                // hip stays where it was, so every clip still fits).
+                if m.digitigrade {
+                    let a = match name.as_str() {
+                        "thigh_l" | "thigh_r" => Some(0.35),
+                        "calf_l" | "calf_r" => Some(-0.7),
+                        "foot_l" | "foot_r" => Some(1.05),
+                        "ball_l" | "ball_r" => Some(0.8),
+                        _ => None,
+                    };
+                    if let Some(a) = a {
+                        commands.entity(*e).insert(Bend(Quat::from_rotation_x(a), None));
+                    }
                 }
             }
             let h = holder(&mut commands, head);
@@ -612,7 +615,7 @@ fn bind_rig(
                     // shoulder radio on top of it.
                     // A sidearm: holstered on the right hip, drawn on alert.
                     if let Ok(owner) = parents.get(rig.person) {
-                        let gun = crate::guns::ES_PISTOL;
+                        let gun = crate::guns::PISTOL;
                         let pistol = assets.load(GltfAssetLabel::Scene(0).from_asset(gun.path));
                         let held = commands
                             .spawn((
@@ -665,9 +668,19 @@ fn reveal(mut commands: Commands, mut q: Query<(Entity, &RigModel, &mut Reveal, 
 }
 
 /// Alien and human-variety proportions survive every animation frame.
-fn keep_scales(mut q: Query<(&KeepScale, &mut Transform)>) {
-    for (k, mut tf) in &mut q {
-        tf.scale = k.0;
+fn keep_scales(mut q: Query<(Option<&KeepScale>, Option<&mut Bend>, &mut Transform), Or<(With<KeepScale>, With<Bend>)>>) {
+    for (k, b, mut tf) in &mut q {
+        if let Some(k) = k {
+            tf.scale = k.0;
+        }
+        // (Only over a fresh pose: a bone no clip moved this frame still
+        // wears last frame's bend.)
+        if let Some(mut b) = b {
+            if b.1 != Some(tf.rotation) {
+                tf.rotation *= b.0;
+                b.1 = Some(tf.rotation);
+            }
+        }
     }
 }
 
@@ -752,10 +765,11 @@ fn hold_items(
                     tf.translation = Vec3::new(0.12, 1.2, -0.24) + follow - rot * (butt * tf.scale.x);
                 }
                 None => {
-                    // Pistol: down at the right side, muzzle to the floor ahead.
-                    let rot = Quat::from_rotation_x(-1.25);
+                    // Pistol at low ready: both hands on it in front of the
+                    // belly, muzzle angled down at the floor ahead.
+                    let rot = Quat::from_rotation_y(0.12) * Quat::from_rotation_x(-0.85);
                     tf.rotation = rot;
-                    tf.translation = Vec3::new(0.27, 0.9, -0.1) + follow * 0.5 - rot * (item.grip * tf.scale.x);
+                    tf.translation = Vec3::new(0.06, 1.02, -0.3) + follow * 0.7 - rot * (item.grip * tf.scale.x);
                 }
             }
             continue;
@@ -813,10 +827,13 @@ fn arms_to_gun(
         let frame = if item.relaxed { body } else { owner.rotation() };
         let right = frame * Vec3::X;
         let grip = item_gt.transform_point(item.grip);
-        // The support hand: on the foregrip, or wrapped round the pistol grip.
+        // The support hand: on the foregrip, or wrapped round the pistol grip
+        // (palm filling the grip's left side, a little lower and forward, its
+        // fingers over the shooting hand's).
+        let _ = right;
         let support = match item.fore {
             Some(f) => item_gt.transform_point(f),
-            None => grip - right * 0.035 + frame * Vec3::new(0.0, -0.01, 0.015),
+            None => grip + item_gt.rotation() * Vec3::new(-0.034, -0.014, -0.008),
         };
         // Hand "sockets" on the gun: where each palm goes and how the hand is
         // turned (columns = the hand bone's local X, Y (wrist->knuckles), Z
@@ -837,10 +854,6 @@ fn arms_to_gun(
                 None => basis(Vec3::X, Vec3::new(0.0, -0.45, -0.9)),
             };
         for (side, target, sign, hand_rot) in [("r", grip, 1.0f32, right_rot), ("l", support, -1.0, left_rot)] {
-            // A pistol carried at the side is one-handed.
-            if side == "l" && item.relaxed && item.fore.is_none() {
-                continue;
-            }
             let (Some(upper), Some(lower), Some(hand)) = (bone(&format!("upperarm_{side}")), bone(&format!("lowerarm_{side}")), bone(&format!("hand_{side}"))) else { continue };
             let (Ok(gu), Ok(gl), Ok(gh)) = (globals.get(upper).copied(), globals.get(lower).copied(), globals.get(hand).copied()) else { continue };
             let s = gu.translation();
@@ -912,7 +925,7 @@ fn arms_to_gun(
 
 /// Per character: what it's doing → which clips at what weights and speeds.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn choose_anims(
+pub(crate) fn choose_anims(
     time: Res<Time>,
     anims: Res<Anims>,
     gear: Res<crate::gear::Gear>,
@@ -1041,7 +1054,13 @@ fn choose_anims(
                 (_, true) => "Driving_Loop",
                 (r, false) => r.clip(owner.index().index()),
             };
-            add(n(clip, Part::Full), 1.0, 1.0, true);
+            // (Crew walking about the ship walk; back at their post, work.)
+            if gait > 0 && !sits {
+                let (legs, sp) = locomotion(speed, false, Part::Full, "Idle_Loop");
+                add(legs, 1.0, sp, true);
+            } else {
+                add(n(clip, Part::Full), 1.0, 1.0, true);
+            }
         } else if consoles.contains(owner) {
             add(n("Driving_Loop", Part::Full), 1.0, 1.0, true);
         } else if let Ok((g, gait)) = guards.get(owner) {
@@ -1071,7 +1090,7 @@ fn choose_anims(
 }
 
 /// Crossfades each character's animation player toward what it wants.
-fn blend_anims(time: Res<Time>, mut q: Query<(Entity, &AnimWants, &mut AnimationPlayer)>) {
+pub(crate) fn blend_anims(time: Res<Time>, mut q: Query<(Entity, &AnimWants, &mut AnimationPlayer)>) {
     let step = (time.delta_secs() * 6.0).min(1.0);
     for (who, wants, mut player) in &mut q {
         // Each character's own slight tempo, so a crowd doesn't move in step.
@@ -1147,10 +1166,14 @@ fn skin_outfits(
                 let tint = match m.key {
                     100..200 => Color::srgb(0.42, 0.66, 1.0),
                     200..300 => Color::srgb(1.0, 0.85, 0.62),
-                    300..400 => Color::srgb(0.55, 0.85, 0.6),
+                    // Ixil: dark green chitin, glossy.
+                    300..400 => Color::srgb(0.16, 0.34, 0.2),
+                    // Silent: dark slate with a green sheen.
+                    200_000..200_100 => Color::srgb(0.3, 0.42, 0.38),
                     _ => Color::from(m.skin.to_linear() * 1.8),
                 };
-                commands.entity(e).insert(MeshMaterial3d(materials.add(StandardMaterial { base_color: tint, ..base })));
+                let rough = if (300..400).contains(&m.key) { 0.3 } else if (200_000..200_100).contains(&m.key) { 0.45 } else { base.perceptual_roughness };
+                commands.entity(e).insert(MeshMaterial3d(materials.add(StandardMaterial { base_color: tint, perceptual_roughness: rough, ..base })));
             }
             continue;
         }
@@ -1290,3 +1313,12 @@ pub(crate) fn far_rigs(
 /// A far character's animation player, kept until they're near again.
 #[derive(Component)]
 pub(crate) struct StowedPlayer(AnimationPlayer);
+
+impl StowedPlayer {
+    pub(crate) fn of(p: &AnimationPlayer) -> Self {
+        Self(p.clone())
+    }
+    pub(crate) fn player(&self) -> AnimationPlayer {
+        self.0.clone()
+    }
+}
