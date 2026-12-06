@@ -1,0 +1,880 @@
+//! Multiplayer, first pass: one player hosts, the others join by address.
+//! The host is the authority: everyone sends to it, it passes on what each
+//! sends to all the others, and the universe is the host's (a joining game
+//! restarts itself on the host's seed, so both build the same universe, the
+//! same ships in the same places).
+//!
+//! What crosses the wire, twenty times a second, over plain UDP:
+//! - where each player is (on which deck of which ship, or out in the
+//!   universe), which way they face, whether they're at a helm, and what
+//!   they look like;
+//! - the ship each player is flying: where it is, how it's turned, how
+//!   fast it's going;
+//! - every shot and beam fired from a ship someone is flying, which the
+//!   others see (the shooter's side deals the damage).
+//!
+//! Start it from the network panel (on launch, or MULTIPLAYER in the ESC
+//! menu), or from the command line: `btf --host [port]`, `btf --join
+//! <address[:port]>`. Test mode hosts too: `btf --explore --host`, and a
+//! client joining it comes up in test mode beside the host.
+
+use bevy::{input::keyboard::KeyboardInput, prelude::*};
+use std::{
+    collections::HashMap,
+    net::{SocketAddr, ToSocketAddrs, UdpSocket},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+use crate::{
+    fleet::{arms, FleetEntry},
+    player::{Mode, Player, PlayerLook},
+    ship::{Deck, Ship, Vessel},
+};
+
+pub const PORT: u16 = 47800;
+const MAGIC: [u8; 3] = *b"BTF";
+const VERSION: u8 = 1;
+/// Sends a second.
+const RATE: f32 = 20.0;
+/// Seconds of silence before a player is taken as gone.
+const TIMEOUT: f32 = 15.0;
+
+// ---------------------------------------------------------------------------
+// Before the game starts.
+
+/// What the command line (or a restart to join) asked for, settled before
+/// the universe is built.
+struct Prepared {
+    role: Role,
+    sock: Option<UdpSocket>,
+    me: u8,
+    host: Option<SocketAddr>,
+    status: String,
+}
+
+static PREPARED: Mutex<Option<Prepared>> = Mutex::new(None);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Role {
+    #[default]
+    Single,
+    Host,
+    Client,
+}
+
+fn arg_after(flag: &str) -> Option<Option<String>> {
+    let args: Vec<String> = std::env::args().collect();
+    let i = args.iter().position(|a| a == flag)?;
+    Some(args.get(i + 1).filter(|v| !v.starts_with("--")).cloned())
+}
+
+/// Whether this run asked for test mode (`--explore`), or is joining a host
+/// that's in it.
+pub fn explore_requested() -> bool {
+    std::env::args().any(|a| a == "--explore") || std::env::var_os("BTF_NET_EXPLORE").is_some()
+}
+
+fn resolve(addr: &str) -> Option<SocketAddr> {
+    let a = if addr.contains(':') { addr.to_string() } else { format!("{addr}:{PORT}") };
+    a.to_socket_addrs().ok()?.next()
+}
+
+/// Called first thing in `main`: hosts open their port; a joining game asks
+/// the host for its universe's seed (and whether it's in test mode) and
+/// takes it on, so the universe it builds next is the host's.
+pub fn prepare() {
+    let mut p = Prepared { role: Role::Single, sock: None, me: 0, host: None, status: String::new() };
+    let host = arg_after("--host").or_else(|| std::env::var("BTF_HOST").ok().map(Some));
+    let join = arg_after("--join").flatten().or_else(|| std::env::var("BTF_JOIN").ok());
+    if let Some(addr) = join {
+        match handshake(&addr) {
+            Ok((sock, host, seed, me, explore)) => {
+                // SAFETY: nothing else is running yet (no threads).
+                unsafe {
+                    std::env::set_var("BTF_SEED", seed.to_string());
+                    if explore {
+                        std::env::set_var("BTF_NET_EXPLORE", "1");
+                    }
+                }
+                p.status = format!("JOINED {host} AS PLAYER {}", me + 1);
+                p = Prepared { role: Role::Client, sock: Some(sock), me, host: Some(host), status: p.status };
+            }
+            Err(e) => {
+                eprintln!("could not join {addr}: {e}");
+                p.status = format!("COULD NOT JOIN {addr}: {e}");
+            }
+        }
+    } else if let Some(port) = host {
+        let port = port.and_then(|v| v.parse().ok()).unwrap_or(PORT);
+        match open_host(port) {
+            Ok(sock) => {
+                p.status = format!("HOSTING ON PORT {port}");
+                p.role = Role::Host;
+                p.sock = Some(sock);
+            }
+            Err(e) => p.status = format!("COULD NOT HOST ON {port}: {e}"),
+        }
+    }
+    *PREPARED.lock().unwrap() = Some(p);
+}
+
+fn open_host(port: u16) -> std::io::Result<UdpSocket> {
+    let s = UdpSocket::bind(("0.0.0.0", port))?;
+    s.set_nonblocking(true)?;
+    Ok(s)
+}
+
+/// Asks the host to let us in: (socket, host, seed, our number, test mode).
+fn handshake(addr: &str) -> Result<(UdpSocket, SocketAddr, u32, u8, bool), String> {
+    let host = resolve(addr).ok_or("no such address")?;
+    let sock = UdpSocket::bind(("0.0.0.0", 0)).map_err(|e| e.to_string())?;
+    sock.set_read_timeout(Some(Duration::from_millis(400))).map_err(|e| e.to_string())?;
+    let hello = W::new(K_HELLO).0;
+    let until = Instant::now() + Duration::from_secs(6);
+    let mut buf = [0u8; 1500];
+    while Instant::now() < until {
+        sock.send_to(&hello, host).map_err(|e| e.to_string())?;
+        if let Ok((n, from)) = sock.recv_from(&mut buf) {
+            if from != host {
+                continue;
+            }
+            let Some((K_WELCOME, mut r)) = R::open(&buf[..n]) else { continue };
+            let (Some(seed), Some(me), Some(explore)) = (r.u32(), r.u8(), r.u8()) else { continue };
+            sock.set_nonblocking(true).map_err(|e| e.to_string())?;
+            return Ok((sock, host, seed, me, explore != 0));
+        }
+    }
+    Err("no answer (is the host running, and its port open?)".into())
+}
+
+// ---------------------------------------------------------------------------
+// The wire format: "BTF", a version, a kind, then the fields, little-endian.
+
+const K_HELLO: u8 = 1;
+const K_WELCOME: u8 = 2;
+const K_STATE: u8 = 3;
+const K_SHIP: u8 = 4;
+const K_SHOT: u8 = 5;
+const K_BEAM: u8 = 6;
+const K_BYE: u8 = 7;
+
+struct W(Vec<u8>);
+
+impl W {
+    fn new(kind: u8) -> Self {
+        let mut v = MAGIC.to_vec();
+        v.push(VERSION);
+        v.push(kind);
+        W(v)
+    }
+    fn u8(mut self, x: u8) -> Self {
+        self.0.push(x);
+        self
+    }
+    fn u16(mut self, x: u16) -> Self {
+        self.0.extend_from_slice(&x.to_le_bytes());
+        self
+    }
+    fn u32(mut self, x: u32) -> Self {
+        self.0.extend_from_slice(&x.to_le_bytes());
+        self
+    }
+    fn f32(mut self, x: f32) -> Self {
+        self.0.extend_from_slice(&x.to_le_bytes());
+        self
+    }
+    fn v3(self, v: Vec3) -> Self {
+        self.f32(v.x).f32(v.y).f32(v.z)
+    }
+    fn q(self, q: Quat) -> Self {
+        self.f32(q.x).f32(q.y).f32(q.z).f32(q.w)
+    }
+}
+
+struct R<'a>(&'a [u8]);
+
+impl<'a> R<'a> {
+    fn open(b: &'a [u8]) -> Option<(u8, Self)> {
+        if b.len() < 5 || b[..3] != MAGIC || b[3] != VERSION {
+            return None;
+        }
+        Some((b[4], R(&b[5..])))
+    }
+    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let (a, rest) = self.0.split_first_chunk::<N>()?;
+        self.0 = rest;
+        Some(*a)
+    }
+    fn u8(&mut self) -> Option<u8> {
+        self.take::<1>().map(|a| a[0])
+    }
+    fn u16(&mut self) -> Option<u16> {
+        self.take().map(u16::from_le_bytes)
+    }
+    fn u32(&mut self) -> Option<u32> {
+        self.take().map(u32::from_le_bytes)
+    }
+    fn f32(&mut self) -> Option<f32> {
+        self.take().map(f32::from_le_bytes).filter(|x: &f32| x.is_finite())
+    }
+    fn v3(&mut self) -> Option<Vec3> {
+        Some(Vec3::new(self.f32()?, self.f32()?, self.f32()?))
+    }
+    fn q(&mut self) -> Option<Quat> {
+        let q = Quat::from_xyzw(self.f32()?, self.f32()?, self.f32()?, self.f32()?);
+        (q.length_squared() > 0.5).then(|| q.normalize())
+    }
+}
+
+/// A ship's name as a number both sides agree on (FNV-1a).
+fn name_hash(name: &str) -> u32 {
+    name.bytes().fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619)).max(1)
+}
+
+// ---------------------------------------------------------------------------
+// In the game.
+
+#[derive(Resource, Default)]
+pub struct Net {
+    pub role: Role,
+    sock: Option<UdpSocket>,
+    /// Our player number (the host is 0).
+    me: u8,
+    host: Option<SocketAddr>,
+    /// (Host) who's joined: address, player number, last heard from.
+    peers: Vec<(SocketAddr, u8, f32)>,
+    /// (Client) last heard from the host.
+    heard: f32,
+    next_send: f32,
+    pub status: String,
+    /// (Client) put next to the host once, on joining.
+    placed: bool,
+}
+
+impl Net {
+    fn send_all(&self, bytes: &[u8], except: Option<SocketAddr>) {
+        let Some(s) = &self.sock else { return };
+        match self.role {
+            Role::Host => {
+                for (a, ..) in &self.peers {
+                    if Some(*a) != except {
+                        let _ = s.send_to(bytes, a);
+                    }
+                }
+            }
+            Role::Client => {
+                if let Some(h) = self.host {
+                    let _ = s.send_to(bytes, h);
+                }
+            }
+            Role::Single => {}
+        }
+    }
+}
+
+/// Another player, as we see them.
+#[derive(Component)]
+pub struct Remote {
+    pub id: u8,
+    /// Ship (name hash) and deck it stands on; 0: out in the universe.
+    anchor: (u32, u8),
+    /// Where it's going (in its anchor's frame), which way it faces.
+    goal: Vec3,
+    yaw: f32,
+    seen: f32,
+    seated: bool,
+    look: (u8, u32),
+}
+
+/// A ship someone else is flying: we leave its helm and drive alone.
+#[derive(Component)]
+pub struct RemoteDriven;
+
+pub struct NetPlugin;
+
+impl Plugin for NetPlugin {
+    fn build(&self, app: &mut App) {
+        let p = PREPARED.lock().unwrap().take();
+        let mut net = Net::default();
+        if let Some(p) = p {
+            net.role = p.role;
+            net.sock = p.sock;
+            net.me = p.me;
+            net.host = p.host;
+            net.status = p.status;
+        }
+        let show_panel = net.role == Role::Single && net.status.is_empty() && !explore_requested() && std::env::var_os("BTF_LIVE").is_none() && std::env::var_os("BTF_NONET").is_none();
+        app.insert_resource(net)
+            .insert_resource(Panel { open: show_panel, field: String::new(), note: String::new() })
+            .add_systems(Startup, spawn_ui)
+            .add_systems(Update, (receive, place_beside_host, avatars, send).chain().after(crate::player::PlayerSet))
+            .add_systems(Update, (panel_input, panel_ui, status_ui))
+            .add_systems(Last, goodbye);
+    }
+}
+
+/// Wall-clock seconds (game time stalls and clamps when frames are slow,
+/// and the network doesn't).
+fn now(_time: &Time) -> f32 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f32()
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn receive(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut net: ResMut<Net>,
+    seed: Res<crate::alien::UniverseSeed>,
+    origin: Res<crate::origin::Origin>,
+    (aa, bullets): (Option<Res<arms::ArmsAssets>>, Option<Res<crate::projectile::BulletAssets>>),
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    vessels: Query<(Entity, &Vessel, Option<&FleetEntry>)>,
+    mut ships: Query<(&mut Transform, &mut Ship), Without<Remote>>,
+    kids: Query<&Children>,
+    decks: Query<(), With<Deck>>,
+    mut remotes: Query<(Entity, &mut Remote)>,
+    player: Query<&ChildOf, With<Player>>,
+) {
+    let t = now(&time);
+    if net.sock.is_none() {
+        return;
+    }
+    let by_hash: HashMap<u32, (Entity, Option<arms_race::R>)> = vessels.iter().map(|(e, v, f)| (name_hash(v.name), (e, f.map(|f| arms_race::R(f.race))))).collect();
+    let flying = player.iter().next().map(|c| c.parent());
+    let mut buf = [0u8; 1500];
+    let mut packets = Vec::new();
+    while let Some(s) = &net.sock {
+        match s.recv_from(&mut buf) {
+            Ok((n, from)) => packets.push((buf[..n].to_vec(), from)),
+            Err(_) => break,
+        }
+    }
+    if std::env::var_os("BTF_NETLOG").is_some() && !packets.is_empty() {
+        info!("net: {} packets in (kinds {:?})", packets.len(), packets.iter().map(|p| p.0.get(4).copied().unwrap_or(0)).collect::<Vec<_>>());
+    }
+    // (A backlog, after a long frame: only each player's newest state counts.)
+    let mut newest: HashMap<u8, usize> = HashMap::new();
+    for (i, (b, _)) in packets.iter().enumerate() {
+        if b.get(4) == Some(&K_STATE) {
+            if let Some(id) = b.get(5) {
+                newest.insert(*id, i);
+            }
+        }
+    }
+    let mut made: Vec<u8> = Vec::new();
+    for (i, (bytes, from)) in packets.into_iter().enumerate() {
+        let Some((kind, mut r)) = R::open(&bytes) else { continue };
+        if kind == K_STATE && bytes.get(5).is_some_and(|id| newest.get(id) != Some(&i)) {
+            continue;
+        }
+        // Only the host speaks to a client; a host takes anyone.
+        if net.role == Role::Client {
+            if Some(from) != net.host {
+                continue;
+            }
+            net.heard = t;
+        }
+        if net.role == Role::Host {
+            if kind == K_HELLO {
+                let id = match net.peers.iter().find(|p| p.0 == from) {
+                    Some(p) => p.1,
+                    None => {
+                        let id = (1..=250u8).find(|i| !net.peers.iter().any(|p| p.1 == *i)).unwrap_or(250);
+                        net.peers.push((from, id, t));
+                        info!("net: player {} joined from {from}", id + 1);
+                        id
+                    }
+                };
+                let w = W::new(K_WELCOME).u32(seed.0).u8(id).u8(explore_requested() as u8);
+                if let Some(s) = &net.sock {
+                    let _ = s.send_to(&w.0, from);
+                }
+                continue;
+            }
+            match net.peers.iter_mut().find(|p| p.0 == from) {
+                Some(p) => p.2 = t,
+                // (Someone we'd given up on while their universe was still
+                // being built: their state says who they are; take them back.)
+                None if kind == K_STATE => {
+                    let Some(id) = bytes.get(5).copied() else { continue };
+                    if id == 0 || net.peers.iter().any(|p| p.1 == id) {
+                        continue;
+                    }
+                    info!("net: player {} is back from {from}", id + 1);
+                    net.peers.push((from, id, t));
+                }
+                None => continue,
+            }
+            // Pass it on to everyone else.
+            net.send_all(&bytes, Some(from));
+        }
+        match kind {
+            K_STATE => {
+                let (Some(id), Some(ship), Some(deck), Some(pos), Some(yaw), Some(mode), Some(sp), Some(ls)) = (r.u8(), r.u32(), r.u8(), r.v3(), r.f32(), r.u8(), r.u8(), r.u32()) else { continue };
+                if id == net.me || made.contains(&id) {
+                    continue;
+                }
+                // Where it stands: a deck of a ship, or the universe.
+                let parent = if ship == 0 { None } else { by_hash.get(&ship).map(|(e, _)| deck_of(*e, deck, &kids, &decks)) };
+                if let Some((e, mut rm)) = remotes.iter_mut().find(|(_, r)| r.id == id) {
+                    rm.goal = if ship == 0 { pos - origin.0 } else { pos };
+                    rm.yaw = yaw;
+                    rm.seen = t;
+                    rm.seated = mode == 1;
+                    if rm.anchor != (ship, deck) || rm.look != (sp, ls) {
+                        // Moved to another deck (or changed how they look): start again there.
+                        info!("net: player {} moved from {:?} to {:?}", id + 1, rm.anchor, (ship, deck));
+                        commands.entity(e).try_despawn();
+                    } else {
+                        continue;
+                    }
+                }
+                let at = if ship == 0 { pos - origin.0 } else { pos };
+                let Some(parent) = parent.or(if ship == 0 { Some(None) } else { None }) else { continue };
+                info!("net: player {} appears on {:?} at {at:.1?}", id + 1, (ship, deck));
+                made.push(id);
+                let who = spawn_avatar(&mut commands, &mut meshes, &mut materials, parent, at, yaw, sp, ls, seed.0);
+                commands.entity(who).insert(Remote { id, anchor: (ship, deck), goal: at, yaw, seen: t, seated: mode == 1, look: (sp, ls) });
+            }
+            K_SHIP => {
+                let (Some(_id), Some(h), Some(pos), Some(rot), Some(vel)) = (r.u8(), r.u32(), r.v3(), r.q(), r.v3()) else { continue };
+                let Some((e, _)) = by_hash.get(&h) else { continue };
+                // (Never fight the player for the ship they're flying.)
+                if flying.is_some_and(|f| f == *e || kids.get(*e).is_ok_and(|k| k.contains(&f))) {
+                    continue;
+                }
+                if let Ok((mut tf, mut ship)) = ships.get_mut(*e) {
+                    let at = pos - origin.0;
+                    // Snap if far off, else ease toward it (the rest is its velocity).
+                    tf.translation = if tf.translation.distance(at) > 30.0 { at } else { tf.translation.lerp(at, 0.5) };
+                    tf.rotation = tf.rotation.slerp(rot, 0.5);
+                    ship.vel = vel;
+                    ship.thrust = Vec3::ZERO;
+                    ship.rot_cmd = Vec3::ZERO;
+                    ship.ang_vel = Vec3::ZERO;
+                    commands.entity(*e).insert(RemoteDriven);
+                }
+            }
+            K_SHOT => {
+                let (Some(_id), Some(from_u), Some(rel), Some(carrier), Some(scale), Some(streak), Some(race), Some(heavy)) = (r.u8(), r.v3(), r.v3(), r.v3(), r.v3(), r.f32(), r.u8(), r.u8()) else { continue };
+                if let (Some(aa), Some(b)) = (&aa, &bullets) {
+                    arms::remote_shot(&mut commands, aa, b, from_u - origin.0, rel, carrier, scale, streak, arms::race_of_code(race), heavy != 0);
+                }
+            }
+            K_BEAM => {
+                let (Some(_id), Some(h), Some(k), Some(j), Some(off), Some(life)) = (r.u8(), r.u32(), r.u8(), r.u16(), r.v3(), r.f32()) else { continue };
+                if let (Some(aa), Some((e, race))) = (&aa, by_hash.get(&h)) {
+                    arms::remote_beam(&mut commands, aa, *e, k, j, off, life.min(3.0), race.map(|r| r.0).unwrap_or(crate::fleet::kit::Race::Human));
+                }
+            }
+            K_BYE => {
+                let Some(id) = r.u8() else { continue };
+                for (e, rm) in &remotes {
+                    if rm.id == id {
+                        commands.entity(e).try_despawn();
+                    }
+                }
+                if net.role == Role::Host {
+                    net.peers.retain(|p| p.1 != id);
+                }
+            }
+            _ => {}
+        }
+    }
+    // Gone quiet: gone.
+    for (e, rm) in &remotes {
+        if t - rm.seen > TIMEOUT {
+            info!("net: player {} went quiet", rm.id + 1);
+            commands.entity(e).try_despawn();
+        }
+    }
+    if net.role == Role::Host {
+        let before = net.peers.len();
+        net.peers.retain(|p| t - p.2 < TIMEOUT);
+        if net.peers.len() != before {
+            info!("net: a player timed out");
+        }
+    }
+    if net.role == Role::Client && net.heard > 0.0 && t - net.heard > TIMEOUT {
+        net.status = "LOST THE HOST".into();
+    }
+}
+
+/// (A race, wrapped so the map's type reads.)
+mod arms_race {
+    #[derive(Clone, Copy)]
+    pub struct R(pub crate::fleet::kit::Race);
+}
+
+/// A ship's `n`th deck (255: the ship itself is the deck).
+fn deck_of(ship: Entity, n: u8, kids: &Query<&Children>, decks: &Query<(), With<Deck>>) -> Option<Entity> {
+    if n == 255 {
+        return Some(ship);
+    }
+    kids.get(ship).ok()?.iter().filter(|k| decks.contains(*k)).nth(n as usize)
+}
+
+/// Which of its ship's decks this is (255 if the ship is the deck itself).
+fn deck_index(deck: Entity, ship: Entity, kids: &Query<&Children>, decks: &Query<(), With<Deck>>) -> u8 {
+    if deck == ship {
+        return 255;
+    }
+    kids.get(ship).ok().and_then(|k| k.iter().filter(|k| decks.contains(*k)).position(|k| k == deck)).map(|i| i as u8).unwrap_or(255)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_avatar(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, parent: Option<Entity>, at: Vec3, yaw: f32, species: u8, look: u32, universe: u32) -> Entity {
+    use crate::bazaar::Species;
+    let sp = match species {
+        1 => Species::Tessari,
+        2 => Species::Vorr,
+        3 | 5 => Species::Oruun,
+        4 => Species::Random(universe),
+        6 => Species::Silent,
+        _ => Species::Human,
+    };
+    // (spawn_person wants a deck: out in the open, a holder in the world.)
+    let holder = parent.unwrap_or_else(|| commands.spawn((Transform::default(), Visibility::default())).id());
+    let who = crate::bazaar::spawn_person(commands, meshes, materials, holder, sp, at, yaw, look as i32);
+    if parent.is_none() {
+        commands.entity(who).insert(ChildOf(holder));
+    }
+    who
+}
+
+/// A client that has just joined is put beside the host, wherever they
+/// are: on their deck, a step away.
+#[allow(clippy::type_complexity)]
+fn place_beside_host(
+    mut commands: Commands,
+    mut net: ResMut<Net>,
+    remotes: Query<(&Remote, &ChildOf, &Transform), Without<Player>>,
+    decks: Query<&Deck>,
+    mut player: Query<(Entity, &mut Transform, &mut Player)>,
+) {
+    if net.role != Role::Client || net.placed {
+        return;
+    }
+    let Some((rm, parent, rtf)) = remotes.iter().find(|(r, ..)| r.id == 0) else { return };
+    net.placed = true;
+    if rm.anchor.0 == 0 {
+        return;
+    }
+    let Ok(deck) = decks.get(parent.parent()) else { return };
+    // (Not into a fighter's one-seat cockpit: there's no room to stand.)
+    let room: f32 = deck.floors.iter().map(|f| f.size().x * f.size().y).sum();
+    if room < 25.0 {
+        net.status = format!("{} - THE HOST IS IN A ONE-SEAT CRAFT", net.status);
+        return;
+    }
+    let Ok((pe, mut tf, mut p)) = player.single_mut() else { return };
+    // A step to the host's side, on the floor if there's floor there.
+    let mut at = rtf.translation + rtf.rotation * Vec3::new(1.2, 0.0, 0.0);
+    if !deck.floors.iter().any(|f| f.contains(at.xz())) {
+        at = rtf.translation + rtf.rotation * Vec3::new(0.0, 0.0, 1.2);
+    }
+    at.y = rtf.translation.y;
+    p.mode = Mode::Walking;
+    tf.translation = at;
+    tf.rotation = Quat::IDENTITY;
+    commands.entity(pe).insert(ChildOf(parent.parent()));
+    net.status = format!("{} - BESIDE THE HOST", net.status);
+}
+
+/// Other players glide toward where they last said they were.
+fn avatars(time: Res<Time>, mut q: Query<(&Remote, &mut Transform)>, mut commands: Commands, seated: Query<(), With<crate::boarding::Seated>>, ids: Query<Entity, With<Remote>>) {
+    let k = (time.delta_secs() * 10.0).min(1.0);
+    for (rm, mut tf) in &mut q {
+        if tf.translation.distance(rm.goal) > 8.0 {
+            tf.translation = rm.goal;
+        } else {
+            tf.translation = tf.translation.lerp(rm.goal, k);
+        }
+        tf.rotation = tf.rotation.slerp(Quat::from_rotation_y(rm.yaw), k);
+    }
+    // At a helm: sitting at the controls.
+    for e in &ids {
+        if let Ok((rm, _)) = q.get(e) {
+            match (rm.seated, seated.contains(e)) {
+                (true, false) => {
+                    commands.entity(e).insert((crate::boarding::Seated, crate::boarding::Role::Pilot));
+                }
+                (false, true) => {
+                    commands.entity(e).remove::<(crate::boarding::Seated, crate::boarding::Role)>();
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn send(
+    time: Res<Time>,
+    mut net: ResMut<Net>,
+    look: Res<PlayerLook>,
+    origin: Res<crate::origin::Origin>,
+    player: Query<(&Player, &ChildOf, &GlobalTransform, &Transform)>,
+    is_ship: Query<(), With<Ship>>,
+    parents: Query<&ChildOf>,
+    ships: Query<(&Vessel, &GlobalTransform, &Ship, Option<&FleetEntry>)>,
+    kids: Query<&Children>,
+    decks: Query<(), With<Deck>>,
+    shots: Query<(&crate::projectile::Bullet, &Transform, &arms::Tracer), Added<arms::Tracer>>,
+    beams: Query<&arms::Beam, Added<arms::Beam>>,
+) {
+    if net.role == Role::Single || net.sock.is_none() {
+        return;
+    }
+    let Ok((p, parent, pgt, ptf)) = player.single() else { return };
+    let deck = parent.parent();
+    let ship = crate::player::vessel_of(deck, &is_ship, &parents);
+    let flying = ship.filter(|_| p.mode == Mode::Piloting);
+    // Every shot and beam from the ship we're flying goes out as it's fired.
+    if let Some(f) = flying {
+        let race = ships.get(f).ok().and_then(|s| s.3).map(|e| e.race).unwrap_or(crate::fleet::kit::Race::Human);
+        let carrier = ships.get(f).map(|s| s.2.vel).unwrap_or_default();
+        for (b, tf, tr) in &shots {
+            if b.shooter != Some(f) {
+                continue;
+            }
+            let w = W::new(K_SHOT).u8(net.me).v3(tf.translation + origin.0).v3(b.vel - carrier).v3(carrier).v3(tr.0).f32(tr.1).u8(arms::race_code(race)).u8(b.heavy as u8);
+            net.send_all(&w.0, None);
+        }
+        if let Ok((v, ..)) = ships.get(f) {
+            for bm in &beams {
+                if let Some((s, k, j, off, life)) = arms::beam_info(bm).filter(|i| i.0 == f) {
+                    let _ = s;
+                    let w = W::new(K_BEAM).u8(net.me).u32(name_hash(v.name)).u8(k).u16(j).v3(off).f32(life);
+                    net.send_all(&w.0, None);
+                }
+            }
+        }
+    }
+    let t = now(&time);
+    if t < net.next_send {
+        return;
+    }
+    net.next_send = t + 1.0 / RATE;
+    // Where we are: on a ship's deck (deck frame), or in the universe.
+    let (hash, di, pos) = match ship.and_then(|s| ships.get(s).ok().map(|v| (s, v.0))) {
+        Some((s, v)) => (name_hash(v.name), deck_index(deck, s, &kids, &decks), ptf.translation),
+        None => (0, 0, pgt.translation() + origin.0),
+    };
+    if std::env::var_os("BTF_NETLOG").is_some() {
+        info!("net: sending state as {} to {:?} ({} peers)", net.me, net.host, net.peers.len());
+    }
+    let w = W::new(K_STATE).u8(net.me).u32(hash).u8(di).v3(pos).f32(p.body_yaw).u8((p.mode == Mode::Piloting) as u8).u8(look.species).u32(look.seed);
+    net.send_all(&w.0, None);
+    // And the ship we're flying.
+    if let Some((v, gt, sh, _)) = flying.and_then(|f| ships.get(f).ok()) {
+        let (_, rot, tr) = gt.to_scale_rotation_translation();
+        let w = W::new(K_SHIP).u8(net.me).u32(name_hash(v.name)).v3(tr + origin.0).q(rot).v3(sh.vel);
+        net.send_all(&w.0, None);
+    }
+}
+
+/// Tell the others we're going.
+fn goodbye(mut exit: MessageReader<AppExit>, net: Res<Net>) {
+    if exit.read().next().is_some() && net.role != Role::Single {
+        net.send_all(&W::new(K_BYE).u8(net.me).0, None);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The network panel and the status line.
+
+#[derive(Resource)]
+pub struct Panel {
+    pub open: bool,
+    field: String,
+    note: String,
+}
+
+#[derive(Component)]
+struct PanelRoot;
+#[derive(Component)]
+struct PanelText;
+#[derive(Component)]
+struct StatusText;
+#[derive(Component, Clone, Copy)]
+enum PanelButton {
+    Single,
+    Host,
+    Join,
+}
+
+const AMBER: Color = Color::srgb(1.0, 0.68, 0.22);
+const AMBER_DIM: Color = Color::srgba(1.0, 0.68, 0.22, 0.55);
+const BUTTON: Color = Color::srgba(1.0, 0.68, 0.22, 0.08);
+const BUTTON_HOVER: Color = Color::srgba(1.0, 0.68, 0.22, 0.25);
+
+fn spawn_ui(mut commands: Commands) {
+    let button = |label: &str, b: PanelButton| {
+        (
+            Button,
+            b,
+            Node { width: px(220), height: px(34), justify_content: JustifyContent::Center, align_items: AlignItems::Center, border: UiRect::all(px(1)), ..default() },
+            BorderColor::all(AMBER_DIM),
+            BackgroundColor(BUTTON),
+            children![(Text::new(label), TextFont { font_size: 16.0, ..default() }, TextColor(AMBER))],
+        )
+    };
+    commands
+        .spawn((
+            PanelRoot,
+            Node { position_type: PositionType::Absolute, width: percent(100), height: percent(100), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() },
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55)),
+            GlobalZIndex(110),
+            Visibility::Hidden,
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Node { flex_direction: FlexDirection::Column, padding: UiRect::all(px(24)), row_gap: px(10), border: UiRect::all(px(1)), width: px(520), align_items: AlignItems::Center, ..default() },
+                BorderColor::all(AMBER_DIM),
+                BackgroundColor(Color::srgba(0.02, 0.02, 0.03, 0.94)),
+            ))
+            .with_children(|p| {
+                p.spawn((Text::new("BTF // PLAY"), TextFont { font_size: 26.0, ..default() }, TextColor(AMBER)));
+                p.spawn(button("SINGLE PLAYER", PanelButton::Single));
+                p.spawn(button("HOST A GAME", PanelButton::Host));
+                p.spawn((Text::new(""), TextFont { font_size: 16.0, ..default() }, TextColor(AMBER), PanelText, Node { margin: UiRect::vertical(px(6)), ..default() }));
+                p.spawn(button("JOIN THAT ADDRESS", PanelButton::Join));
+            });
+        });
+    commands.spawn((
+        Text::new(""),
+        TextFont { font_size: 14.0, ..default() },
+        TextColor(AMBER),
+        StatusText,
+        Node { position_type: PositionType::Absolute, top: px(6), left: percent(40), ..default() },
+        GlobalZIndex(90),
+    ));
+}
+
+/// Typing the address to join, and the panel's own keys.
+fn panel_input(mut panel: ResMut<Panel>, mut typed: MessageReader<KeyboardInput>, mut keys: ResMut<ButtonInput<KeyCode>>, mut menu: ResMut<crate::settings::Menu>) {
+    menu.net = panel.open;
+    if !panel.open {
+        typed.clear();
+        return;
+    }
+    for k in typed.read() {
+        if !k.state.is_pressed() {
+            continue;
+        }
+        match &k.logical_key {
+            bevy::input::keyboard::Key::Character(c) => {
+                for ch in c.chars() {
+                    if (ch.is_ascii_alphanumeric() || ".:-[]".contains(ch)) && panel.field.len() < 60 {
+                        panel.field.push(ch);
+                    }
+                }
+            }
+            bevy::input::keyboard::Key::Backspace => {
+                panel.field.pop();
+            }
+            _ => {}
+        }
+    }
+    // (The game sees no keys while it's up.)
+    keys.reset_all();
+}
+
+#[allow(clippy::type_complexity)]
+fn panel_ui(
+    mut panel: ResMut<Panel>,
+    mut net: ResMut<Net>,
+    mut menu: ResMut<crate::settings::Menu>,
+    mut root: Single<&mut Visibility, With<PanelRoot>>,
+    mut text: Single<&mut Text, With<PanelText>>,
+    mut buttons: Query<(&Interaction, &PanelButton, &mut BackgroundColor), Changed<Interaction>>,
+    mut exit: MessageWriter<AppExit>,
+    keys: Res<ButtonInput<KeyCode>>,
+) {
+    // The ESC menu's MULTIPLAYER button.
+    if std::mem::take(&mut menu.open_net) {
+        panel.open = true;
+        menu.open = false;
+    }
+    if std::mem::take(&mut menu.esc_net) {
+        panel.open = false;
+        menu.just_closed = true;
+    }
+    root.set_if_neq(if panel.open { Visibility::Inherited } else { Visibility::Hidden });
+    if !panel.open {
+        return;
+    }
+    let _ = keys;
+    let shown = format!("ADDRESS TO JOIN:  {}_\n{}", panel.field, panel.note);
+    if text.0 != shown {
+        text.0 = shown;
+    }
+    for (i, b, mut bg) in &mut buttons {
+        bg.0 = if *i == Interaction::None { BUTTON } else { BUTTON_HOVER };
+        if *i != Interaction::Pressed {
+            continue;
+        }
+        match b {
+            PanelButton::Single => panel.open = false,
+            PanelButton::Host => {
+                if net.role == Role::Host {
+                    panel.open = false;
+                    continue;
+                }
+                match open_host(PORT) {
+                    Ok(s) => {
+                        net.role = Role::Host;
+                        net.sock = Some(s);
+                        net.status = format!("HOSTING ON PORT {PORT}  ({})", local_addresses());
+                        panel.open = false;
+                    }
+                    Err(e) => panel.note = format!("COULD NOT HOST: {e}"),
+                }
+            }
+            PanelButton::Join => {
+                let addr = panel.field.trim().to_string();
+                if addr.is_empty() {
+                    panel.note = "TYPE THE HOST'S ADDRESS FIRST".into();
+                    continue;
+                }
+                // Joining builds the host's universe: start again on it.
+                let Ok(exe) = std::env::current_exe() else { continue };
+                let args: Vec<String> = std::env::args().skip(1).filter(|a| a != "--host").collect();
+                match std::process::Command::new(exe).args(args).arg("--join").arg(&addr).spawn() {
+                    Ok(_) => {
+                        exit.write(AppExit::Success);
+                    }
+                    Err(e) => panel.note = format!("COULD NOT RESTART TO JOIN: {e}"),
+                }
+            }
+        }
+    }
+}
+
+/// This machine's address, as others on the network would see it (best
+/// guess: the one a route out would use).
+fn local_addresses() -> String {
+    UdpSocket::bind(("0.0.0.0", 0))
+        .and_then(|s| {
+            s.connect(("192.0.2.1", 9))?;
+            s.local_addr()
+        })
+        .map(|a| a.ip().to_string())
+        .unwrap_or_else(|_| "?".into())
+}
+
+fn status_ui(net: Res<Net>, mut text: Single<&mut Text, With<StatusText>>, remotes: Query<&Remote>) {
+    let s = match net.role {
+        Role::Single if net.status.is_empty() => String::new(),
+        Role::Single => net.status.clone(),
+        Role::Host => format!("{}  //  {} JOINED", net.status, net.peers.len()),
+        Role::Client => format!("{}  //  {} OTHERS HERE", net.status, remotes.iter().count()),
+    };
+    if text.0 != s {
+        text.0 = s;
+    }
+}

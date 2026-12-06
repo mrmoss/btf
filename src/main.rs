@@ -56,6 +56,7 @@ mod sculpt;
 mod station;
 mod textures;
 mod trex;
+mod net;
 mod universe;
 mod world;
 mod worlds;
@@ -79,10 +80,12 @@ pub fn assets_dir() -> std::path::PathBuf {
 }
 
 fn main() {
-    if cfg!(not(feature = "explorer")) && std::env::args().any(|a| a == "--explore") {
+    if cfg!(not(feature = "explorer")) && net::explore_requested() {
         eprintln!("--explore needs the ship explorer: cargo run --release --features explorer -- --explore");
     }
     // The saved graphics settings (ESC in game), so the window opens as they say.
+    // Hosting, or joining a host (which takes on the host's universe).
+    net::prepare();
     let settings = settings::Settings::load();
     let mut app = App::new();
     app
@@ -139,6 +142,7 @@ fn main() {
         .add_plugins(sculpt::SculptPlugin)
         .add_plugins((limbs::LimbsPlugin, wander::WanderPlugin, ixil::IxilPlugin))
         .add_plugins(fleet::FleetPlugin)
+        .add_plugins(net::NetPlugin)
         .add_plugins(critters::CrittersPlugin)
         .add_plugins(skins::SkinsPlugin)
         .add_plugins(customize::CustomizePlugin)

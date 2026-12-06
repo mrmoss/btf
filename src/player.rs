@@ -408,7 +408,7 @@ pub(crate) fn cursor_grab(
     // Anything on screen you work with the mouse: the settings menu (ESC),
     // the explorer's overview (F1) and blueprint (F2). While one is up the
     // mouse is free; when the last one goes, it's taken back.
-    let panel = menu.open || controls.overview || controls.blueprint;
+    let panel = menu.open || menu.net || controls.overview || controls.blueprint;
     let closed = *was_panel && !panel;
     *was_panel = panel;
     // (Test scripts otherwise keep whatever grab they set.)

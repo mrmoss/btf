@@ -45,7 +45,7 @@ pub struct ExplorerPlugin;
 
 impl Plugin for ExplorerPlugin {
     fn build(&self, app: &mut App) {
-        if !std::env::args().any(|a| a == "--explore") {
+        if !crate::net::explore_requested() {
             return;
         }
         app.init_resource::<Ex>()
@@ -321,7 +321,9 @@ fn input(
 ) {
     if !*started {
         *started = true;
-        set_overview(true, &mut ex, &mut controls, &mut cursor);
+        // (Joining someone's test mode: you start beside them, in your own
+        // eyes, not in the overview.)
+        set_overview(std::env::var_os("BTF_NET_EXPLORE").is_none(), &mut ex, &mut controls, &mut cursor);
     }
     // (ESC put the blueprint away.)
     if controls.close_blueprint {

@@ -432,7 +432,7 @@ impl Defence {
 }
 
 #[derive(Resource)]
-struct ArmsAssets {
+pub(crate) struct ArmsAssets {
     round: [Handle<StandardMaterial>; 7],
     heavy: [Handle<StandardMaterial>; 7],
     veil: Handle<StandardMaterial>,
@@ -2014,4 +2014,56 @@ fn target_mark(
         }
         None => *vis = Visibility::Hidden,
     }
+}
+
+// ---------------------------------------------------------------------------
+// For the network: what a beam is, and shots and beams fired elsewhere.
+
+/// A beam's ship, its gun (0 turret, 1 launcher, 2 third; and which), where
+/// on the gun, and how long it lasts.
+pub(crate) fn beam_info(b: &Beam) -> Option<(Entity, u8, u16, Vec3, f32)> {
+    let (g, off) = b.gun?;
+    let (k, j) = match g {
+        GunRef::Turret(j) => (0, j as u16),
+        GunRef::Launcher => (1, 0),
+        GunRef::Third => (2, 0),
+    };
+    Some((b.ship, k, j, off, b.life))
+}
+
+/// A beam another player fired, from the same gun on our copy of the ship.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn remote_beam(commands: &mut Commands, aa: &ArmsAssets, ship: Entity, kind: u8, j: u16, off: Vec3, life: f32, race: Race) {
+    let g = match kind {
+        0 => GunRef::Turret(j as usize),
+        1 => GunRef::Launcher,
+        _ => GunRef::Third,
+    };
+    let mat = if race == Race::Human { aa.laser.clone() } else { aa.round[idx(race)].clone() };
+    commands.spawn((
+        Mesh3d(aa.beam.clone()),
+        MeshMaterial3d(mat),
+        Transform::from_scale(Vec3::ZERO),
+        NotShadowCaster,
+        Beam { ship, gun: Some((g, off)), muzzle: Vec3::ZERO, dir: Vec3::NEG_Z, t: 0.0, life, tick: 0.0, spot: None },
+        ChildOf(ship),
+    ));
+}
+
+/// A shot another player fired: seen, harmless (their side deals the
+/// damage).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn remote_shot(commands: &mut Commands, aa: &ArmsAssets, bullets: &BulletAssets, from: Vec3, rel: Vec3, carrier: Vec3, scale: Vec3, streak: f32, race: Race, heavy: bool) {
+    let speed = rel.length();
+    let dir = rel.normalize_or(Vec3::NEG_Z);
+    let b = fire_carried(commands, bullets, None, from, rel, carrier, 0.0, None, heavy);
+    commands.entity(b).insert((MeshMaterial3d(aa.round[idx(race)].clone()), Transform::from_translation(from).looking_to(dir, if dir.y.abs() > 0.9 { Vec3::X } else { Vec3::Y }).with_scale(scale), Tracer(scale, streak, speed)));
+}
+
+/// A race as a number, and back (for the network).
+pub(crate) fn race_code(r: Race) -> u8 {
+    idx(r) as u8
+}
+pub(crate) fn race_of_code(c: u8) -> Race {
+    [Race::Human, Race::Tessari, Race::Vorr, Race::Ixil, Race::Oruun, Race::Ancient, Race::Silent][(c as usize).min(6)]
 }

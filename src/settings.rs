@@ -621,6 +621,12 @@ pub struct Menu {
     pub just_closed: bool,
     /// An ESC from a test script (its keys come too late in the frame).
     pub esc: bool,
+    /// The network panel is up (see net.rs).
+    pub net: bool,
+    /// MULTIPLAYER was clicked: the network panel should open.
+    pub open_net: bool,
+    /// ESC with the network panel up: close it.
+    pub esc_net: bool,
 }
 
 #[derive(Component)]
@@ -780,6 +786,7 @@ enum MenuButton {
     Step(Row, i32),
     Resume,
     Defaults,
+    Multiplayer,
     Quit,
 }
 
@@ -857,9 +864,10 @@ fn spawn_menu(mut commands: Commands) {
                 panel
                     .spawn(Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::SpaceBetween, ..default() })
                     .with_children(|b| {
-                        b.spawn(button("RESUME  [ESC]", MenuButton::Resume, 180.0));
-                        b.spawn(button("DEFAULTS", MenuButton::Defaults, 180.0));
-                        b.spawn(button("QUIT GAME", MenuButton::Quit, 180.0));
+                        b.spawn(button("RESUME  [ESC]", MenuButton::Resume, 160.0));
+                        b.spawn(button("DEFAULTS", MenuButton::Defaults, 130.0));
+                        b.spawn(button("MULTIPLAYER", MenuButton::Multiplayer, 130.0));
+                        b.spawn(button("QUIT GAME", MenuButton::Quit, 130.0));
                     });
             });
         });
@@ -883,6 +891,9 @@ fn toggle_menu(
         if menu.open {
             menu.open = false;
             menu.just_closed = true;
+        } else if menu.net {
+            // (The network panel closes itself: see net.rs.)
+            menu.esc_net = true;
         } else if controls.customize {
             controls.customize = false;
         } else if let Some(s) = shop.as_mut().filter(|s| s.open.is_some()) {
@@ -926,6 +937,9 @@ fn click(
                 if *settings != keep {
                     *settings = keep;
                 }
+            }
+            MenuButton::Multiplayer => {
+                menu.open_net = true;
             }
             MenuButton::Quit => {
                 exit.write(AppExit::Success);
