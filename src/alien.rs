@@ -90,7 +90,7 @@ impl Morph {
         Self {
             key: 100 + variant % 3,
             // Tall and slender: long legs and arms, a narrow trunk.
-            head: 0.97,
+            head: 1.02,
             chest: 0.88,
             arms: 1.08,
             legs: 1.1,
@@ -115,41 +115,68 @@ impl Morph {
         }
     }
 
-    /// Heavy-worlders: broad, ochre, spotted, tusked, brow-plated.
+    /// The Vorr: tall, lean hunters with a long, low, crested skull, a short
+    /// blunt muzzle and frilled temples; brick-red scaled hide, three thick
+    /// clawed digits, and they walk high on their toes.
     pub fn vorr(variant: u32) -> Self {
         Self {
             key: 200 + variant % 2,
-            // Short and heavy: stubby legs, a deep chest, a belly.
-            head: 1.06,
-            chest: 1.1,
-            arms: 1.0,
-            legs: 0.88,
-            hands: 1.2,
-            skin: Color::srgb(0.58, 0.38, 0.2),
-            pattern: Pattern::Spots,
-            pattern_color: Color::srgb(0.28, 0.16, 0.08),
-            gloss: 0.1,
+            head: 1.02,
+            chest: 1.02,
+            arms: 1.06,
+            legs: 1.06,
+            hands: 1.12,
+            skin: Color::srgb(0.55, 0.3, 0.22),
+            pattern: Pattern::Scales,
+            pattern_color: Color::srgb(0.3, 0.14, 0.1),
+            gloss: 0.35,
             cloth_hue: if variant % 2 == 0 { -20.0 } else { 40.0 },
-            // Mottled spotted hide; the brow shelf and banded crown are
-            // sculpted into the head itself.
             extras: Vec::new(),
-            girth: 1.38,
+            girth: 1.02,
             arms4: false,
-            neck: 0.92,
+            neck: 1.2,
             tail: None,
             face: crate::sculpt::Face::Vorr,
-            // Three huge blunt digits, broad feet.
             fingers3: true,
-            finger: 1.4,
-            feet: 1.35,
+            finger: 1.25,
+            feet: 1.1,
+            digitigrade: true,
+        }
+    }
+
+    /// The Oruun (the Wheelborn): tall and unhurried, violet-skinned and
+    /// darker-mottled, a high dome swept back over ridged brows and a ridged
+    /// nose; patient walkers, slow to move.
+    pub fn oruun(variant: u32) -> Self {
+        Self {
+            key: 400 + variant % 2,
+            head: 1.03,
+            chest: 0.94,
+            arms: 1.04,
+            legs: 1.04,
+            hands: 1.08,
+            skin: Color::srgb(0.42, 0.3, 0.55),
+            pattern: Pattern::Spots,
+            pattern_color: Color::srgb(0.26, 0.17, 0.38),
+            gloss: 0.25,
+            cloth_hue: if variant % 2 == 0 { 0.0 } else { 160.0 },
+            extras: Vec::new(),
+            girth: 0.95,
+            arms4: false,
+            neck: 1.08,
+            tail: None,
+            face: crate::sculpt::Face::Oruun,
+            fingers3: false,
+            finger: 1.15,
+            feet: 1.0,
             digitigrade: false,
         }
     }
 
-    /// The Oruun (the Wheelborn): chitin-skinned and four-armed, with a
-    /// mantis head of great dark eyes; matte, earthy green hide, and short,
-    /// thick-thighed legs on wide flat feet: patient walkers, slow to move.
-    pub fn oruun(variant: u32) -> Self {
+    /// The Silent, makers of the green sphere: chitin-skinned and
+    /// four-armed, with a mantis head of great dark eyes; matte, earthy green
+    /// hide, and short, thick-thighed legs on wide flat feet.
+    pub fn silent(variant: u32) -> Self {
         Self {
             key: 300 + variant % 2,
             head: 1.08,
@@ -165,12 +192,11 @@ impl Morph {
             // Huge dark eyes in a sculpted mantis head; a second pair of
             // arms, rigged and animated (limbs.rs).
             extras: vec![Extra::GlowEyes(Color::srgb(0.02, 0.025, 0.03))],
-            // (Heavy in the hips and thighs.)
             girth: 1.25,
             arms4: true,
             neck: 1.1,
             tail: None,
-            face: crate::sculpt::Face::Oruun,
+            face: crate::sculpt::Face::Silent,
             fingers3: true,
             finger: 1.4,
             feet: 1.4,
@@ -178,10 +204,10 @@ impl Morph {
         }
     }
 
-    /// The Silent, makers of the green sphere: tall, gaunt and long-necked,
-    /// obsidian hide veined with green, arms to the knee, a great smooth
-    /// mask of a face, thin slits of green light for eyes.
-    pub fn silent(variant: u32) -> Self {
+    /// The Ixil: tall, gaunt and long-necked, obsidian hide veined with
+    /// green, arms to the knee, a great smooth mask of a face, thin slits of
+    /// green light for eyes. They stand very straight.
+    pub fn ixil(variant: u32) -> Self {
         Self {
             // (The slender body, the sealed suit cut: see rig.rs / clothes.rs.)
             key: 200_000 + (variant % 2) * 4,
@@ -200,8 +226,7 @@ impl Morph {
             arms4: false,
             neck: 1.35,
             tail: None,
-            face: crate::sculpt::Face::Silent,
-            // Long spindly fingers, arms that hang to the knee.
+            face: crate::sculpt::Face::Ixil,
             fingers3: false,
             finger: 1.6,
             feet: 0.8,
@@ -314,18 +339,6 @@ impl Morph {
             _ => return None,
         })
     }
-}
-
-/// A made-up species name from a seed: two or three syllables.
-pub fn species_name(seed: u32) -> String {
-    const A: [&str; 16] = ["Kesh", "Vael", "Oru", "Thrax", "Ilu", "Zan", "Mor", "Quel", "Ryss", "Ath", "Gul", "Sei", "Brak", "Nym", "Ost", "Yrr"];
-    const B: [&str; 12] = ["ari", "en", "oth", "ix", "una", "esh", "ar", "ul", "ai", "ok", "ith", "ae"];
-    let r = |k: i32| (hash3(seed as i32, k, 3, 77) * 1000.0) as usize;
-    let mut s = format!("{}{}", A[r(0) % A.len()], B[r(1) % B.len()]);
-    if r(2) % 3 == 0 {
-        s += &format!("'{}", B[r(3) % B.len()]);
-    }
-    s.to_uppercase()
 }
 
 /// This universe's random seed (a new one each run, or BTF_SEED=<n>).

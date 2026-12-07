@@ -66,6 +66,13 @@ pub enum Kind {
     Hangar,
     /// A flight deck whose craft are real ones, parked by the ship's builder.
     FlightDeck,
+    /// A station's high street (a hall): shopfronts down both walls, trees
+    /// and benches down the middle, people.
+    Promenade,
+    /// A shop (a side room): a counter, shelves of goods, a shopkeeper.
+    Shop,
+    /// A park (a hall): trees, lawns, a pond, benches, paths.
+    Park,
     Empty,
 }
 
@@ -860,7 +867,7 @@ fn spawn_crew(cx: &mut Ctx, kit: &Kit, spec: &Spec, out: &Built) {
         Race::Ixil => Species::Ixil,
         // The Wheelborn.
         Race::Oruun => Species::Oruun,
-        Race::Ancient => Species::Random(spec.seed),
+        Race::Ancient => Species::Silent,
         // (The sphere's own crew: whatever they are, nothing like a person.)
         Race::Silent => Species::Silent,
     };
@@ -885,9 +892,25 @@ fn spawn_crew(cx: &mut Ctx, kit: &Kit, spec: &Spec, out: &Built) {
         if std::env::var("BTF_POSTS").is_ok_and(|v| v == spec.name) {
             println!("POST {} level {} {:?} at {:?} yaw {:.2}", spec.name, p.level, p.role.title(), p.at, p.yaw);
         }
-        let who = crate::bazaar::spawn_person(cx.c, cx.meshes, cx.materials, out.levels[p.level], species(k), p.at, p.yaw, spec.seed as i32 * 37 + k as i32);
-        cx.c.entity(who).insert((p.role, crate::gear::Scannable::new(p.role.title(), "Ship's crew, going about their work.", 1.2)));
-        if p.seated {
+        // Shopkeepers and residents: anyone at all (a station is a crossroads),
+        // mostly its own people. (Never the Silent.)
+        let townsfolk = matches!(p.role, Role::Vendor | Role::Resident);
+        let sp = if townsfolk {
+            let h = crate::textures::hash3(spec.seed as i32, k as i32, 77, 5);
+            if h < 0.55 { species(k) } else { [Species::Human, Species::Tessari, Species::Vorr, Species::Ixil, Species::Oruun][((h - 0.55) / 0.45 * 5.0) as usize % 5] }
+        } else {
+            species(k)
+        };
+        let who = crate::bazaar::spawn_person(cx.c, cx.meshes, cx.materials, out.levels[p.level], sp, p.at, p.yaw, spec.seed as i32 * 37 + k as i32);
+        let blurb = match p.role {
+            Role::Vendor => "Behind the counter. Happy to sell you something.",
+            Role::Resident => "Lives here. Out and about.",
+            _ => "Ship's crew, going about their work.",
+        };
+        cx.c.entity(who).insert((p.role, crate::gear::Scannable::new(p.role.title(), blurb, 1.2)));
+        // (The Ixil don't sit: they stand at their posts.)
+        let seated = p.seated && sp != Species::Ixil;
+        if seated {
             cx.c.entity(who).insert(crate::boarding::Seated);
         }
         if p.role == Role::Pilot {
@@ -895,8 +918,9 @@ fn spawn_crew(cx: &mut Ctx, kit: &Kit, spec: &Spec, out: &Built) {
         }
         // Some of the crew don't stay put: off round the ship now and then,
         // and back to their post.
-        let roam = (spec.seed as usize + k * 5) % 3 == 0;
-        if roam && !p.seated && rank(p.role) > 0 && kit.race != Race::Silent {
+        // (Residents are out walking more often than not.)
+        let roam = (spec.seed as usize + k * 5) % 3 == 0 || (p.role == Role::Resident && k % 3 != 1);
+        if roam && !seated && rank(p.role) > 0 && kit.race != Race::Silent {
             cx.c.entity(who).insert(crate::wander::Walker::crew(p.at, p.yaw, spec.seed.wrapping_mul(31).wrapping_add(k as u32)));
         }
     }

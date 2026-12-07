@@ -270,8 +270,8 @@ fn spawn_body(commands: &mut Commands, player: Entity, meshes: &mut Assets<Mesh>
 #[derive(Resource, Clone, Copy, PartialEq, Debug, Default)]
 pub struct PlayerLook {
     pub seed: u32,
-    /// 0 human, 1 Tessari, 2 Vorr, 3 Ixil, 4 an uncatalogued species, 5 Oruun,
-    /// 6 Silent.
+    /// 0 human, 1 Tessari, 2 Vorr, 3 Ixil, 5 Oruun, 6 Silent (4, once an
+    /// uncatalogued species, is no longer used).
     pub species: u8,
     /// Which uncatalogued species (0 = this universe's own): each has its
     /// own head shape and colouring.
@@ -293,13 +293,11 @@ pub struct PlayerLook {
 }
 
 impl PlayerLook {
-    pub fn morph(&self, universe: u32) -> crate::alien::Morph {
+    pub fn morph(&self, _universe: u32) -> crate::alien::Morph {
         let mut m = match self.species {
             1 => crate::alien::Morph::tessari(self.seed),
             2 => crate::alien::Morph::vorr(self.seed),
-            // (The Ixil aren't built like people at all: you can't be one.)
-            3 => crate::alien::Morph::oruun(self.seed),
-            4 => crate::alien::Morph::random(self.unknown_seed(universe)),
+            3 => crate::alien::Morph::ixil(self.seed),
             5 => crate::alien::Morph::oruun(self.seed),
             6 => crate::alien::Morph::silent(self.seed),
             _ => {
@@ -314,10 +312,6 @@ impl PlayerLook {
             _ => {}
         }
         m
-    }
-    /// The uncatalogued species' seed (variant 0 is this universe's own).
-    pub fn unknown_seed(&self, universe: u32) -> u32 {
-        universe.wrapping_mul(2654435761).wrapping_add((self.variant as u32).wrapping_mul(0x9E37_79B9))
     }
     pub fn species_name(&self) -> &'static str {
         ["HUMAN", "TESSARI", "VORR", "IXIL", "UNKNOWN SPECIES", "ORUUN", "SILENT"][self.species as usize % 7]
@@ -368,7 +362,7 @@ fn change_body(
         let s = seed.0 ^ rolls.wrapping_mul(0x9E3779B9);
         let r = |k: i32| crate::textures::hash3(s as i32, k, 5, 5);
         look.seed = s;
-        look.species = if r(1) < 0.5 { 0 } else { [1u8, 2, 5, 6][(r(2) * 4.0) as usize % 4] };
+        look.species = if r(1) < 0.5 { 0 } else { [1u8, 2, 3, 5, 6][(r(2) * 5.0) as usize % 5] };
         *body_type = [BodyType::Male, BodyType::Female, BodyType::Androgynous][(r(3) * 3.0) as usize % 3];
         for e in &body {
             commands.entity(e).despawn();

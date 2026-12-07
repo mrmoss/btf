@@ -189,8 +189,10 @@ pub type Pose = Vec<(Joint, Quat)>;
 #[derive(Clone, Copy)]
 pub struct Parts {
     pub root: Entity,
+    #[allow(dead_code)]
     pub pelvis: Entity,
     pub spine: Entity,
+    #[allow(dead_code)]
     pub neck: Entity,
 }
 

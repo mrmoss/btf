@@ -36,7 +36,7 @@ impl Plugin for SettingsPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Settings::load())
             .init_resource::<Menu>()
-            .add_systems(Startup, spawn_menu)
+            .add_systems(Startup, (gpu_defaults, spawn_menu))
             .add_systems(
                 Update,
                 (
@@ -120,6 +120,26 @@ impl Default for Settings {
             render_scale: 100,
             sharpen: 2,
         }
+    }
+}
+
+/// Which GPU we're on, in the log; and on Intel graphics (Arc, or built
+/// in) or any integrated GPU, a lighter start the first time the game runs
+/// (no settings saved yet): FXAA for MSAA, medium shadows, 75% render
+/// scale. BTF_LOWSPEC=1 asks for the same on any GPU, every run.
+fn gpu_defaults(adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>, mut settings: ResMut<Settings>) {
+    let Some(a) = adapter else { return };
+    let a = &a.0;
+    info!("GPU: {} ({:?}, {:?}) driver {} {}", a.name, a.device_type, a.backend, a.driver, a.driver_info);
+    let intel = a.vendor == 0x8086 || a.name.to_lowercase().contains("intel");
+    let integrated = format!("{:?}", a.device_type) == "IntegratedGpu";
+    let first = !test_run() && std::env::var_os("BTF_SETTINGS").is_none() && config_path().is_some_and(|p| !p.exists());
+    let forced = std::env::var("BTF_LOWSPEC").is_ok_and(|v| v != "0");
+    if forced || (first && (intel || integrated)) {
+        info!("GPU: lighter defaults (FXAA, medium shadows, 75% render scale): change them in ESC > settings");
+        settings.aa = Aa::Fxaa;
+        settings.shadows = settings.shadows.min(Shadows::Medium);
+        settings.render_scale = settings.render_scale.min(75);
     }
 }
 

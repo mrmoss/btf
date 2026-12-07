@@ -137,6 +137,7 @@ fn post(out: &mut Built, g: &Geo, at: Vec3, yaw: f32, role: Role) {
 fn sit(out: &mut Built, g: &Geo, at: Vec3, yaw: f32, role: Role) {
     let fwd = Quat::from_rotation_y(yaw) * Vec3::NEG_Z;
     out.posts.push(Post { level: g.level, at: at + fwd * crate::boarding::SEAT_REACH, yaw, role, seated: true });
+    // (The Ixil stand at their posts: see plan.rs.)
 }
 
 // ---------------------------------------------------------------------------
@@ -291,6 +292,9 @@ pub(crate) fn room(b: &mut Builder, env: &Env, kind: Kind, g: &Geo, out: &mut Bu
         Kind::Seats => seats(b, env, g, out),
         Kind::Hangar => hangar(b, env, g, out, false),
         Kind::FlightDeck => hangar(b, env, g, out, true),
+        Kind::Promenade => promenade(b, env, g, out),
+        Kind::Shop => shop(b, env, g, out),
+        Kind::Park => park(b, env, g, out),
         Kind::Empty | Kind::Stairs | Kind::StairsTop => {}
     }
     if env.station && env.helm && b.deck.chairs.is_empty() && matches!(kind, Kind::Ops | Kind::Machine) {
@@ -419,7 +423,23 @@ fn seat(b: &mut Builder, env: &Env, at: Vec3, yaw: f32) {
                 bx(b, at, yaw, Vec3::new(s * 0.38, 1.6, 0.3), Vec3::new(0.08, 0.4, 0.1), &k.accent, false);
             }
         }
-        Race::Ixil | Race::Silent => {
+        Race::Ixil => {
+            // The Ixil don't sit: they stand, tall and very straight, and
+            // lean back at rest against a tilted, padded board as high as
+            // their shoulders, a rail at hand height either side.
+            let rot = Quat::from_rotation_y(yaw);
+            b.mesh(
+                Cuboid::new(0.5, 1.5, 0.12),
+                &k.style.trim,
+                Transform::from_translation(at + rot * Vec3::new(0.0, 1.05, 0.42)).with_rotation(rot * Quat::from_rotation_x(-0.16)),
+            );
+            bx(b, at, yaw, Vec3::new(0.0, 0.15, 0.5), Vec3::new(0.3, 0.3, 0.3), &k.style.trim, false);
+            for s in [-1.0f32, 1.0] {
+                bx(b, at, yaw, Vec3::new(s * 0.36, 1.1, 0.25), Vec3::new(0.05, 0.05, 0.45), &k.accent, false);
+                bx(b, at, yaw, Vec3::new(s * 0.36, 0.55, 0.45), Vec3::new(0.05, 1.1, 0.05), &k.accent, false);
+            }
+        }
+        Race::Silent => {
             b.mesh(Sphere::new(0.45).mesh().ico(2).unwrap(), &k.style.trim, Transform::from_translation(at + Vec3::Y * 0.3).with_scale(Vec3::new(1.0, 0.6, 1.0)));
             bx(b, at, yaw, Vec3::new(0.0, 0.9, 0.35), Vec3::new(0.7, 1.4, 0.2), &k.style.trim, false);
         }
@@ -1193,11 +1213,9 @@ fn shrine(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built) {
     let r = (g.w().min(g.l()) * 0.22).clamp(1.0, 4.0);
     b.mesh(Cylinder::new(r + 0.3, 0.3), &k.metal, Transform::from_translation(at + Vec3::Y * 0.15));
     b.mesh(Cylinder::new(r, 0.02), &k.water, Transform::from_translation(at + Vec3::Y * 0.3));
-    // The pool's rim is a low step: you can stand on it, and in the pool.
-    let rr = r + 0.3;
-    for (hx, hz) in [(0.92, 0.38), (0.38, 0.92), (0.72, 0.72)] {
-        b.collide(at - Vec3::new(rr * hx, 0.0, rr * hz), at + Vec3::new(rr * hx, 0.3, rr * hz));
-    }
+    // You walk round the pool, not through it (wading, your feet were
+    // under its surface, which reads as the floor).
+    b.deck.circles.push((at.xz(), r + 0.3));
     let orb = k.floor_glow.clone();
     let e = b.mesh(Sphere::new(0.35).mesh().ico(3).unwrap(), &orb, Transform::from_translation(at + Vec3::Y * (g.h * 0.45).min(5.0)));
     b.c.entity(e).insert(NotShadowCaster);
@@ -1467,4 +1485,253 @@ fn hangar(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built, deck: bool) {
     }
     post(out, g, Vec3::new(c.x, 0.0, g.z1 - 4.0), face(Vec2::NEG_Y), Role::Pilot);
     post(out, g, Vec3::new(c.x - (g.w() * 0.3), 0.0, (g.z0 + g.z1) * 0.5), face(Vec2::X), Role::Engineer);
+}
+
+// ---------------------------------------------------------------------------
+// Where people live: promenades, shops, parks
+// ---------------------------------------------------------------------------
+
+/// A tree (or what grows for this race in its place), standing at `at`
+/// (the soil's surface), about `h` tall.
+fn tree(b: &mut Builder, env: &Env, at: Vec3, h: f32, seed: u32, i: i32) {
+    let k = env.kit;
+    let j = |n: i32| rnd(seed, i * 17 + n);
+    let h = h * (0.8 + 0.35 * j(0));
+    match k.race {
+        Race::Tessari => {
+            // Tall and slender, pale-barked, feathery crowns, pale glowing seed-heads.
+            b.mesh(Cylinder::new(0.09, h * 0.85), &k.style.trim, Transform::from_translation(at + Vec3::Y * h * 0.42));
+            for n in 0..5 {
+                let a = n as f32 * 1.26 + j(1) * TAU;
+                let d = Vec3::new(a.cos(), 0.0, a.sin());
+                let base = at + Vec3::Y * (h * (0.55 + 0.08 * n as f32));
+                b.mesh(Sphere::new(0.5).mesh().ico(1).unwrap(), &k.plant, Transform::from_translation(base + d * 0.45).with_scale(Vec3::new(0.7, 1.6, 0.7)));
+            }
+            let e = b.mesh(Sphere::new(0.1), &k.floor_glow, Transform::from_translation(at + Vec3::Y * (h + 0.1)));
+            glow(b, e);
+        }
+        Race::Vorr => {
+            // Squat, thick-trunked, a broad flat crown: a hot world's shade tree.
+            b.mesh(Cylinder::new(0.28, h * 0.5), &k.soil, Transform::from_translation(at + Vec3::Y * h * 0.25));
+            let crown = (h * 0.4).clamp(1.2, 2.4);
+            b.mesh(Sphere::new(1.0).mesh().ico(2).unwrap(), &k.plant, Transform::from_translation(at + Vec3::Y * h * 0.58).with_scale(Vec3::new(crown, crown * 0.3, crown)));
+        }
+        Race::Ixil | Race::Silent => {
+            // Fungal stalks under softly glowing caps.
+            for n in 0..3 {
+                let a = n as f32 * 2.1 + j(2) * TAU;
+                let p = at + Vec3::new(a.cos(), 0.0, a.sin()) * if n == 0 { 0.0 } else { 0.45 };
+                let hh = h * if n == 0 { 1.0 } else { 0.55 };
+                b.mesh(Cylinder::new(0.07, hh), &k.style.trim, Transform::from_translation(p + Vec3::Y * hh * 0.5));
+                let e = b.mesh(Sphere::new(0.5).mesh().ico(2).unwrap(), &k.floor_glow, Transform::from_translation(p + Vec3::Y * hh).with_scale(Vec3::new(1.0, 0.35, 1.0) * if n == 0 { 1.2 } else { 0.7 }));
+                glow(b, e);
+            }
+        }
+        _ => {
+            // A trunk and a round, leafy crown.
+            b.mesh(Cylinder::new(0.14, h * 0.6), &k.soil, Transform::from_translation(at + Vec3::Y * h * 0.3));
+            let crown = (h * 0.28).clamp(0.9, 1.8);
+            for n in 0..5 {
+                let a = n as f32 * 1.3 + j(3) * TAU;
+                let p = at + Vec3::Y * (h * 0.66 + 0.12 * n as f32 * crown) + Vec3::new(a.cos(), 0.0, a.sin()) * if n == 0 { 0.0 } else { crown * 0.6 };
+                b.mesh(Sphere::new(crown * (1.0 - 0.12 * n as f32)).mesh().ico(2).unwrap(), &k.plant, Transform::from_translation(p).with_scale(Vec3::new(1.0, 0.8, 1.0)));
+            }
+        }
+    }
+}
+
+/// A bench at `at`, facing `dir`: someone may be sitting on it. (The Ixil
+/// don't sit: a lean-rail instead.)
+fn bench(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built, at: Vec3, dir: Vec2, k_: i32) {
+    let k = env.kit;
+    let yaw = yaw_to(dir);
+    if k.race == Race::Ixil {
+        bx(b, at, yaw, Vec3::new(0.0, 1.05, -0.15), Vec3::new(1.6, 0.08, 0.12), &k.accent, false);
+        for s in [-0.7f32, 0.7] {
+            bx(b, at, yaw, Vec3::new(s, 0.52, -0.15), Vec3::new(0.06, 1.05, 0.06), &k.accent, true);
+        }
+        if rnd(g.seed, 300 + k_) < 0.35 {
+            post(out, g, at + Vec3::new(dir.x, 0.0, dir.y) * 0.25, face(dir), Role::Resident);
+        }
+        return;
+    }
+    // A plain slab on a solid base, a low back.
+    bx(b, at, yaw, Vec3::new(0.0, 0.22, 0.0), Vec3::new(1.6, 0.44, 0.42), &k.style.trim, true);
+    bx(b, at, yaw, Vec3::new(0.0, 0.46, 0.0), Vec3::new(1.7, 0.05, 0.48), &k.fabric, false);
+    bx(b, at, yaw, Vec3::new(0.0, 0.72, -0.22), Vec3::new(1.7, 0.5, 0.06), &k.style.trim, false);
+    if rnd(g.seed, 300 + k_) < 0.3 {
+        sit(out, g, at, face(dir), Role::Resident);
+    }
+}
+
+/// A lamp post, lit (every other one with a real light).
+fn lamp_post(b: &mut Builder, env: &Env, at: Vec3, h: f32, light: bool) {
+    let k = env.kit;
+    let h = h.clamp(2.6, 4.2);
+    b.mesh(Cylinder::new(0.06, h), &k.metal, Transform::from_translation(at + Vec3::Y * h * 0.5));
+    let e = b.mesh(Sphere::new(0.18).mesh().ico(2).unwrap(), &k.strip, Transform::from_translation(at + Vec3::Y * (h + 0.12)));
+    glow(b, e);
+    b.deck.circles.push((at.xz(), 0.2));
+    if light && env.lit {
+        b.point_light(at + Vec3::Y * (h - 0.3), k.light, k.lumens * 0.8, 12.0, false);
+    }
+}
+
+/// A shopfront against a wall, its counter at `at + dir * 0.9`, facing
+/// into the room along `dir`: side walls, an awning and a lit sign, shelves
+/// of goods behind, the shopkeeper between, maybe a customer in front.
+fn shopfront(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built, at: Vec3, dir: Vec2, n: i32) {
+    let k = env.kit;
+    let yaw = yaw_to(dir);
+    let rot = Quat::from_rotation_y(yaw);
+    let awning = [&k.fabric, &k.accent, &k.wall_alt, &k.hazard][(rnd(g.seed, 400 + n) * 4.0) as usize % 4];
+    let sign = [&k.screen, &k.screen2, &k.strip][(rnd(g.seed, 401 + n) * 3.0) as usize % 3];
+    // The counter, the stall's side walls.
+    bx(b, at, yaw, Vec3::new(0.0, 0.5, 0.9), Vec3::new(2.6, 1.0, 0.5), &k.panel, true);
+    bx(b, at, yaw, Vec3::new(0.0, 1.02, 0.9), Vec3::new(2.7, 0.05, 0.6), &k.style.trim, false);
+    for s in [-1.0f32, 1.0] {
+        bx(b, at, yaw, Vec3::new(s * 1.45, 1.4, -0.15), Vec3::new(0.1, 2.8, 2.3), &k.style.wall, true);
+    }
+    bx(b, at, yaw, Vec3::new(0.0, 2.85, 0.45), Vec3::new(3.0, 0.06, 1.4), awning, false);
+    let e = bx(b, at, yaw, Vec3::new(0.0, 3.1, 1.12), Vec3::new(2.4, 0.36, 0.05), sign, false);
+    glow(b, e);
+    // Shelves of goods against the wall behind.
+    scene(b, &env.fa.shelves, at + rot * Vec3::new(0.0, 0.0, -0.95), yaw, 1.0);
+    // Goods on the counter.
+    for j in 0..4 {
+        let x = -0.9 + j as f32 * 0.6;
+        let m = [&k.accent, &k.fabric, &k.wall_alt, &k.metal][((rnd(g.seed, 410 + n * 5 + j) * 4.0) as usize) % 4];
+        if j % 2 == 0 {
+            bx(b, at, yaw, Vec3::new(x, 1.15, 0.9), Vec3::new(0.3, 0.22, 0.25), m, false);
+        } else {
+            b.mesh(Cylinder::new(0.08, 0.3), m, Transform::from_translation(at + rot * Vec3::new(x, 1.2, 0.85)));
+        }
+    }
+    // Lit warm inside.
+    if env.lit {
+        b.point_light(at + rot * Vec3::new(0.0, 2.5, 0.2), Color::srgb(1.0, 0.85, 0.65), 12_000.0, 6.0, false);
+    }
+    // The shopkeeper, and now and then someone at the counter.
+    post(out, g, at + rot * Vec3::new(0.0, 0.0, -0.1), face(dir), Role::Vendor);
+    if rnd(g.seed, 420 + n) < 0.5 {
+        post(out, g, at + rot * Vec3::new(0.4, 0.0, 1.75), face(-dir), Role::Resident);
+    }
+}
+
+/// A station's high street: shopfronts down both walls, a strip of trees,
+/// benches and lamps down the middle, and people about.
+fn promenade(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built) {
+    let k = env.kit;
+    let c = g.c();
+    for (wi, wall) in [Wall::X0, Wall::X1].into_iter().enumerate() {
+        for (j, (p, inward)) in along(g, wall, 2.4, 6.5, 1.6).into_iter().enumerate() {
+            shopfront(b, env, g, out, p, inward, wi as i32 * 50 + j as i32);
+        }
+    }
+    let n = ((g.l() - 6.0) / 9.0).floor().max(1.0) as i32;
+    let pitch = (g.l() - 6.0) / n as f32;
+    let middle = g.w() >= 11.0;
+    for i in 0..n {
+        let z = g.z0 + 3.0 + (i as f32 + 0.5) * pitch;
+        let p = Vec3::new(c.x, 0.0, z);
+        if !g.clear(p.xz(), 2.2) {
+            continue;
+        }
+        if middle {
+            // A planter with a tree, benches either side facing the shops.
+            b.solid(p + Vec3::new(-0.9, 0.0, -1.8), p + Vec3::new(0.9, 0.5, 1.8), &k.style.trim, 1.0);
+            b.boxed(p + Vec3::new(-0.8, 0.5, -1.7), p + Vec3::new(0.8, 0.56, 1.7), &k.soil, 1.0);
+            tree(b, env, p + Vec3::Y * 0.56, (g.h - 1.8).clamp(2.6, 6.5), g.seed, i);
+            for s in [-1.0f32, 1.0] {
+                bench(b, env, g, out, p + Vec3::new(s * 1.25, 0.0, 0.0), Vec2::new(s, 0.0), i * 2 + (s > 0.0) as i32);
+            }
+        }
+        if i + 1 < n {
+            lamp_post(b, env, Vec3::new(c.x, 0.0, z + pitch * 0.5), g.h - 1.0, true);
+        }
+        // People out walking: in the aisles.
+        for s in [-1.0f32, 1.0] {
+            if rnd(g.seed, 500 + i * 2 + (s > 0.0) as i32) < 0.55 {
+                let q = Vec3::new(c.x + s * (g.w() * 0.25).min(3.4), 0.0, z + pitch * 0.25);
+                post(out, g, q, rnd(g.seed, 520 + i) * TAU, Role::Resident);
+            }
+        }
+    }
+}
+
+/// A shop (a side room): shelves round its outer wall, a counter across the
+/// room, the shopkeeper behind it, a lit sign.
+fn shop(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built) {
+    let k = env.kit;
+    let s = if g.side < 0.0 { -1.0 } else { 1.0 };
+    let inward = Vec2::new(-s, 0.0);
+    let n = ((g.l() - 1.0) / 3.2).floor().max(1.0) as i32;
+    for i in 0..n {
+        let z = g.z0 + 0.5 + (i as f32 + 0.5) * (g.l() - 1.0) / n as f32;
+        let at = Vec3::new(g.outer() - s * 1.3, 0.0, z);
+        if !g.clear(at.xz(), 1.4) {
+            continue;
+        }
+        shopfront(b, env, g, out, at, inward, 200 + i);
+    }
+    // Goods in the middle: a display table or two.
+    for (i, p) in grid(g, 2.6, 3.0, 3.0, 0.8).into_iter().enumerate().take(3) {
+        if (p.x - g.outer()).abs() < 3.0 {
+            continue;
+        }
+        bx(b, p, 0.0, Vec3::new(0.0, 0.4, 0.0), Vec3::new(1.2, 0.8, 0.8), &k.style.trim, true);
+        for j in 0..3 {
+            let m = [&k.accent, &k.fabric, &k.wall_alt][(i + j) % 3];
+            bx(b, p, 0.0, Vec3::new(-0.35 + j as f32 * 0.35, 0.92, 0.0), Vec3::new(0.25, 0.25, 0.3), m, false);
+        }
+    }
+}
+
+/// A park: lawns, trees, a pond, benches along a path down the middle, lamps.
+fn park(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built) {
+    let k = env.kit;
+    let c = g.c();
+    // The lawns either side of the path (a thin layer: you walk on it).
+    let path = 1.6f32.min(g.w() * 0.15);
+    for s in [-1.0f32, 1.0] {
+        let (xa, xb) = if s < 0.0 { (g.x0 + 0.3, c.x - path) } else { (c.x + path, g.x1 - 0.3) };
+        if xb - xa > 1.0 {
+            b.boxed(Vec3::new(xa, 0.0, g.z0 + 0.3), Vec3::new(xb, 0.012, g.z1 - 0.3), &k.plant, 3.0);
+        }
+    }
+    // Trees on the lawns.
+    let mut t = 0;
+    for p in grid(g, 1.6, 4.5, 5.5, 1.2) {
+        if (p.x - c.x).abs() < path + 1.0 {
+            continue;
+        }
+        tree(b, env, p, (g.h - 1.2).clamp(3.0, 8.0), g.seed, 600 + t);
+        b.deck.circles.push((p.xz(), 0.45));
+        t += 1;
+    }
+    // A pond at one end of the path, with a rim you walk round.
+    if g.l() > 16.0 && g.w() > 8.0 {
+        let at = Vec3::new(c.x, 0.0, g.z1 - 4.0);
+        if g.clear(at.xz(), 3.0) {
+            let r = (g.w() * 0.18).clamp(1.5, 3.0);
+            b.mesh(Cylinder::new(r + 0.3, 0.3), &k.style.trim, Transform::from_translation(at + Vec3::Y * 0.15));
+            b.mesh(Cylinder::new(r, 0.02), &k.water, Transform::from_translation(at + Vec3::Y * 0.3));
+            b.deck.circles.push((at.xz(), r + 0.3));
+        }
+    }
+    // Benches along the path, lamps between, people strolling.
+    let n = ((g.l() - 10.0) / 7.0).floor().max(1.0) as i32;
+    for i in 0..n {
+        let z = g.z0 + 3.0 + (i as f32 + 0.5) * (g.l() - 10.0) / n as f32;
+        for s in [-1.0f32, 1.0] {
+            let p = Vec3::new(c.x + s * (path + 0.35), 0.0, z);
+            if g.clear(p.xz(), 1.2) {
+                bench(b, env, g, out, p, Vec2::new(-s, 0.0), 700 + i * 2 + (s > 0.0) as i32);
+            }
+        }
+        lamp_post(b, env, Vec3::new(c.x + path + 0.35, 0.0, z + 3.0), g.h - 1.0, i % 2 == 0);
+        if rnd(g.seed, 720 + i) < 0.6 {
+            post(out, g, Vec3::new(c.x + (rnd(g.seed, 730 + i) - 0.5) * path, 0.0, z + 1.5), rnd(g.seed, 740 + i) * TAU, Role::Resident);
+        }
+    }
 }

@@ -274,6 +274,19 @@ type Decks<'w, 's> = Query<'w, 's, (&'static Deck, &'static Transform), (With<Fl
 /// Where to board a ship: on its bridge, just behind the helm (facing
 /// forward), else in its collar.
 fn go_aboard(commands: &mut Commands, player: (Entity, &mut Transform, &mut Player), ship: Entity, kids: &Query<&Children>, decks: &Decks) -> bool {
+    // (Testing: BTF_BOARD_AT=deck,x,z,yaw boards onto that deck, counted
+    // from the lowest, at that spot.)
+    if let Some(n) = std::env::var("BTF_BOARD_AT").ok().map(|v| v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|n| n.len() == 4) {
+        let mut levels: Vec<(Entity, &Deck, f32)> = kids.get(ship).ok().into_iter().flat_map(|k| k.iter()).filter_map(|k| decks.get(k).ok().map(|(d, t)| (k, d, t.translation.y))).collect();
+        levels.sort_by(|a, b| a.2.total_cmp(&b.2));
+        levels.dedup_by(|a, b| (a.2 - b.2).abs() < 0.5);
+        if let Some((le, deck, _)) = levels.get(n[0] as usize) {
+            let (le, deck) = (*le, *deck);
+            board(commands, (player.0, &mut *player.1, &mut *player.2), le, deck, Some(Vec2::new(n[1], n[2])));
+            player.2.yaw = n[3];
+            return true;
+        }
+    }
     let helm = kids.get(ship).ok().and_then(|k| k.iter().find_map(|l| decks.get(l).ok().filter(|(d, _)| !d.chairs.is_empty()).map(|(d, _)| (l, d))));
     if let Some((le, deck)) = helm {
         let c = deck.chairs[0];
@@ -803,6 +816,7 @@ fn script(time: Res<Time>, mut controls: ResMut<Controls>, mut menu: ResMut<crat
                 "B" => KeyCode::KeyB,
                 "T" => KeyCode::KeyT,
                 "Z" => KeyCode::KeyZ,
+                "." => KeyCode::Period,
                 "R" => KeyCode::KeyR,
                 "F" => KeyCode::KeyF,
                 // (W is held for three seconds: thrust.)

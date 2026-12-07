@@ -24,8 +24,15 @@ The original 2D C++ prototype lives in `legacy/`.
 ## Run
 
 ```sh
+./install_deps.sh        # Ubuntu/Debian: build tools, libraries, Vulkan drivers, Rust
 cargo run --release      # first build takes a few minutes
 ```
+
+On Intel graphics (Arc or built-in) and other integrated GPUs the game starts
+with lighter settings the first time (FXAA, medium shadows, 75% render scale;
+ESC > settings to change them). `BTF_LOWSPEC=1` asks for them on any GPU, and
+`BTF_BACKEND=vulkan|gl|dx12` picks the graphics API if a driver misbehaves.
+The GPU in use is printed in the log at startup.
 
 Click the window to capture the mouse, `Esc` to release it. `Esc` always
 puts away whatever's on top first (the outfitter, a shop, the explorer's

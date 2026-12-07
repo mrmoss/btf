@@ -225,55 +225,6 @@ impl<'k> Ext<'k> {
         })
     }
 
-    /// Ages an Ancient hull: ages adrift have caked it. Drifts of grey-brown
-    /// dust and accreted grit lie thick on its upper and forward faces,
-    /// streaks of it trail aft, and here and there a plate is scoured dark
-    /// or gone. (Clear of its collars and its glass.)
-    fn crust(&mut self, cx: &mut Ctx) {
-        use crate::textures::hash3;
-        let dust = cx.materials.add(StandardMaterial { base_color: Color::srgb(0.27, 0.24, 0.2), perceptual_roughness: 1.0, reflectance: 0.08, ..default() });
-        let grit = cx.materials.add(StandardMaterial { base_color: Color::srgb(0.17, 0.15, 0.13), perceptual_roughness: 1.0, reflectance: 0.05, ..default() });
-        let scour = cx.materials.add(StandardMaterial { base_color: Color::srgb(0.035, 0.03, 0.028), perceptual_roughness: 0.95, reflectance: 0.04, ..default() });
-        let seed = self.seed as i32;
-        let clear = |p: Vec3, this: &Self| {
-            this.locks.iter().all(|(_, face, _)| face.distance(p) > 5.0) && this.windows.iter().all(|(c, _, h)| c.distance(p) > h.length() + 2.5)
-        };
-        let vols = self.hull.vols.clone();
-        for (vi, v) in vols.iter().enumerate() {
-            let (z0, z1) = v.z_range();
-            let len = z1 - z0;
-            let n = (len * 1.6) as i32 + 12;
-            for i in 0..n {
-                let h = |k: i32| hash3(seed + vi as i32 * 7919, i, k, 41);
-                let z = z0 + len * (0.03 + 0.94 * h(0));
-                // (Settled mostly on top and on the forward-facing slopes.)
-                let theta = if h(1) < 0.7 { std::f32::consts::FRAC_PI_2 + (h(2) - 0.5) * 2.2 } else { h(2) * std::f32::consts::TAU };
-                let (p, nrm) = v.surface(z, theta);
-                if !clear(p, self) {
-                    continue;
-                }
-                let r = 0.8 + h(3) * h(3) * 4.5;
-                let rot = Quat::from_rotation_arc(Vec3::Y, nrm) * Quat::from_rotation_y(h(4) * std::f32::consts::TAU);
-                let mesh = lump(seed ^ (vi as i32 * 31 + i), 0.35);
-                let (mat, flat) = match (h(5) * 10.0) as i32 {
-                    0..=5 => (&dust, 0.22),
-                    6..=8 => (&grit, 0.35),
-                    _ => (&scour, 0.06),
-                };
-                self.solid.add(mesh, if flat < 0.1 { &scour } else { mat }, Transform::from_translation(p - nrm * r * flat * 0.3).with_rotation(rot).with_scale(Vec3::new(r, r * flat, r * (1.0 + h(6) * 1.6))));
-                // A streak of it trailing aft.
-                if h(7) < 0.35 {
-                    let sl = 4.0 + h(8) * 14.0;
-                    let (q, qn) = v.surface((z + sl * 0.5).min(z1), theta);
-                    if clear(q, self) {
-                        let r2 = Quat::from_rotation_arc(Vec3::Y, qn);
-                        self.solid.add(Cuboid::new(r * 0.5, 0.06, sl), &grit, Transform::from_translation(q + qn * 0.02).with_rotation(r2));
-                    }
-                }
-            }
-        }
-    }
-
     pub fn boxed(&mut self, lo: Vec3, hi: Vec3, mat: &Handle<StandardMaterial>) {
         self.add(Cuboid::from_size(hi - lo), mat, Transform::from_translation((lo + hi) * 0.5));
     }
@@ -518,9 +469,6 @@ impl<'k> Ext<'k> {
     }
 
     pub fn finish(mut self, cx: &mut Ctx, flyable: bool) {
-        if self.kit.race == super::kit::Race::Ancient {
-            self.crust(cx);
-        }
         if self.auto {
             super::greeble::dress(&mut self);
             self.lamps(cx, flyable || cx.helm);
@@ -686,21 +634,4 @@ pub(crate) fn make_flyable(cx: &mut Ctx, built: &Built, hull: &Hull, name: &'sta
         crate::ship::Airlock { center: face, outward: out },
         crate::physics::HullRadius(len * 0.45),
     ));
-}
-
-/// An irregular lump (unit size, the sphere roughened by `rough`).
-fn lump(seed: i32, rough: f32) -> Mesh {
-    use bevy::mesh::VertexAttributeValues;
-    let mut m = Sphere::new(1.0).mesh().ico(1).unwrap();
-    if let Some(VertexAttributeValues::Float32x3(ps)) = m.attribute_mut(Mesh::ATTRIBUTE_POSITION) {
-        for p in ps.iter_mut() {
-            let v = Vec3::from(*p);
-            let k = (v * 7.0).round().as_ivec3();
-            let j = 1.0 + (crate::textures::hash3(seed ^ k.x, k.y, k.z, 5) - 0.5) * 2.0 * rough;
-            *p = (v * j).to_array();
-        }
-    }
-    m.duplicate_vertices();
-    m.compute_flat_normals();
-    m
 }

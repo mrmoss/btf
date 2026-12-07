@@ -441,6 +441,7 @@ fn update_hud(
          C  centre cursor   X  auto-brake   TAB  dampers\n\
          G  dock / land / undock   V  chase camera (RMB drag: orbit)\n\
          F  leave helm   LMB  fire guns   B  bombs / spinal / secondary weapon\n\
+         Z  lock target nearest the reticle   , .  cycle targets   SHIFT+Z  let go\n\
          L  work lights (search, landing, floods)   N  marker lights\n\
          M  map range   F11  fullscreen   ESC  menu   H  hide"
             .into()

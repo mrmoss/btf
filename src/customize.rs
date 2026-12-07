@@ -24,7 +24,7 @@ struct Outfitter {
 #[derive(Component)]
 struct Panel;
 
-const ROWS: [&str; 12] = ["BODY", "SPECIES", "HEAD SHAPE", "ARMS", "OUTFIT", "HELMET", "ARMOUR", "BOOTS", "MAIN COLOUR", "TRIM COLOUR", "PLATE COLOUR", "LIGHTS"];
+const ROWS: [&str; 11] = ["BODY", "SPECIES", "ARMS", "OUTFIT", "HELMET", "ARMOUR", "BOOTS", "MAIN COLOUR", "TRIM COLOUR", "PLATE COLOUR", "LIGHTS"];
 
 #[allow(clippy::too_many_arguments)]
 fn outfitter(
@@ -90,43 +90,30 @@ fn outfitter(
                 force.0 = Some(order[(i + step).rem_euclid(3) as usize]);
             }
             1 => {
-                // (No Ixil: they aren't built like people at all.)
+                // (4 was an uncatalogued species: no more.)
                 look.species = cycle(look.species, 7);
-                if look.species == 3 {
+                if look.species == 4 {
                     look.species = cycle(look.species, 7);
                 }
             }
-            // Head shapes: every one an uncatalogued species of its own.
             2 => {
-                if look.species == 4 {
-                    look.variant = cycle(look.variant, 256);
-                } else {
-                    look.species = 4;
-                }
-            }
-            3 => {
                 if look.species != 0 {
                     look.arms = cycle(look.arms, 3);
                 }
             }
-            4 => look.outfit = cycle(look.outfit, PLAYER_OUTFITS),
-            5 => look.helmet = cycle(look.helmet, HELMET_NAMES.len()),
-            6 => look.armour = cycle(look.armour, ARMOUR_NAMES.len()),
-            7 => look.boots = cycle(look.boots, BOOT_NAMES.len()),
-            8 => look.primary = cycle(look.primary, PALETTE.len()),
-            9 => look.secondary = cycle(look.secondary, PALETTE.len()),
-            10 => look.plate = cycle(look.plate, PALETTE.len()),
+            3 => look.outfit = cycle(look.outfit, PLAYER_OUTFITS),
+            4 => look.helmet = cycle(look.helmet, HELMET_NAMES.len()),
+            5 => look.armour = cycle(look.armour, ARMOUR_NAMES.len()),
+            6 => look.boots = cycle(look.boots, BOOT_NAMES.len()),
+            7 => look.primary = cycle(look.primary, PALETTE.len()),
+            8 => look.secondary = cycle(look.secondary, PALETTE.len()),
+            9 => look.plate = cycle(look.plate, PALETTE.len()),
             _ => look.lights = cycle(look.lights, LIGHTS.len()),
         }
     }
     let helmet = if look.helmet == 0 { format!("{} ({})", HELMET_NAMES[0], HELMET_NAMES[default_helmet(look.outfit) as usize]) } else { HELMET_NAMES[look.helmet as usize].to_string() };
     let morph = look.morph(universe.0);
-    let species = if look.species == 4 { format!("{} (UNKNOWN)", crate::alien::species_name(look.unknown_seed(universe.0))) } else { look.species_name().to_string() };
-    let head = match morph.face {
-        crate::sculpt::Face::None => "HUMAN".to_string(),
-        f @ crate::sculpt::Face::Unknown(_) => format!("#{} {}", look.variant, f.describe().to_uppercase()),
-        _ => format!("{} (RIGHT: UNKNOWN)", look.species_name()),
-    };
+    let species = look.species_name().to_string();
     let arms = match (look.species, look.arms, morph.arms4) {
         (0, ..) => "TWO".to_string(),
         (_, 0, four) => format!("SPECIES ({})", if four { "FOUR" } else { "TWO" }),
@@ -135,7 +122,6 @@ fn outfitter(
     let values = [
         body.label().to_string(),
         species,
-        head,
         arms,
         player_outfit(look.outfit).0.to_string(),
         helmet,
@@ -191,6 +177,7 @@ fn studio(
     cams: Query<(Entity, Has<bevy::camera::visibility::RenderLayers>), With<crate::player::PlayerCamera>>,
     children: Query<&Children>,
     unlayered: Query<(), (With<Mesh3d>, Without<bevy::camera::visibility::RenderLayers>)>,
+    guests: Query<Entity, With<StudioGuest>>,
     mut skybox: Query<&mut bevy::core_pipeline::Skybox, With<crate::player::PlayerCamera>>,
 ) {
     use bevy::camera::visibility::RenderLayers;
@@ -211,7 +198,7 @@ fn studio(
         return;
     }
     // You, on both layers (what you're wearing arrives as it loads).
-    for e in children.iter_descendants(me) {
+    for e in guests.iter().flat_map(|g| children.iter_descendants(g)).chain(children.iter_descendants(me)).collect::<Vec<_>>() {
         if unlayered.contains(e) {
             commands.entity(e).try_insert(RenderLayers::from_layers(&[0, STUDIO]));
         }
@@ -266,3 +253,7 @@ fn studio(
     let bmat = materials.add(StandardMaterial { base_color: Color::WHITE, unlit: true, cull_mode: None, ..default() });
     commands.spawn((StudioPart, Mesh3d(meshes.add(back)), MeshMaterial3d(bmat), Transform::from_xyz(0.0, 1.0, 0.0), layer.clone(), bevy::light::NotShadowCaster, ChildOf(me)));
 }
+
+/// Someone shown in the studio beside you (a test lineup).
+#[derive(Component)]
+pub struct StudioGuest;

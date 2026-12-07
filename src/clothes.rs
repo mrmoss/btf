@@ -26,7 +26,8 @@ pub struct ClothesPlugin;
 
 impl Plugin for ClothesPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<GarmentCache>().add_systems(Startup, load_kit).add_systems(Update, dress_bodies.in_set(DressBodies));
+        app.init_resource::<GarmentCache>().add_systems(Startup, load_kit).add_systems(Update, dress_bodies.in_set(DressBodies))
+            .add_systems(PostUpdate, rigid_heads.after(bevy::transform::TransformSystems::Propagate));
     }
 }
 
@@ -753,6 +754,25 @@ pub(crate) struct DressBodies;
 #[derive(Component)]
 pub struct GarmentPiece;
 
+/// A joint that follows this head bone rigidly: its turn and place, and one
+/// even scale, without the shear the bone picks up from its parents.
+#[derive(Component)]
+pub(crate) struct RigidHead(pub(crate) Entity);
+
+/// (After transforms are propagated: the head's final place this frame.)
+pub(crate) fn rigid_heads(mut joints: Query<(&RigidHead, &mut GlobalTransform)>, heads: Query<&GlobalTransform, Without<RigidHead>>) {
+    for (rh, mut g) in &mut joints {
+        let Ok(h) = heads.get(rh.0) else { continue };
+        let a = h.affine();
+        let (cx, cy, cz) = (Vec3::from(a.matrix3.x_axis), Vec3::from(a.matrix3.y_axis), Vec3::from(a.matrix3.z_axis));
+        let k = (cx.length() * cy.length() * cz.length()).cbrt();
+        let y = cy.normalize_or_zero();
+        let x = y.cross(cz).normalize_or_zero();
+        let z = x.cross(y);
+        *g = GlobalTransform::from(bevy::math::Affine3A::from_mat3_translation(Mat3::from_cols(x * k, y * k, z * k), Vec3::from(a.translation)));
+    }
+}
+
 /// What someone wears, and in what colours.
 fn wardrobe(rig: &RigModel, role: Option<crate::boarding::Role>, look: &crate::player::PlayerLook) -> Vec<(Garment, Color)> {
     if rig.kit == Kit::Beast {
@@ -836,7 +856,9 @@ fn uniform_parts_any(role: crate::boarding::Role, rig: &RigModel) -> Option<Vec<
             let suit = line(c(0.32, 0.36, 0.38));
             vec![(Breeches, suit), (SuitTop, suit), (Patch(self::Patch::Yoke), c(0.75, 0.38, 0.08)), (Patch(self::Patch::Harness), c(0.15, 0.15, 0.14)), (Patch(self::Patch::ThighPockets), suit), (Patch(self::Patch::KneePads), c(0.1, 0.1, 0.1)), (Gloves, c(0.1, 0.1, 0.1)), (MagBoots, c(0.25, 0.26, 0.27))]
         }
-        Role::Passenger => return None,
+        Role::Vendor => vec![(Trousers, c(0.16, 0.16, 0.18)), (Shirt, line(c(0.5, 0.34, 0.22))), (Vest, line(c(0.28, 0.2, 0.14))), (Boots, black)],
+        // (Residents wear their own clothes.)
+        Role::Passenger | Role::Resident => return None,
     })
 }
 
@@ -849,12 +871,14 @@ fn outfit(rig: &RigModel) -> Vec<(Garment, Color)> {
         // Tessari: long robes.
         // Tessari: a close-cut flight suit with a sash-coloured harness.
         100..200 => vec![(Garment::Breeches, shift(c(0.3, 0.14, 0.16))), (Garment::Shirt, shift(c(0.3, 0.14, 0.16))), (Garment::Vest, shift(c(0.6, 0.5, 0.3))), (Garment::Gloves, c(0.08, 0.06, 0.06)), (Garment::FlightBoots, c(0.08, 0.06, 0.06))],
-        // Vorr: a heavy padded vest over work trousers.
+        // Vorr: a hunter's long jacket and segmented bracers and greaves.
         200..300 => {
-            let mut w = vec![(Garment::Trousers, c(0.2, 0.18, 0.15)), (Garment::Shirt, shift(c(0.35, 0.3, 0.22)))];
-            w.extend(armor(Style::Blocky, &[Plate::Chest, Plate::Pauldrons, Plate::Bracers], shift(c(0.4, 0.3, 0.18))));
+            let mut w = vec![(Garment::Trousers, c(0.16, 0.15, 0.13)), (Garment::Jacket, shift(c(0.32, 0.24, 0.16))), (Garment::Gloves, c(0.08, 0.07, 0.06))];
+            w.extend(armor(Style::Segmented, &[Plate::Bracers, Plate::Shins], shift(c(0.35, 0.3, 0.22))));
             w
         }
+        // Oruun: a long-sleeved shirt under a vest, all one quiet colour.
+        400..500 => vec![(Garment::Trousers, shift(c(0.2, 0.2, 0.24))), (Garment::Shirt, shift(c(0.3, 0.28, 0.34))), (Garment::Vest, shift(c(0.45, 0.38, 0.22))), (Garment::FlightBoots, c(0.1, 0.09, 0.1))],
         // This game's unknown species: one of several cuts.
         k if k >= 1000 => match k % 4 {
             0 => vec![(Garment::Breeches, shift(c(0.2, 0.25, 0.3))), (Garment::Shirt, shift(c(0.2, 0.25, 0.3))), (Garment::Gloves, c(0.1, 0.1, 0.12)), (Garment::MagBoots, c(0.15, 0.16, 0.18))],
@@ -906,7 +930,7 @@ fn dress_bodies(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
-    binds: Res<Assets<SkinnedMeshInverseBindposes>>,
+    mut binds: ResMut<Assets<SkinnedMeshInverseBindposes>>,
     bodies: Query<(Entity, &Mesh3d, &SkinnedMesh, &Transform, &ChildOf), Without<Clothed>>,
     names: Query<&Name>,
     parents: Query<&ChildOf>,
@@ -1002,10 +1026,19 @@ fn dress_bodies(
                 let style = if look_now.helmet > 0 { look_now.helmet } else { default_helmet(outfit_index) };
                 let shell_c = pal(look_now.plate).unwrap_or(Color::srgb(0.86, 0.87, 0.85));
                 let glow_c = LinearRgba::from(led);
+                // The helmet rides its own joint, which follows the head
+                // rigidly: skinned to the head bone itself, it took on the
+                // shear of the body's non-uniform proportions (narrow and
+                // pointed on the slender species).
+                let head_bone = skin.joints[head];
+                let joint = commands.spawn((GarmentPiece, RigidHead(head_bone), Transform::default(), Visibility::default(), ChildOf(parent.parent()))).id();
+                let head_bind = ibp[head];
+                let helmet_skin = SkinnedMesh { inverse_bindposes: binds.add(SkinnedMeshInverseBindposes::from(vec![head_bind])), joints: vec![joint] };
+                let neck = *neck;
                 for (m, which) in helmet_parts(neck.y + 0.2, style) {
                     let n = m.count_vertices();
                     let m = m
-                        .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(vec![[head as u16, 0, 0, 0]; n]))
+                        .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(vec![[0, 0, 0, 0]; n]))
                         .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1.0f32, 0.0, 0.0, 0.0]; n]);
                     let mat = match which {
                         HelmetMat::Shell => StandardMaterial { base_color: shell_c, perceptual_roughness: 0.42, clearcoat: 0.4, reflectance: 0.45, ..default() },
@@ -1017,7 +1050,7 @@ fn dress_bodies(
                         HelmetMat::Glow => StandardMaterial { base_color: Color::from(glow_c), emissive: glow_c * 2.2, ..default() },
                     };
                     let mat = materials.add(StandardMaterial { double_sided: true, cull_mode: None::<Face>, ..mat });
-                    commands.spawn((GarmentPiece, Clothed, crate::humanoid::HelmetPart, Visibility::Hidden, Mesh3d(meshes.add(m)), MeshMaterial3d(mat), skin.clone(), *tf, ChildOf(parent.parent()), bevy::camera::visibility::NoFrustumCulling));
+                    commands.spawn((GarmentPiece, Clothed, crate::humanoid::HelmetPart, Visibility::Hidden, Mesh3d(meshes.add(m)), MeshMaterial3d(mat), helmet_skin.clone(), *tf, ChildOf(parent.parent()), bevy::camera::visibility::NoFrustumCulling));
                 }
             }
         }

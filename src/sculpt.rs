@@ -43,12 +43,14 @@ pub enum Face {
     Tessari,
     /// Broad and low: a bony brow shelf, banded crown, flanged temples, flat nose.
     Vorr,
+    /// A high dome swept back over ridged brows, a ridged nose, high cheeks.
+    Oruun,
     /// Wide at the eyes, huge dark eyes round the sides, a narrow mantis face,
     /// a low banded carapace.
-    Oruun,
+    Silent,
     /// Tall and gaunt: a high ribbed dome, a smooth mask of a face with no
     /// nose or mouth to speak of, thin slit eyes.
-    Silent,
+    Ixil,
     /// A species nobody has catalogued, rolled from this seed.
     Unknown(u32),
 }
@@ -171,29 +173,47 @@ impl Face {
                 o.push(EARS_IN);
                 // The cranium swept up and far back.
                 o.push(Op::Stretch { c: v(0.0, 0.03, -0.03), dir: v(0.0, 0.6, -0.8), amt: 0.55 });
-                o.push(Op::Scale { c: v(0.0, 0.06, -0.1), k: v(0.9, 1.0, 1.0), r: Vec3::splat(0.25) });
+                o.push(Op::Scale { c: v(0.0, 0.06, -0.1), k: v(1.08, 1.0, 1.0), r: Vec3::splat(0.25) });
                 // A keel from the brow over the crown.
                 o.push(Op::Keel { width: 0.01, amt: 0.011, z0: -0.3, z1: 0.07, y0: 0.0 });
                 // High, sharp cheekbones.
                 pair(&mut o, Op::Swell { c: v(0.052, -0.022, 0.02), r: v(0.035, 0.012, 0.03), amt: 0.012 });
                 // A long, narrow chin.
                 o.push(Op::Push { c: v(0.0, -0.1, 0.03), r: v(0.04, 0.03, 0.04), off: v(0.0, -0.012, 0.004) });
-                o.push(Op::Scale { c: v(0.0, -0.08, 0.0), k: v(0.85, 1.0, 1.0), r: v(0.07, 0.05, 0.12) });
+                o.push(Op::Scale { c: v(0.0, -0.08, 0.0), k: v(0.97, 1.0, 1.0), r: v(0.07, 0.05, 0.12) });
             }
             Face::Vorr => {
-                o.push(Op::Clamp { c: v(0.0, 0.0, -0.05), r: v(0.08, 0.13, 0.13), keep: 0.02 });
-                // Broad, low skull.
-                o.push(Op::Scale { c: v(0.0, 0.02, -0.05), k: v(1.16, 0.88, 1.02), r: v(0.22, 0.2, 0.22) });
-                // The brow shelf.
-                o.push(Op::Push { c: v(0.0, 0.03, 0.055), r: v(0.1, 0.025, 0.045), off: v(0.0, -0.004, 0.03) });
-                // Bony bands across the crown, flanges down the temples.
-                o.push(Op::Ridges { c: v(0.0, 0.07, -0.04), r: v(0.07, 0.05, 0.12), axis: v(0.0, 0.3, 1.0), freq: 16.0, amt: 0.016 });
-                pair(&mut o, Op::Ridges { c: v(0.08, 0.0, -0.02), r: v(0.03, 0.05, 0.06), axis: Vec3::Y, freq: 28.0, amt: 0.012 });
-                // A broad flat nose, a wide jaw.
-                o.push(Op::Scale { c: v(0.0, -0.03, 0.08), k: v(1.5, 0.9, 0.75), r: v(0.03, 0.035, 0.05) });
-                o.push(Op::Scale { c: v(0.0, -0.09, 0.03), k: v(1.2, 1.0, 1.08), r: v(0.12, 0.06, 0.12) });
+                o.push(Op::Clamp { c: v(0.0, 0.0, -0.05), r: v(0.08, 0.13, 0.13), keep: 0.01 });
+                // A long, low skull, drawn out behind.
+                o.push(Op::Scale { c: v(0.0, 0.08, -0.05), k: v(0.98, 0.8, 1.05), r: v(0.2, 0.12, 0.2) });
+                o.push(Op::Stretch { c: v(0.0, 0.04, -0.04), dir: v(0.0, 0.25, -1.0), amt: 0.6 });
+                // A crest of bony ridges down the middle, front to back.
+                o.push(Op::Keel { width: 0.014, amt: 0.016, z0: -0.35, z1: 0.06, y0: 0.0 });
+                o.push(Op::Ridges { c: v(0.0, 0.08, -0.1), r: v(0.03, 0.06, 0.16), axis: v(0.0, 0.2, 1.0), freq: 22.0, amt: 0.008 });
+                // A heavy brow over deep eyes.
+                o.push(Op::Push { c: v(0.0, 0.03, 0.055), r: v(0.09, 0.02, 0.04), off: v(0.0, -0.003, 0.016) });
+                // A short, blunt muzzle; the nose flattened to slits.
+                o.push(Op::Push { c: v(0.0, -0.06, 0.07), r: v(0.05, 0.05, 0.055), off: v(0.0, -0.006, 0.032) });
+                o.push(Op::Scale { c: v(0.0, -0.025, 0.085), k: v(1.15, 0.7, 0.6), r: v(0.03, 0.03, 0.04) });
+                // Frills of ribbed skin at the temples and back of the jaw.
+                pair(&mut o, Op::Swell { c: v(0.075, -0.02, -0.04), r: v(0.02, 0.06, 0.04), amt: 0.014 });
+                pair(&mut o, Op::Ridges { c: v(0.08, -0.02, -0.04), r: v(0.03, 0.07, 0.05), axis: Vec3::Y, freq: 40.0, amt: 0.006 });
             }
             Face::Oruun => {
+                o.push(Op::Clamp { c: v(0.0, 0.01, -0.06), r: v(0.08, 0.12, 0.13), keep: 0.015 });
+                // A high dome, swept back.
+                o.push(Op::Stretch { c: v(0.0, 0.05, -0.04), dir: v(0.0, 1.0, -0.6), amt: 0.55 });
+                o.push(Op::Scale { c: v(0.0, 0.06, -0.06), k: v(1.04, 1.0, 1.0), r: v(0.2, 0.14, 0.2) });
+                // Ridged brows, ridges across the forehead.
+                o.push(Op::Ridges { c: v(0.0, 0.07, 0.03), r: v(0.06, 0.05, 0.06), axis: v(0.0, 1.0, 0.2), freq: 24.0, amt: 0.011 });
+                o.push(Op::Push { c: v(0.0, 0.03, 0.055), r: v(0.09, 0.02, 0.04), off: v(0.0, -0.002, 0.01) });
+                // A ridged nose.
+                o.push(Op::Ridges { c: v(0.0, -0.005, 0.07), r: v(0.02, 0.035, 0.04), axis: Vec3::Y, freq: 55.0, amt: 0.006 });
+                // High cheekbones, a narrow jaw.
+                pair(&mut o, Op::Swell { c: v(0.05, -0.025, 0.025), r: v(0.03, 0.014, 0.03), amt: 0.01 });
+                o.push(Op::Scale { c: v(0.0, -0.09, 0.03), k: v(0.9, 1.05, 1.0), r: v(0.1, 0.05, 0.1) });
+            }
+            Face::Silent => {
                 o.push(Op::Clamp { c: v(0.0, 0.01, -0.06), r: v(0.08, 0.12, 0.13), keep: 0.01 });
                 // Wide across the eyes.
                 o.push(Op::Scale { c: v(0.0, 0.005, -0.03), k: v(1.4, 1.0, 1.0), r: v(0.2, 0.08, 0.2) });
@@ -210,7 +230,7 @@ impl Face {
                 // Hard ridges either side of the mouth, where mandibles would be.
                 pair(&mut o, Op::Push { c: v(0.024, -0.08, 0.045), r: v(0.01, 0.03, 0.02), off: v(0.006, 0.0, 0.005) });
             }
-            Face::Silent => {
+            Face::Ixil => {
                 // No nose, no mouth: the lower face smoothed into a mask.
                 o.push(Op::Clamp { c: v(0.0, 0.01, -0.06), r: v(0.08, 0.12, 0.13), keep: 0.01 });
                 o.push(Op::Clamp { c: v(0.0, -0.05, -0.06), r: v(0.1, 0.15, 0.1), keep: 0.01 });
@@ -230,13 +250,6 @@ impl Face {
             }
         }
         o
-    }
-
-    /// Names of the uncatalogued features, for the outfitter.
-    pub fn describe(self) -> String {
-        let Face::Unknown(seed) = self else { return String::new() };
-        let mut o = Vec::new();
-        features(seed, &mut o, false).join(", ")
     }
 }
 

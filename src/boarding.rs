@@ -50,6 +50,10 @@ pub enum Role {
     Cook,
     Worker,
     Passenger,
+    /// Behind a shop's counter.
+    Vendor,
+    /// Lives here: out walking, shopping, sitting in the park.
+    Resident,
 }
 
 impl Role {
@@ -64,6 +68,8 @@ impl Role {
             Role::Security => "SECURITY",
             Role::Cook => "COOK",
             Role::Passenger => "PASSENGER",
+            Role::Vendor => "SHOPKEEPER",
+            Role::Resident => "RESIDENT",
         }
     }
     /// The animation they idle in.
@@ -78,6 +84,8 @@ impl Role {
             Role::Security => "Pistol_Idle_Loop",
             Role::Cook => "Interact",
             Role::Passenger => "Sitting_Idle_Loop",
+            Role::Vendor => ["Idle_Talking_Loop", "Interact", "Idle_FoldArms_Loop"][seed as usize % 3],
+            Role::Resident => ["Idle_Loop", "Idle_FoldArms_Loop", "Idle_TalkingPhone_Loop", "Idle_Talking_Loop"][seed as usize % 4],
         }
     }
 }
@@ -324,7 +332,8 @@ fn fit_out(
         let mut pilot = None;
         for (c, (role, at, yaw)) in crew.into_iter().enumerate() {
             let species = pick(r(30 + c as i32));
-            let sits = matches!(role, Role::Pilot | Role::Passenger);
+            // (The Ixil don't sit.)
+            let sits = matches!(role, Role::Pilot | Role::Passenger) && species != Species::Ixil;
             let fwd = Quat::from_rotation_y(yaw) * Vec3::NEG_Z;
             let place = if sits { at + fwd * SEAT_REACH } else { at };
             let who = spawn_person(&mut commands, &mut meshes, &mut materials, ship, species, place, yaw, 3000 + k as i32 * 11 + c as i32);
@@ -337,7 +346,7 @@ fn fit_out(
                 pilot = Some(who);
             }
             // Anyone sitting gets a seat under them.
-            if matches!(role, Role::Pilot | Role::Passenger) {
+            if sits {
                 commands.spawn((SceneRoot(chair.clone()), Transform::from_translation(at).with_rotation(Quat::from_rotation_y(yaw + CHAIR_FACING)).with_scale(Vec3::splat(CHAIR_SCALE)), ChildOf(ship)));
             }
         }

@@ -21,7 +21,7 @@ pub struct WalkSet;
 
 impl Plugin for WanderPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Grids>().add_systems(Update, (walk, droid_motion).chain().in_set(WalkSet)).add_systems(PostUpdate, (watch::<Droid>("BTF_DROIDCAM", 1.6), watch::<crate::ixil::IxilRig>("BTF_IXILCAM", 3.2)).after(crate::origin::recentre));
+        app.init_resource::<Grids>().add_systems(Update, (walk, droid_motion).chain().in_set(WalkSet)).add_systems(PostUpdate, watch::<Droid>("BTF_DROIDCAM", 1.6).after(crate::origin::recentre));
     }
 }
 

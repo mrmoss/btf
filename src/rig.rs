@@ -197,14 +197,12 @@ const FLIP: Quat = Quat::from_xyzw(0.0, 1.0, 0.0, 0.0);
 const MODEL_SCALE: f32 = 1.78 / 1.81;
 
 fn body_path(sex: Sex, kit: Kit, morph: Option<&crate::alien::Morph>) -> &'static str {
-    // Tessari and Ixil wear the slender race body, Vorr the heavy one
-    // (Quaternius Fantasy Races kit: same skeleton, so every animation
-    // fits), each head reshaped into the species' own (sculpt.rs).
+    // Every species wears the slender race body (Quaternius Fantasy Races
+    // kit: same skeleton, so every animation fits), its head reshaped into
+    // the species' own (sculpt.rs).
     match (morph.map(|m| m.key), sex) {
-        (Some(100..200 | 300..400), Sex::Male) => "quaternius/races/Elf_Male.glb",
-        (Some(100..200 | 300..400), Sex::Female) => "quaternius/races/Elf_Female.glb",
-        (Some(200..300), Sex::Male) => "quaternius/races/Orc_Male.glb",
-        (Some(200..300), Sex::Female) => "quaternius/races/Orc_Female.glb",
+        (Some(100..500), Sex::Male) => "quaternius/races/Elf_Male.glb",
+        (Some(100..500), Sex::Female) => "quaternius/races/Elf_Female.glb",
         // Uncatalogued species: the slender or the heavy body, head sculpted.
         (Some(k), sx) if k >= 1000 && kit != Kit::Beast => match (k % 2, sx) {
             (0, Sex::Male) => "quaternius/races/Elf_Male.glb",
@@ -1169,14 +1167,17 @@ fn skin_outfits(
                 let base = materials.get(&current.0).cloned().unwrap_or_default();
                 let tint = match m.key {
                     100..200 => Color::srgb(0.42, 0.66, 1.0),
-                    200..300 => Color::srgb(1.0, 0.85, 0.62),
-                    // Ixil: dark green chitin, glossy.
+                    // Vorr: brick-red scales.
+                    200..300 => Color::srgb(0.66, 0.44, 0.36),
+                    // Silent: dark green chitin.
                     300..400 => Color::srgb(0.17, 0.27, 0.17),
-                    // Silent: dark slate with a green sheen.
+                    // Oruun: violet.
+                    400..500 => Color::srgb(0.4, 0.3, 1.0),
+                    // Ixil: dark slate with a green sheen.
                     200_000..200_100 => Color::srgb(0.07, 0.08, 0.085),
                     _ => Color::from(m.skin.to_linear() * 1.8),
                 };
-                let rough = if (300..400).contains(&m.key) { 0.78 } else if (200_000..200_100).contains(&m.key) { 0.3 } else { base.perceptual_roughness };
+                let rough = if (300..400).contains(&m.key) { 0.78 } else if (200_000..200_100).contains(&m.key) { 0.3 } else if (200..300).contains(&m.key) { 0.5 } else { base.perceptual_roughness };
                 commands.entity(e).insert(MeshMaterial3d(materials.add(StandardMaterial { base_color: tint, perceptual_roughness: rough, ..base })));
             }
             continue;

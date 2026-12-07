@@ -320,6 +320,9 @@ pub struct Arms {
     pub big: bool,
     /// Where its locked target was last seen (world).
     pub target: Option<Vec3>,
+    /// (Flown by you) where its guns will hit, as they're laid now, and
+    /// whether any of them can bear there.
+    pub pip: Option<(Vec3, bool)>,
     /// Its guns' size.
     scale: f32,
 }
@@ -496,7 +499,7 @@ fn toughness(class: Class) -> f32 {
 pub(crate) fn arm(cx: &mut Ctx, built: &Built, race: Race, class: Class) {
     let kit = cx.fa.kit(race).clone();
     // Concord: missiles on the heavy hitters, lasers on everything else.
-    let laser = race == Race::Human && !matches!(class, Class::Bomber | Class::Warship | Class::Station);
+    let laser = race == Race::Human && !matches!(class, Class::Bomber | Class::Warship | Class::Big | Class::Station);
     let (mut mounts, launcher, third) = place(built, class);
     // (Concord warships and bigger carry lasers and missiles both.)
     let has_third = race == Race::Human && matches!(class, Class::Warship | Class::Big | Class::Station);
@@ -791,6 +794,7 @@ pub(crate) fn arm(cx: &mut Ctx, built: &Built, race: Race, class: Class) {
             near3,
             big: matches!(class, Class::Cargo | Class::Warship | Class::Big | Class::Station),
             target: None,
+            pip: None,
             scale: s,
         },
     ));
@@ -1191,15 +1195,25 @@ fn fire_control(
         // wherever you're looking: you needn't see it past your own hull.
         let near_mark = |tp: Vec3| marks.iter().filter(|m| m.0.distance(tp) < 150.0 + m.2).min_by(|a, b| a.0.distance(tp).total_cmp(&b.0.distance(tp))).copied();
         arms.target = arms.target.and_then(near_mark).map(|m| m.0);
-        if yours && arms.big && keys.just_pressed(KeyCode::KeyZ) {
-            if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) {
-                arms.target = None;
-            } else {
-                let mut by: Vec<(Vec3, Vec3, f32)> = marks.clone();
-                let toward = |m: &(Vec3, Vec3, f32)| (m.0 - eye).normalize_or_zero().dot(ahead);
-                by.sort_by(|a, b| toward(b).total_cmp(&toward(a)));
-                let cur = arms.target.and_then(|t| by.iter().position(|m| m.0 == t));
-                arms.target = by.get(cur.map_or(0, |i| (i + 1) % by.len())).map(|m| m.0);
+        // Z: lock whatever's nearest the reticle. Comma and full stop step
+        // to the next target round from it (by how far off the reticle),
+        // shift-Z lets go.
+        if yours {
+            let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+            let mut by: Vec<(Vec3, Vec3, f32)> = marks.iter().filter(|m| m.0.distance(eye) < 6000.0).copied().collect();
+            let toward = |m: &(Vec3, Vec3, f32)| (m.0 - eye).normalize_or_zero().dot(ahead);
+            by.sort_by(|a, b| toward(b).total_cmp(&toward(a)));
+            let cur = arms.target.and_then(|t| by.iter().position(|m| m.0 == t));
+            if keys.just_pressed(KeyCode::KeyZ) {
+                arms.target = if shift { None } else { by.first().map(|m| m.0) };
+            } else if !by.is_empty() && (keys.just_pressed(KeyCode::Period) || keys.just_pressed(KeyCode::Comma)) {
+                let k = by.len();
+                let i = match (cur, keys.just_pressed(KeyCode::Period)) {
+                    (None, _) => 0,
+                    (Some(i), true) => (i + 1) % k,
+                    (Some(i), false) => (i + k - 1) % k,
+                };
+                arms.target = Some(by[i].0);
             }
         }
         let locked = if yours { arms.target.and_then(near_mark) } else { None };
@@ -1228,7 +1242,7 @@ fn fire_control(
         // dashes and blobs (slugs, shells, plasma).
         let streak = match race {
             Race::Human => 0.22,
-            Race::Tessari => 1.6,
+            Race::Tessari => 0.5,
             Race::Vorr => 0.12,
             Race::Ixil => 0.0,
             Race::Oruun => 1.0,
@@ -1302,6 +1316,23 @@ fn fire_control(
                 None => ready[j] = on && yours,
             }
         }
+        // Where the guns will hit, as they're laid: what can bear, or else
+        // where they're all stuck pointing.
+        arms.pip = yours.then(|| {
+            let dist = (look - gt.translation()).length().clamp(60.0, 3000.0);
+            let hit = |m: &Mount| {
+                let from = gt.transform_point(m.muzzle_at());
+                let dir = if m.fixed { (fixed_aim(m) - from).normalize_or(nose) } else { gt.rotation() * (m.rot * Quat::from_rotation_y(m.yaw) * Quat::from_rotation_x(m.pitch) * Vec3::NEG_Z) };
+                from + dir * dist
+            };
+            let bear: Vec<Vec3> = arms.mounts.iter().enumerate().filter(|(j, _)| ready[*j]).map(|(_, m)| hit(m)).collect();
+            if !bear.is_empty() {
+                (bear.iter().sum::<Vec3>() / bear.len() as f32, true)
+            } else {
+                let all: Vec<Vec3> = arms.mounts.iter().map(hit).collect();
+                (all.iter().sum::<Vec3>() / all.len().max(1) as f32, false)
+            }
+        });
         // The launcher lays itself on your sight too; set loose, a launcher
         // that turns picks its own mark like the turrets.
         let mut launcher_mark: Option<Vec3> = None;
@@ -1341,7 +1372,7 @@ fn fire_control(
             }
             Race::Tessari => {
                 // A laser: a long thin line of gold, there almost at once.
-                shoot(commands, from, dir, speed, 7.0, false, 0.0, Vec3::new(0.06, 0.06, 45.0), &aa.round[i]);
+                shoot(commands, from, dir, speed, 7.0, false, 0.0, Vec3::new(0.06, 0.06, 14.0), &aa.round[i]);
                 sfx.play_on(Sfx::Laser, from, 1.0, e);
             }
             Race::Vorr => {
@@ -1893,7 +1924,8 @@ fn tracers(
         let off = eye - at;
         let beside = (off - dir * off.dot(dir)).length();
         let cap = if beside < 3.0 + d * 0.02 { d * 0.8 } else { f32::MAX };
-        let len = if round { len } else { len.min(2.0 * flown).min(cap).max(t.0.z) };
+        // (Short of the muzzle even fresh out of it: nothing behind the gun.)
+        let len = if round { len } else { len.min(2.0 * flown).min(cap).max(0.05) };
         tf.scale = Vec3::new(w, w, len);
     }
 }
@@ -1975,6 +2007,10 @@ fn recover(time: Res<Time>, mut ships: Query<(&mut Defence, &mut Health, Option<
 #[derive(Component)]
 struct TargetMark;
 
+/// Where your guns will hit: a small cross.
+#[derive(Component)]
+struct PipMark;
+
 /// Brackets your ship's locked target, and says how far off it is, where
 /// you'd never see it past your own hull.
 fn target_mark(
@@ -1983,9 +2019,40 @@ fn target_mark(
     cam: Query<(&Camera, &GlobalTransform), With<PlayerCamera>>,
     mut mark: Query<(Entity, &mut Node, &mut Visibility, &Children), With<TargetMark>>,
     mut texts: Query<&mut Text>,
+    mut pip: Query<(&mut Node, &mut Visibility, &Children), (With<PipMark>, Without<TargetMark>)>,
+    mut bars: Query<&mut BackgroundColor>,
 ) {
     let Some((camera, cg)) = cam.iter().find(|(c, _)| c.is_active) else { return };
     let target = arms.iter().find_map(|a| a.target);
+    // The pip.
+    match pip.single_mut() {
+        Ok((mut node, mut vis, kids)) => {
+            let at = arms.iter().find_map(|a| a.pip).and_then(|(w, bear)| camera.world_to_viewport(cg, w).ok().map(|p| (p, bear)));
+            match at {
+                Some((p, bear)) => {
+                    *vis = Visibility::Inherited;
+                    node.left = px(p.x - 9.0);
+                    node.top = px(p.y - 9.0);
+                    let c = if bear { Color::srgb(0.4, 1.0, 0.85) } else { Color::srgb(1.0, 0.25, 0.2) };
+                    for k in kids.iter() {
+                        if let Ok(mut b) = bars.get_mut(k) {
+                            b.0 = c;
+                        }
+                    }
+                }
+                None => *vis = Visibility::Hidden,
+            }
+        }
+        Err(_) => {
+            commands
+                .spawn((PipMark, Node { position_type: PositionType::Absolute, width: px(18), height: px(18), ..default() }, Visibility::Hidden, Pickable::IGNORE))
+                .with_children(|c| {
+                    for (l, t, w, h) in [(0.0, 8.0, 6.0, 2.0), (12.0, 8.0, 6.0, 2.0), (8.0, 0.0, 2.0, 6.0), (8.0, 12.0, 2.0, 6.0)] {
+                        c.spawn((Node { position_type: PositionType::Absolute, left: px(l), top: px(t), width: px(w), height: px(h), ..default() }, BackgroundColor(Color::WHITE), Pickable::IGNORE));
+                    }
+                });
+        }
+    }
     let Ok((_, mut node, mut vis, kids)) = mark.single_mut() else {
         commands
             .spawn((

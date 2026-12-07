@@ -1166,6 +1166,24 @@ pub fn hull_plating(seed: u32, style: Plating) -> SurfaceTextures {
     for i in 0..n {
         put(&mut rgba, i, Vec3::splat(tone[i]));
     }
+    if style == Plating::Stone {
+        // The dust of ages: pale grey-brown drifts in broad patches, and
+        // settled into every joint between the blocks. (Only colour: the
+        // stone's shape stays as it was cut.)
+        let dust = Vec3::new(1.3, 1.17, 0.98);
+        for y in 0..S {
+            for x in 0..S {
+                let i = (y * S + x) as usize;
+                let drift = fbm2_tiled(Vec2::new(x as f32, y as f32) / sf * 4.0, 4, 5, seed ^ 0xd5);
+                let fine = fbm2_tiled(Vec2::new(x as f32, y as f32) / sf * 48.0, 48, 3, seed ^ 0xd7);
+                let patch = ((drift - 0.42) / 0.25).clamp(0.0, 1.0);
+                let joint = ((0.42 - height[i]) / 0.2).clamp(0.0, 1.0);
+                let d = (patch * 0.65 + joint * 0.45) * (0.75 + 0.5 * fine);
+                let c = Vec3::splat(tone[i]).lerp(dust * (0.8 + 0.2 * tone[i]), d.min(0.85));
+                put(&mut rgba, i, c);
+            }
+        }
+    }
     let strength = match style {
         Plating::Armour => 7.0,
         Plating::Panels => 5.0,

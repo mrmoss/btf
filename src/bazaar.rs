@@ -3,18 +3,17 @@
 //! drifting between them, and four traders you can deal with (F).
 //!
 //! Species (all original):
-//! - **Tessari**: tall, slender, blue-grey, a swept-back crest; robed.
-//! - **Vorr**: broad and heavy, ochre hide, brow plates and tusks.
-//! - **Ixil**: chitinous insectoids with compound eyes, mandibles, antennae.
+//! - **Tessari**: tall, slender, blue-grey, a swept-back crest.
+//! - **Vorr**: lean, olive-scaled, crested hunters who walk on their toes.
+//! - **Ixil**: tall, gaunt, obsidian veined with green, a mask of a face.
+//! - **Oruun**: violet, unhurried, a high swept dome.
 //! - **Humans**: dock workers and spacers in coveralls.
-//! - **Bloom**: a floating, glowing, tendrilled thing in a pressure veil.
 
 use bevy::{light::NotShadowCaster, prelude::*};
 
 use crate::{
     gear::{Gear, Scannable},
     humanoid::{self, Hair, Joint, Look, Physique, SpaceKit},
-    meshes::{profile, spline, tube},
     planet::scene,
     player::{Controls, Mode, Player, PlayerSet},
     ship::{Builder, Deck, Mats, Style},
@@ -28,7 +27,8 @@ impl Plugin for BazaarPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ShopUi>()
             .add_systems(Startup, spawn_bazaar.after(crate::station::spawn_station))
-            .add_systems(Update, (wander, animate_npcs, animate_striders, trade, shop_panel).chain().after(PlayerSet))
+            .add_systems(Update, (wander, animate_npcs, trade, shop_panel).chain().after(PlayerSet))
+            .add_systems(Update, lineup)
             .add_systems(PostUpdate, people_collide.before(bevy::transform::TransformSystems::Propagate));
     }
 }
@@ -113,20 +113,14 @@ pub(crate) fn neighbours(n: usize) -> Vec<usize> {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Species {
     Guard,
-    /// One of this universe's never-catalogued species (its seed).
-    Random(u32),
     Tessari,
     Vorr,
+    /// Tall, gaunt, obsidian veined with green.
     Ixil,
     Human,
-    Bloom,
-    /// Six-legged, four-armed, nothing like a person: a long carapace with an
-    /// upright torso at the front.
-    Strider,
     /// The Wheelborn.
     Oruun,
-    /// The Silent, makers of the green sphere: tall, gaunt, a smooth mask
-    /// of a face.
+    /// The Silent, makers of the green sphere: four-armed, a mantis head.
     Silent,
 }
 
@@ -156,53 +150,16 @@ pub(crate) fn spawn_person(
     let root = commands
         .spawn((Transform::from_translation(at).with_rotation(Quat::from_rotation_y(yaw)), Visibility::default(), ChildOf(deck)))
         .id();
-    let random_name;
     let (name, blurb) = match species {
-        Species::Random(seed) => {
-            random_name = crate::alien::species_name(seed);
-            (random_name.as_str(), "Not in any database you have. Seems friendly enough. Seems.")
-        }
         Species::Tessari => ("TESSARI", "Tall, long-lived traders and physicians. Their crest colour signals family, not mood. Probably."),
-        Species::Vorr => ("VORR", "Heavy-worlders. Loud, honest, and very hard to cheat. Their tusks are filed for formal occasions."),
-        Species::Ixil => ("IXIL", "Six legs, a carapace like wet black glass, a long head that doesn't seem to have a face until it turns toward you. Nobody has ever heard one speak."),
+        Species::Vorr => ("VORR", "Hunters from a hot, bright world. They stand very still and then move very fast. Loud, honest, and very hard to cheat."),
+        Species::Ixil => ("IXIL", "Tall and still, with a face like a mask and slits of green light for eyes. Nobody has ever heard one speak; they don't seem to need to."),
         Species::Human => ("HUMAN", "Dock worker on shift. Looks like they haven't slept in two days."),
         Species::Guard => ("STATION SECURITY", "Armoured, armed and paid to keep the peace. Leave them be and they'll leave you be."),
-        Species::Bloom => ("BLOOM", "A floating colony organism in a pressure veil. Communicates in light. Nobody is sure what it buys."),
-        Species::Strider => ("STRIDER", "Six legs, four hands, eyes on stalks. Patient, precise, and very good with machinery."),
         Species::Oruun => ("ORUUN", "The Wheelborn. Slow to speak, slower to decide, and they never forget a debt. They count time in turns of the wheel."),
-        Species::Silent => ("SILENT", "Tall and still, with a face like a mask and slits of green light for eyes. It watches you. It has no mouth to speak with, and it doesn't seem to need one."),
+        Species::Silent => ("SILENT", "Four arms, a carapace, a narrow face of great dark eyes. It watches you, and it doesn't blink."),
     };
     commands.entity(root).insert(Scannable::new(name, blurb, 1.2));
-    if species == Species::Bloom {
-        // Glowing bell and drifting tendrils, hovering at head height.
-        let body = commands.spawn((NpcBody { owner: root }, Transform::from_xyz(0.0, 1.7, 0.0), Visibility::default(), ChildOf(root))).id();
-        let glow = materials.add(StandardMaterial {
-            base_color: Color::srgba(0.4, 0.8, 1.0, 0.5),
-            emissive: LinearRgba::rgb(0.6, 1.8, 2.4),
-            alpha_mode: AlphaMode::Blend,
-            ..default()
-        });
-        let veil = materials.add(StandardMaterial { base_color: Color::srgba(0.9, 0.95, 1.0, 0.15), alpha_mode: AlphaMode::Blend, perceptual_roughness: 0.05, ..default() });
-        commands.spawn((Mesh3d(meshes.add(Sphere::new(0.45).mesh().uv(20, 12))), MeshMaterial3d(glow.clone()), Transform::default().with_scale(Vec3::new(1.0, 0.7, 1.0)), NotShadowCaster, ChildOf(body)));
-        commands.spawn((Mesh3d(meshes.add(Sphere::new(0.7).mesh().uv(20, 12))), MeshMaterial3d(veil), Transform::from_xyz(0.0, -0.3, 0.0).with_scale(Vec3::new(1.0, 1.4, 1.0)), NotShadowCaster, ChildOf(body)));
-        for k in 0..7 {
-            let a = k as f32 / 7.0 * 6.28;
-            let p = spline(&[Vec3::new(a.cos() * 0.25, -0.15, a.sin() * 0.25), Vec3::new(a.cos() * 0.35, -0.8, a.sin() * 0.35), Vec3::new(a.cos() * 0.2, -1.4, a.sin() * 0.2)], 4);
-            commands.spawn((Mesh3d(meshes.add(tube(&p, &profile(&[Vec2::splat(0.04), Vec2::splat(0.02), Vec2::splat(0.005)], p.len()), 6))), MeshMaterial3d(glow.clone()), Transform::default(), NotShadowCaster, ChildOf(body)));
-        }
-        commands.spawn((PointLight { color: Color::srgb(0.5, 0.9, 1.0), intensity: 3_000.0, range: 5.0, ..default() }, Transform::default(), ChildOf(body)));
-        return root;
-    }
-    if species == Species::Ixil {
-        crate::ixil::spawn(commands, meshes, materials, root, seed);
-        return root;
-    }
-    if species == Species::Strider {
-        // About as tall as a person.
-        commands.entity(root).insert(Transform::from_translation(at).with_rotation(Quat::from_rotation_y(yaw)).with_scale(Vec3::splat(0.72)));
-        spawn_strider(commands, meshes, materials, root, seed);
-        return root;
-    }
     let cloth = [
         Color::srgb(0.45, 0.12, 0.12),
         Color::srgb(0.12, 0.3, 0.35),
@@ -260,8 +217,7 @@ pub(crate) fn spawn_person(
         physique,
     };
     let parts = humanoid::spawn_parts(commands, meshes, root, &look, Transform::default(), &Vec::new());
-    let rigged = !matches!(species, Species::Bloom | Species::Strider | Species::Ixil);
-    if rigged {
+    {
         // A real body: a worker's or spacer's clothes, or a guard's uniform.
         // Aliens are the same body, morphed: proportions, skin, head features.
         use crate::rig::{HairStyle, Kit, Outfit, Sex};
@@ -280,7 +236,7 @@ pub(crate) fn spawn_person(
         let morph = match species {
             Species::Tessari => Some(crate::alien::Morph::tessari((h(8) * 9.0) as u32)),
             Species::Vorr => Some(crate::alien::Morph::vorr((h(8) * 9.0) as u32)),
-            Species::Random(seed) => Some(crate::alien::Morph::random(seed)),
+            Species::Ixil => Some(crate::alien::Morph::ixil((h(8) * 9.0) as u32)),
             Species::Oruun => Some(crate::alien::Morph::oruun((h(8) * 9.0) as u32)),
             Species::Silent => Some(crate::alien::Morph::silent((h(8) * 9.0) as u32)),
             _ => None,
@@ -301,11 +257,9 @@ pub(crate) fn spawn_person(
     let mut put = |commands: &mut Commands, parent: Entity, m: Mesh, mat: &Handle<StandardMaterial>, t: Transform| {
         commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(mat.clone()), t, ChildOf(parent)));
     };
-    let bone = mat(Color::srgb(0.85, 0.8, 0.68), 0.35, 0.0);
     // Everyone can be hurt.
     let (hp, chest, head) = match species {
         Species::Guard => (90.0, 1.2, 1.7),
-        Species::Bloom => (20.0, 1.7, 1.7),
         Species::Tessari => (40.0, 1.35, 1.95),
         _ => (40.0, 1.2, 1.7),
     };
@@ -324,30 +278,6 @@ pub(crate) fn spawn_person(
             put(commands, parts.spine, Cuboid::new(0.42, 0.42, 0.3).into(), &plate, Transform::from_xyz(0.0, 0.32, 0.0));
             put(commands, parts.spine, Cuboid::new(0.1, 0.06, 0.12).into(), &look.trim, Transform::from_xyz(0.12, 0.42, -0.16));
             put(commands, parts.spine, Cuboid::new(0.07, 0.12, 0.8).into(), &gun, Transform::from_xyz(0.1, 0.25, -0.38).with_rotation(Quat::from_rotation_y(0.4)));
-        }
-        Species::Tessari if !rigged => {
-            // Swept-back crest and a floor-length robe.
-            let crest_col = mat([Color::srgb(0.8, 0.5, 0.2), Color::srgb(0.3, 0.6, 0.8), Color::srgb(0.7, 0.2, 0.4)][(h(4) * 3.0) as usize % 3], 0.4, 0.0);
-            let c = spline(&[Vec3::new(0.0, 0.26, -0.02), Vec3::new(0.0, 0.34, 0.12), Vec3::new(0.0, 0.3, 0.32)], 4);
-            put(commands, parts.neck, tube(&c, &profile(&[Vec2::new(0.03, 0.08), Vec2::new(0.025, 0.07), Vec2::new(0.005, 0.01)], c.len()), 8), &crest_col, Transform::default());
-            put(commands, parts.pelvis, ConicalFrustum { radius_top: 0.2, radius_bottom: 0.38, height: 0.95 }.into(), &look.suit, Transform::from_xyz(0.0, -0.5, 0.0));
-        }
-        Species::Vorr if !rigged => {
-            put(commands, parts.neck, Cuboid::new(0.2, 0.05, 0.06).into(), &bone, Transform::from_xyz(0.0, 0.2, -0.085));
-            for s in [-1.0f32, 1.0] {
-                put(commands, parts.neck, Cone { radius: 0.02, height: 0.09 }.into(), &bone, Transform::from_xyz(s * 0.045, 0.06, -0.075));
-            }
-            put(commands, parts.spine, Cuboid::new(0.5, 0.12, 0.3).into(), &look.trim, Transform::from_xyz(0.0, 0.44, 0.0));
-        }
-        Species::Ixil if !rigged => {
-            let eye = mat(Color::srgb(0.05, 0.02, 0.08), 0.05, 0.7);
-            for s in [-1.0f32, 1.0] {
-                put(commands, parts.neck, Sphere::new(0.055).into(), &eye, Transform::from_xyz(s * 0.06, 0.19, -0.07).with_scale(Vec3::new(1.0, 1.3, 1.0)));
-                let m = spline(&[Vec3::new(s * 0.04, 0.08, -0.08), Vec3::new(s * 0.06, 0.03, -0.13), Vec3::new(s * 0.015, 0.02, -0.16)], 3);
-                put(commands, parts.neck, tube(&m, &profile(&[Vec2::splat(0.015), Vec2::splat(0.006)], m.len()), 6), &bone, Transform::default());
-                let a = spline(&[Vec3::new(s * 0.03, 0.28, -0.04), Vec3::new(s * 0.1, 0.42, 0.0), Vec3::new(s * 0.16, 0.48, 0.08)], 3);
-                put(commands, parts.neck, tube(&a, &profile(&[Vec2::splat(0.008), Vec2::splat(0.003)], a.len()), 5), &skin_m, Transform::default());
-            }
         }
         _ => {}
     }
@@ -414,12 +344,12 @@ pub(crate) fn spawn_bazaar(
             5 => Some(ShopKind::Outfitter),
             _ => None,
         };
-        let sp = [Species::Vorr, Species::Vorr, Species::Human, Species::Tessari, Species::Bloom, Species::Strider, Species::Human][i];
+        let sp = [Species::Vorr, Species::Vorr, Species::Human, Species::Tessari, Species::Oruun, Species::Ixil, Species::Human][i];
         stalls.push((Vec3::new(-45.6, 0.0, z), 1.0, shop, sp));
     }
     for (i, z) in [195.0, 215.0, 240.0].into_iter().enumerate() {
         let shop = if i == 1 { Some(ShopKind::Curios) } else { None };
-        stalls.push((Vec3::new(-38.6, 0.0, z), -1.0, shop, [Species::Strider, Species::Tessari, Species::Vorr][i]));
+        stalls.push((Vec3::new(-38.6, 0.0, z), -1.0, shop, [Species::Oruun, Species::Tessari, Species::Vorr][i]));
     }
     let mut vendors = Vec::new();
     for (k, (c, face, shop, sp)) in stalls.iter().enumerate() {
@@ -472,7 +402,7 @@ pub(crate) fn spawn_bazaar(
     // The crowd.
     let (r1, r2) = (Species::Ixil, Species::Oruun);
     let _ = seed;
-    let kinds = [Species::Human, Species::Tessari, Species::Vorr, Species::Strider, Species::Human, r1, Species::Human, Species::Bloom, Species::Tessari, r2, Species::Strider, Species::Vorr, Species::Vorr, Species::Human, r1, r2];
+    let kinds = [Species::Human, Species::Tessari, Species::Vorr, Species::Oruun, Species::Human, r1, Species::Human, Species::Tessari, Species::Tessari, r2, Species::Ixil, Species::Vorr, Species::Vorr, Species::Human, r1, r2];
     for k in 0..20 {
         let sp = kinds[k % kinds.len()];
         let n = (hash3(k as i32, 1, 1, 7) * NODES.len() as f32) as usize % NODES.len();
@@ -485,7 +415,7 @@ pub(crate) fn spawn_bazaar(
             wait: hash3(k as i32, 2, 1, 7) * 4.0,
             speed: 1.1 + hash3(k as i32, 3, 1, 7) * 0.6,
             phase: 0.0,
-            floats: sp == Species::Bloom,
+            floats: false,
         });
     }
 
@@ -751,81 +681,6 @@ fn shop_panel(ui: Res<ShopUi>, gear: Res<Gear>, mut panel: Single<(&mut Visibili
     }
 }
 
-/// A Strider's leg: swings with its walk.
-#[derive(Component)]
-pub(crate) struct StriderLeg {
-    owner: Entity,
-    offset: f32,
-}
-
-fn spawn_strider(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, root: Entity, seed: i32) {
-    let h = |k: i32| hash3(seed, k, 9, 71);
-    let shell_col = [Color::srgb(0.32, 0.22, 0.12), Color::srgb(0.18, 0.24, 0.3), Color::srgb(0.35, 0.3, 0.2), Color::srgb(0.25, 0.12, 0.18)][(h(0) * 4.0) as usize % 4];
-    let shell = materials.add(StandardMaterial { base_color: shell_col, perceptual_roughness: 0.3, metallic: 0.25, ..default() });
-    let hide = materials.add(StandardMaterial { base_color: shell_col.lighter(0.15), perceptual_roughness: 0.7, ..default() });
-    let eye = materials.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::rgb(2.0, 1.4, 0.2), ..default() });
-    // Its own style of gear: a woven harness with brass fittings.
-    let brass = materials.add(StandardMaterial { base_color: Color::srgb(0.7, 0.5, 0.2), metallic: 0.9, perceptual_roughness: 0.3, ..default() });
-    let v = Vec3::new;
-    let mut put = |commands: &mut Commands, mesh: Mesh, mat: &Handle<StandardMaterial>, t: Transform, parent: Entity| {
-        commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat.clone()), t, ChildOf(parent))).id()
-    };
-    // The carapace, low and long, trailing behind.
-    let body = spline(&[v(0.0, 1.05, -0.55), v(0.0, 1.0, 0.2), v(0.0, 0.95, 1.0), v(0.0, 0.85, 1.7)], 5);
-    let n = body.len();
-    put(commands, tube(&body, &profile(&[Vec2::new(0.35, 0.3), Vec2::new(0.5, 0.38), Vec2::new(0.45, 0.33), Vec2::new(0.15, 0.12)], n), 14), &shell, Transform::default(), root);
-    // Ridged plates down its back.
-    for k in 0..5 {
-        put(commands, Cuboid::new(0.7 - k as f32 * 0.08, 0.06, 0.25).into(), &shell, Transform::from_xyz(0.0, 1.38 - k as f32 * 0.04, -0.1 + k as f32 * 0.35).with_rotation(Quat::from_rotation_x(-0.15)), root);
-    }
-    // The upright torso, four arms, a stalk-eyed head.
-    let torso = spline(&[v(0.0, 1.0, -0.5), v(0.0, 1.5, -0.65), v(0.0, 1.95, -0.6)], 4);
-    let n = torso.len();
-    put(commands, tube(&torso, &profile(&[Vec2::splat(0.26), Vec2::splat(0.22), Vec2::splat(0.14)], n), 12), &hide, Transform::default(), root);
-    put(commands, Sphere::new(0.17).mesh().uv(14, 10), &hide, Transform::from_xyz(0.0, 2.1, -0.6).with_scale(v(1.0, 0.8, 1.3)), root);
-    for s in [-1.0f32, 1.0] {
-        let stalk = spline(&[v(s * 0.06, 2.18, -0.65), v(s * 0.14, 2.34, -0.7), v(s * 0.18, 2.42, -0.78)], 3);
-        let n = stalk.len();
-        put(commands, tube(&stalk, &profile(&[Vec2::splat(0.025), Vec2::splat(0.018)], n), 6), &hide, Transform::default(), root);
-        put(commands, Sphere::new(0.045).into(), &eye, Transform::from_xyz(s * 0.18, 2.44, -0.79), root);
-        for (y, len) in [(1.75f32, 0.75f32), (1.45, 0.6)] {
-            let arm = spline(&[v(s * 0.18, y, -0.6), v(s * 0.38, y - 0.25, -0.75), v(s * 0.3, y - len * 0.55, -0.95)], 4);
-            let n = arm.len();
-            put(commands, tube(&arm, &profile(&[Vec2::splat(0.055), Vec2::splat(0.04), Vec2::splat(0.03)], n), 8), &hide, Transform::default(), root);
-        }
-    }
-    put(commands, Torus::new(0.2, 0.25).into(), &brass, Transform::from_xyz(0.0, 1.62, -0.62), root);
-    put(commands, Cuboid::new(0.12, 0.55, 0.06).into(), &brass, Transform::from_xyz(0.0, 1.45, -0.84).with_rotation(Quat::from_rotation_z(0.6)), root);
-    // Six jointed legs.
-    for (i, z) in [-0.3f32, 0.45, 1.2].into_iter().enumerate() {
-        for s in [-1.0f32, 1.0] {
-            let hip = commands
-                .spawn((StriderLeg { owner: root, offset: i as f32 * 2.1 + if s > 0.0 { std::f32::consts::PI } else { 0.0 } }, Transform::from_xyz(s * 0.38, 1.0, z), Visibility::default(), ChildOf(root)))
-                .id();
-            let leg = spline(&[Vec3::ZERO, v(s * 0.55, 0.35, 0.0), v(s * 0.85, -0.2, 0.05), v(s * 0.95, -1.0, 0.1)], 4);
-            let n = leg.len();
-            put(commands, tube(&leg, &profile(&[Vec2::splat(0.07), Vec2::splat(0.06), Vec2::splat(0.045), Vec2::splat(0.02)], n), 8), &shell, Transform::default(), hip);
-        }
-    }
-    commands.entity(root).insert((crate::combat::Health::new(70.0), crate::projectile::Bleeds, Civilian));
-    for (y, z, r) in [(1.0, 0.4, 0.55), (1.7, -0.6, 0.3), (2.1, -0.6, 0.2)] {
-        commands.spawn((crate::combat::HitSphere { radius: r, owner: root }, Transform::from_xyz(0.0, y, z), Visibility::default(), ChildOf(root)));
-    }
-}
-
-fn animate_striders(time: Res<Time>, npcs: Query<&Npc>, health: Query<&crate::combat::Health>, mut legs: Query<(&StriderLeg, &mut Transform)>) {
-    let t = time.elapsed_secs();
-    for (leg, mut tf) in &mut legs {
-        let dead = health.get(leg.owner).is_ok_and(|h| !h.alive());
-        let (phase, amount) = match npcs.get(leg.owner) {
-            Ok(n) if n.wait <= 0.0 => (n.phase * 1.4, 1.0),
-            _ => (t * 0.6, 0.12),
-        };
-        let p = phase + leg.offset;
-        tf.rotation = if dead { Quat::from_rotation_z(0.6) } else { Quat::from_rotation_y(p.sin() * 0.35 * amount) * Quat::from_rotation_z(p.cos().max(0.0) * 0.25 * amount) };
-    }
-}
-
 /// Everyone who walks about (shoppers, guards) collides like you do: walls,
 /// stalls, furniture, closed airlocks, and each other.
 pub(crate) fn people_collide(
@@ -850,5 +705,54 @@ pub(crate) fn people_collide(
         let p = crate::player::resolve_collisions(p, deck, 0.0);
         tf.translation.x = p.x;
         tf.translation.z = p.y;
+    }
+}
+
+/// (Test: BTF_LINEUP=h,t,v,i,o,s,r<seed>,... stands one of each in a row
+/// in front of you, facing you, two seconds in: human, Tessari, Vorr,
+/// Ixil, Oruun, Silent, or an uncatalogued species from a seed.)
+#[allow(clippy::too_many_arguments)]
+fn lineup(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut done: Local<bool>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    player: Query<(&Transform, &ChildOf, &crate::player::Player)>,
+    mut controls: ResMut<crate::player::Controls>,
+) {
+    if *done || time.elapsed_secs() < 2.0 {
+        return;
+    }
+    let Ok(v) = std::env::var("BTF_LINEUP") else {
+        *done = true;
+        return;
+    };
+    // (In the outfitter's studio, if it's opening: wait for it.)
+    if std::env::var_os("BTF_OUTFITTER").is_some() && !controls.customize {
+        return;
+    }
+    let Ok((tf, parent, p)) = player.single() else { return };
+    *done = true;
+    let items: Vec<&str> = v.split(',').collect();
+    let face = Quat::from_rotation_y(p.body_yaw);
+    let right = face * Vec3::X;
+    controls.zoom = std::env::var("BTF_LINEUP_ZOOM").ok().and_then(|z| z.parse().ok()).unwrap_or((0.6 + items.len() as f32 * 0.42).max(2.6));
+    for (i, it) in items.iter().enumerate() {
+        let sp = match it.chars().next() {
+            Some('t') => Species::Tessari,
+            Some('v') => Species::Vorr,
+            Some('i') => Species::Ixil,
+            Some('o') => Species::Oruun,
+            Some('s') => Species::Silent,
+            _ => Species::Human,
+        };
+        // (A gap in the middle, where you stand.)
+        let k = i as f32 - (items.len() as f32 - 1.0) * 0.5;
+        let off = (k + k.signum() * 0.5) * 0.85;
+        // (Alone: just in front of you, toward the camera, for a close look.)
+        let at = if items.len() == 1 { tf.translation + face * Vec3::NEG_Z * 0.9 } else { tf.translation + right * off };
+        let who = spawn_person(&mut commands, &mut meshes, &mut materials, parent.parent(), sp, at, p.body_yaw, 4242 + i as i32);
+        commands.entity(who).insert(crate::customize::StudioGuest);
     }
 }

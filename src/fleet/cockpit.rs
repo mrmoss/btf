@@ -203,8 +203,9 @@ fn update(
     if !down && arms.mounts.iter().any(|m| !m.fixed) {
         text.0 .0.push_str(if arms.auto { "\n[T] TURRETS: AUTO" } else if arms.target.is_some() { "\n[T] turrets: on the target" } else { "\n[T] turrets: on your sight" });
     }
-    // Big ships fight by target: lock one and every gun that bears fires on it.
-    if !down && arms.big {
-        text.0 .0.push_str(if arms.target.is_some() { "\n[Z] next target  [SHIFT+Z] let go" } else { "\n[Z] lock target" });
+    // Targets: lock the one nearest the reticle; step through the rest.
+    if !down {
+        text.0 .0.push_str(if arms.target.is_some() { "\n[Z] nearest  [,][.] cycle  [SHIFT+Z] let go" } else { "\n[Z] lock nearest the reticle  [,][.] cycle" });
+        text.0 .0.push_str("\n+ where your guns will hit (red: none can bear)");
     }
 }
