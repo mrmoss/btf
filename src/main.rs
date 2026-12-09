@@ -55,6 +55,7 @@ mod sculpt;
 mod station;
 mod textures;
 mod trex;
+mod net;
 mod universe;
 mod world;
 mod worlds;
@@ -91,6 +92,8 @@ Options:
   --gpu <name>        use the GPU whose name contains this (nvidia, arc, radeon...)
   --backend <api>     graphics API: vulkan, gl, dx12 or metal
   --nofleet           leave out the fleet of other ships and stations (much lighter)
+  --host [port]       host a multiplayer game (UDP)
+  --join <addr[:port]> join a multiplayer game, taking on the host's universe
   --explore           ship explorer (builds with --features explorer only)
 
 Each option has an environment variable too: BTF_WINDOWED=1, BTF_SAFE=1,
@@ -108,7 +111,7 @@ In game: ESC menu and settings, F11 fullscreen, H hides the help.
 /// Command-line options become their BTF_* environment variables, which the
 /// rest of the game reads.
 fn parse_args() {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
     let set = |k: &str, v: &str| {
         // SAFETY: called first thing in main, before any other thread exists.
         unsafe { std::env::set_var(k, v) }
@@ -136,6 +139,15 @@ fn parse_args() {
             "--gpu" => set("BTF_GPU", &value("--gpu")),
             "--backend" => set("BTF_BACKEND", &value("--backend")),
             "--explore" => {}
+            // (Read by net::prepare.)
+            "--host" => {
+                if inline.is_none() && args.peek().is_some_and(|v| !v.starts_with("--")) {
+                    args.next();
+                }
+            }
+            "--join" => {
+                value("--join");
+            }
             _ => {
                 eprintln!("ignoring unknown option {a} (btf --help lists them)");
             }
@@ -145,9 +157,11 @@ fn parse_args() {
 
 fn main() {
     parse_args();
-    if cfg!(not(feature = "explorer")) && std::env::args().any(|a| a == "--explore") {
+    if cfg!(not(feature = "explorer")) && net::explore_requested() {
         eprintln!("--explore needs the ship explorer: cargo run --release --features explorer -- --explore");
     }
+    // Hosting, or joining a host (which takes on the host's universe).
+    net::prepare();
     // The saved graphics settings (ESC in game), so the window opens as they say.
     let settings = settings::Settings::load();
     // A crash writes its message (and the GPU we were on) to crash.log; a
@@ -242,6 +256,7 @@ fn main() {
         .add_plugins(sculpt::SculptPlugin)
         .add_plugins((limbs::LimbsPlugin, wander::WanderPlugin))
         .add_plugins(fleet::FleetPlugin)
+        .add_plugins(net::NetPlugin)
         .add_plugins(critters::CrittersPlugin)
         .add_plugins(skins::SkinsPlugin)
         .add_plugins(customize::CustomizePlugin)
