@@ -279,7 +279,8 @@ fn walk(time: Res<Time>, mut grids: ResMut<Grids>, decks: Query<&Deck>, mut q: Q
             w.path.remove(0);
             continue;
         }
-        let want = f32::atan2(to.x, to.y);
+        // (People and droids face -Z: face the way they're going, not away.)
+        let want = f32::atan2(-to.x, -to.y);
         w.yaw = turn(w.yaw, want, dt * 6.0);
         // Slow to turn a corner, then on.
         let facing = (angle_diff(w.yaw, want).abs() < 0.9) as u8 as f32;

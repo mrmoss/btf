@@ -109,12 +109,14 @@ fn live_snaps(
             *burst += 1;
         }
     }
-    if *done < AT.len() && t >= AT[*done] {
-        let path = std::path::Path::new(&dir).join(format!("live_{:02}s.png", AT[*done] as u32));
+    // (BTF_LIVE_AT="20,30,40": other times.)
+    let at: Vec<f32> = std::env::var("BTF_LIVE_AT").ok().map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect()).filter(|v: &Vec<f32>| !v.is_empty()).unwrap_or_else(|| AT.to_vec());
+    if *done < at.len() && t >= at[*done] {
+        let path = std::path::Path::new(&dir).join(format!("live_{:02}s.png", at[*done] as u32));
         commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
         *done += 1;
     }
-    if t > AT[AT.len() - 1] + 2.0 {
+    if t > at[at.len() - 1] + 2.0 {
         exit.write(AppExit::Success);
     }
 }

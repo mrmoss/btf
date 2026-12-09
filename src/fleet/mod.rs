@@ -895,8 +895,9 @@ fn trace(time: Res<Time>, mut last: Local<i32>, player: Query<(&Transform, &Chil
     if std::env::var_os("BTF_FLEET").is_none() {
         return;
     }
-    // (BTF_FLEET_USE: press F once at 5 s, to try a lift or hatch.)
-    let t = time.elapsed_secs();
+    // (BTF_FLEET_USE: press F once at 5 s, to try a lift or hatch.
+    // BTF_FLEET_DELAY=<s>: everything below that much later.)
+    let t = time.elapsed_secs() - std::env::var("BTF_FLEET_DELAY").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
     if std::env::var_os("BTF_FLEET_USE").is_some() && (5.0..5.1).contains(&t) {
         keys.press(KeyCode::KeyF);
     } else if std::env::var_os("BTF_FLEET_USE").is_some() && (5.1..5.3).contains(&t) {

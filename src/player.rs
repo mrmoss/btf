@@ -209,6 +209,13 @@ impl BodyType {
 /// A spacer in utilitarian work gear: slate coverall, hi-vis bands, harness,
 /// life-support pack, work gloves and boots, and a hard-shell helmet.
 fn spawn_body(commands: &mut Commands, player: Entity, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, body: BodyType, seed: u32, morph: crate::alien::Morph) {
+    let root = spawn_player_body(commands, player, meshes, materials, body, seed, morph);
+    commands.entity(root).insert((Body, Visibility::Hidden));
+}
+
+/// A player's body (yours, or another player's in multiplayer) under
+/// `player`: returns its root.
+pub fn spawn_player_body(commands: &mut Commands, player: Entity, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, body: BodyType, seed: u32, morph: crate::alien::Morph) -> Entity {
     let mut mat = |c: Color, rough: f32, metal: f32| materials.add(StandardMaterial { base_color: c, perceptual_roughness: rough, metallic: metal, ..default() });
     let kit = crate::humanoid::SpaceKit {
         shell: mat(Color::srgb(0.85, 0.4, 0.1), 0.45, 0.0),
@@ -263,8 +270,13 @@ fn spawn_body(commands: &mut Commands, player: Entity, meshes: &mut Assets<Mesh>
         outfit.hair.clear();
     }
     outfit.morph = Some(morph);
-    commands.entity(root).insert((Body, Visibility::Hidden, outfit));
+    commands.entity(root).insert(outfit);
+    root
 }
+
+/// Another player's look, on their body (yours is the `PlayerLook` resource).
+#[derive(Component, Clone, Copy)]
+pub struct WornLook(pub PlayerLook);
 
 /// How you look: K rolls a new one (body, hair, skin, build, and species).
 #[derive(Resource, Clone, Copy, PartialEq, Debug, Default)]
@@ -1004,6 +1016,9 @@ fn camera_clear(deck: &Deck, p: Vec3) -> bool {
         .any(|(r, top)| p.y < top + 0.15 && Rect::from_corners(r.min - 0.15, r.max + 0.15).contains(xz))
 }
 
+/// Whether your helmet is on (for multiplayer: the others see it).
+pub static SUITED: std::sync::Mutex<bool> = std::sync::Mutex::new(true);
+
 fn animate_body(
     controls: Res<Controls>,
     gear: Res<crate::gear::Gear>,
@@ -1031,11 +1046,16 @@ fn animate_body(
     let first_person = !controls.external && player.mode == Mode::Walking && !dead;
     // Helmet on where there's no air; otherwise off, showing face and hair.
     let suited = no_air.contains(player_deck.parent()) || helmet_on;
-    for mut v in &mut helmet {
-        v.set_if_neq(if suited && !first_person { Visibility::Inherited } else { Visibility::Hidden });
-    }
-    for mut v in &mut hair {
-        v.set_if_neq(if suited || first_person { Visibility::Hidden } else { Visibility::Inherited });
+    *SUITED.lock().unwrap() = suited;
+    // (Your own helmet and hair only: other players wear theirs as they say.)
+    let (body_e, ..) = *body;
+    for d in children.iter_descendants(body_e) {
+        if let Ok(mut v) = helmet.get_mut(d) {
+            v.set_if_neq(if suited && !first_person { Visibility::Inherited } else { Visibility::Hidden });
+        }
+        if let Ok(mut v) = hair.get_mut(d) {
+            v.set_if_neq(if suited || first_person { Visibility::Hidden } else { Visibility::Inherited });
+        }
     }
     use crate::humanoid::{walk_pose, Joint, Side};
     let visible = (controls.external && player.mode == Mode::Walking) || dead;

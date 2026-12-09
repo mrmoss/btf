@@ -17,7 +17,7 @@ impl Plugin for ProjectilePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Gore>()
             .add_systems(Startup, setup)
-            .add_systems(Update, (fly_bullets, spray_gore, fall_droplets, fade_flashes, fade_bursts).chain().after(crate::player::PlayerSet).after(crate::ship::ShipSim));
+            .add_systems(Update, (gore_test, fly_bullets, spray_gore, fall_droplets, age_splats, fade_flashes, fade_bursts).chain().after(crate::player::PlayerSet).after(crate::ship::ShipSim));
     }
 }
 
@@ -41,6 +41,10 @@ struct Droplet {
     life: f32,
 }
 
+/// A blood droplet's own size (it's drawn stretched along its flight).
+#[derive(Component)]
+struct DropSize(f32);
+
 #[derive(Component)]
 struct Flash(f32, Vec3);
 
@@ -53,8 +57,19 @@ struct Burst {
     size: f32,
 }
 
+/// A mark left on a floor or wall: blood, or a scorch. It darkens and fades
+/// away over its life (blood in about 25 s, a scorch in about a minute).
 #[derive(Component)]
-struct Splat(u32);
+struct Splat {
+    serial: u32,
+    age: f32,
+    life: f32,
+    scorch: bool,
+    stage: usize,
+}
+
+/// How many steps a mark fades through (one shared material each).
+const FADE_STEPS: usize = 6;
 
 /// Blood requests: (world position, world spray direction, amount, deck to land on).
 #[derive(Resource, Default)]
@@ -68,10 +83,48 @@ pub struct BulletAssets {
     flash_mat: Handle<StandardMaterial>,
     drop: Handle<Mesh>,
     blood: Handle<StandardMaterial>,
-    splat: Handle<Mesh>,
-    splat_mat: Handle<StandardMaterial>,
+    /// Ragged splat shapes (with a few flung drops round them).
+    splats: Vec<Handle<Mesh>>,
+    /// Fading steps: fresh first.
+    splat_mats: Vec<Handle<StandardMaterial>>,
+    scorch_mats: Vec<Handle<StandardMaterial>>,
     spark: Handle<StandardMaterial>,
-    scorch: Handle<StandardMaterial>,
+}
+
+/// A ragged splat in the XY plane (facing +Z): a lumpy blob, and a few small
+/// drops flung out round it.
+fn splat_mesh(seed: u32) -> Mesh {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::mesh::{Indices, PrimitiveTopology};
+    let h = |k: u32| ((seed as f32 * 12.9898 + k as f32 * 78.233).sin() * 43758.547).fract().abs();
+    let (mut pos, mut uv, mut idx) = (Vec::new(), Vec::new(), Vec::new());
+    let blob = |c: Vec2, r: f32, lump: f32, k0: u32, pos: &mut Vec<[f32; 3]>, uv: &mut Vec<[f32; 2]>, idx: &mut Vec<u32>| {
+        let base = pos.len() as u32;
+        pos.push([c.x, c.y, 0.0]);
+        uv.push([0.5 + c.x * 0.5, 0.5 + c.y * 0.5]);
+        const N: u32 = 28;
+        let (p1, p2, p3) = (h(k0) * 6.28, h(k0 + 1) * 6.28, h(k0 + 2) * 6.28);
+        for i in 0..N {
+            let a = i as f32 / N as f32 * std::f32::consts::TAU;
+            let rr = r * (1.0 + lump * (0.35 * (a * 3.0 + p1).sin() + 0.2 * (a * 5.0 + p2).sin() + 0.12 * (a * 9.0 + p3).sin()));
+            let p = c + Vec2::new(a.cos(), a.sin()) * rr;
+            pos.push([p.x, p.y, 0.0]);
+            uv.push([0.5 + p.x * 0.5, 0.5 + p.y * 0.5]);
+            idx.extend_from_slice(&[base, base + 1 + i, base + 1 + (i + 1) % N]);
+        }
+    };
+    blob(Vec2::ZERO, 0.75, 1.0, 1, &mut pos, &mut uv, &mut idx);
+    for d in 0..(3 + (h(50) * 4.0) as u32) {
+        let a = h(60 + d) * std::f32::consts::TAU;
+        let at = Vec2::new(a.cos(), a.sin()) * (0.95 + h(70 + d) * 0.7);
+        blob(at, 0.05 + h(80 + d) * 0.12, 0.4, 100 + d * 3, &mut pos, &mut uv, &mut idx);
+    }
+    let n = pos.len();
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; n])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
+        .with_inserted_indices(Indices::U32(idx))
 }
 
 fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
@@ -84,21 +137,29 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
         heavy_mat: glow(&mut materials, LinearRgba::rgb(20.0, 9.0, 2.0)),
         flash_mat: glow(&mut materials, LinearRgba::rgb(30.0, 18.0, 6.0)),
         drop: meshes.add(Sphere::new(1.0).mesh().ico(1).unwrap()),
-        blood: materials.add(StandardMaterial { base_color: Color::srgb(0.45, 0.02, 0.02), perceptual_roughness: 0.2, ..default() }),
-        splat: meshes.add(Circle::new(1.0)),
-        splat_mat: materials.add(StandardMaterial {
-            base_color: Color::srgba(0.3, 0.01, 0.01, 0.9),
-            alpha_mode: AlphaMode::Blend,
-            perceptual_roughness: 0.15,
-            ..default()
-        }),
+        // Dark, not cartoon red: venous blood, wet.
+        blood: materials.add(StandardMaterial { base_color: Color::srgb(0.2, 0.012, 0.01), perceptual_roughness: 0.3, reflectance: 0.4, ..default() }),
+        splats: (0..6).map(|i| meshes.add(splat_mesh(i * 7 + 3))).collect(),
+        // Wet and dark red when fresh; drying darker, browner and fainter.
+        splat_mats: (0..FADE_STEPS)
+            .map(|i| {
+                let k = i as f32 / (FADE_STEPS - 1) as f32;
+                materials.add(StandardMaterial {
+                    base_color: Color::srgba(0.16 - 0.08 * k, 0.012 + 0.006 * k, 0.008 + 0.004 * k, 0.88 * (1.0 - k * 0.85)),
+                    alpha_mode: AlphaMode::Blend,
+                    perceptual_roughness: 0.2 + 0.6 * k,
+                    reflectance: 0.5 - 0.3 * k,
+                    ..default()
+                })
+            })
+            .collect(),
         spark: glow(&mut materials, LinearRgba::rgb(20.0, 12.0, 4.0)),
-        scorch: materials.add(StandardMaterial {
-            base_color: Color::srgba(0.02, 0.018, 0.015, 0.85),
-            alpha_mode: AlphaMode::Blend,
-            perceptual_roughness: 1.0,
-            ..default()
-        }),
+        scorch_mats: (0..FADE_STEPS)
+            .map(|i| {
+                let k = i as f32 / (FADE_STEPS - 1) as f32;
+                materials.add(StandardMaterial { base_color: Color::srgba(0.02, 0.018, 0.015, 0.85 * (1.0 - k * 0.85)), alpha_mode: AlphaMode::Blend, perceptual_roughness: 1.0, ..default() })
+            })
+            .collect(),
     });
 }
 
@@ -321,22 +382,62 @@ fn fly_bullets(
 #[allow(clippy::too_many_arguments)]
 fn spawn_splat(commands: &mut Commands, a: &BulletAssets, splats: &mut Query<(Entity, &mut Splat)>, deck: Entity, at: Vec3, n: Vec3, size: f32, scorch: bool) {
     let count = splats.iter().count();
-    if count > 120 {
-        if let Some((old, _)) = splats.iter().min_by_key(|(_, s)| s.0) {
+    if count > 80 {
+        if let Some((old, _)) = splats.iter().min_by_key(|(_, s)| s.serial) {
             commands.entity(old).despawn();
         }
     }
-    let serial = splats.iter_mut().map(|(_, s)| s.0).max().unwrap_or(0) + 1;
+    let serial = splats.iter_mut().map(|(_, s)| s.serial).max().unwrap_or(0) + 1;
+    let r = |k: u32| ((serial as f32 * 3.17 + k as f32 * 1.93).sin() * 43758.547).fract().abs();
+    // Never the same twice: shape, turn, stretch and size.
+    let shape = a.splats[serial as usize % a.splats.len()].clone();
+    let size = size * (0.7 + r(1) * 0.6);
+    let up = if n.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
     commands.spawn((
-        Splat(serial),
-        Mesh3d(a.splat.clone()),
-        MeshMaterial3d(if scorch { a.scorch.clone() } else { a.splat_mat.clone() }),
-        Transform::from_translation(at)
-            .looking_to(-n, if n.y.abs() > 0.9 { Vec3::X } else { Vec3::Y })
-            .with_scale(Vec3::new(size, size * (0.8 + (serial % 5) as f32 * 0.1), size)),
+        Splat { serial, age: 0.0, life: if scorch { 60.0 } else { 25.0 }, scorch, stage: 0 },
+        Mesh3d(shape),
+        MeshMaterial3d(if scorch { a.scorch_mats[0].clone() } else { a.splat_mats[0].clone() }),
+        Transform::from_translation(at + n * (serial % 7) as f32 * 0.0004)
+            .looking_to(-n, up)
+            .mul_transform(Transform::from_rotation(Quat::from_rotation_z(r(2) * std::f32::consts::TAU)))
+            .with_scale(Vec3::new(size, size * (0.7 + r(3) * 0.5), size)),
         NotShadowCaster,
         ChildOf(deck),
     ));
+}
+
+/// Testing: BTF_GORE=1 sprays blood a couple of metres in front of you,
+/// four times from 3 s.
+fn gore_test(time: Res<Time>, mut gore: ResMut<Gore>, player: Query<&ChildOf, With<crate::player::Player>>, camera: Query<&GlobalTransform, With<crate::player::PlayerCamera>>, mut n: Local<u32>) {
+    if std::env::var_os("BTF_GORE").is_none() || *n >= 4 || time.elapsed_secs() < 3.0 + *n as f32 * 0.6 {
+        return;
+    }
+    let (Ok(c), Some(g)) = (player.single(), camera.iter().next()) else { return };
+    let f = g.forward().as_vec3().with_y(0.0).normalize_or(Vec3::Z);
+    let side = g.right().as_vec3() * (*n as f32 - 1.5) * 0.7;
+    let at = (g.translation() + f * 5.0 + side).with_y(g.translation().y.min(1.3));
+    gore.0.push((at, g.right().as_vec3() * 0.6 + Vec3::Y * 0.4, if *n == 3 { 26 } else { 10 }, Some(c.parent())));
+    *n += 1;
+}
+
+/// Marks dry, darken and fade, then go.
+fn age_splats(mut commands: Commands, time: Res<Time>, a: Option<Res<BulletAssets>>, mut q: Query<(Entity, &mut Splat, &mut MeshMaterial3d<StandardMaterial>)>) {
+    let Some(a) = a else { return };
+    let dt = time.delta_secs();
+    for (e, mut s, mut m) in &mut q {
+        s.age += dt;
+        if s.age >= s.life {
+            commands.entity(e).despawn();
+            continue;
+        }
+        // Fresh for the first third, then fading step by step.
+        let k = ((s.age / s.life - 0.33) / 0.67).max(0.0);
+        let stage = ((k * FADE_STEPS as f32) as usize).min(FADE_STEPS - 1);
+        if stage != s.stage {
+            s.stage = stage;
+            m.0 = if s.scorch { a.scorch_mats[stage].clone() } else { a.splat_mats[stage].clone() };
+        }
+    }
 }
 
 /// Turns gore requests into flying droplets in the right deck's frame.
@@ -346,18 +447,23 @@ fn spray_gore(mut commands: Commands, a: Option<Res<BulletAssets>>, mut gore: Re
     for (at, dir, n, deck) in gore.0.drain(..) {
         let frame = deck.and_then(|d| frames.get(d).ok().copied());
         let inv = frame.map(|f| f.affine().inverse());
-        for k in 0..n {
-            let h = |j: f32| ((t * 97.0 + k as f32 * 12.9898 + j * 78.233).sin() * 43758.547).fract() - 0.5;
-            let v = (dir.normalize_or(Vec3::Y) + Vec3::new(h(1.0), h(2.0) + 0.3, h(3.0)) * 1.4) * (2.0 + h(4.0).abs() * 6.0);
+        // A fine spray: many small drops, a few bigger ones, mostly out the
+        // way the shot went, fanning.
+        for k in 0..n * 2 {
+            // (rem_euclid: fract() of a negative is negative, and drops came out huge.)
+            let h = |j: f32| ((t * 97.0 + k as f32 * 12.9898 + j * 78.233).sin() * 43758.547).rem_euclid(1.0) - 0.5;
+            let v = (dir.normalize_or(Vec3::Y) + Vec3::new(h(1.0), h(2.0) + 0.15, h(3.0)) * 0.9) * (1.5 + h(4.0).abs() * 7.0);
             let (pos, vel) = match inv {
                 Some(i) => (i.transform_point3(at), i.transform_vector3(v)),
                 None => (at, v),
             };
+            let size = 0.006 + (h(5.0).abs() * 2.0).powi(3) * 0.022;
             let mut e = commands.spawn((
-                Droplet { vel, life: 2.5 },
+                Droplet { vel, life: 1.4 },
+                DropSize(size),
                 Mesh3d(a.drop.clone()),
                 MeshMaterial3d(a.blood.clone()),
-                Transform::from_translation(pos).with_scale(Vec3::splat(0.04 + h(5.0).abs() * 0.1)),
+                Transform::from_translation(pos).with_scale(Vec3::splat(size)),
                 NotShadowCaster,
             ));
             if let Some(d) = deck {
@@ -371,18 +477,32 @@ fn fall_droplets(
     mut commands: Commands,
     time: Res<Time>,
     a: Option<Res<BulletAssets>>,
-    mut drops: Query<(Entity, &mut Droplet, &mut Transform, Option<&ChildOf>, &MeshMaterial3d<StandardMaterial>)>,
+    mut drops: Query<(Entity, &mut Droplet, &mut Transform, Option<&ChildOf>, &MeshMaterial3d<StandardMaterial>, Option<&DropSize>)>,
     mut splats: Query<(Entity, &mut Splat)>,
 ) {
     let Some(a) = a else { return };
     let dt = time.delta_secs();
-    for (e, mut d, mut tf, parent, mat) in &mut drops {
+    for (e, mut d, mut tf, parent, mat, drop) in &mut drops {
         d.life -= dt;
         d.vel.y -= 9.0 * dt;
         tf.translation += d.vel * dt;
         let is_blood = mat.0 == a.blood;
+        // In flight, a drop is drawn stretched along its path (a streak, not a bead).
+        if let Some(DropSize(r)) = drop {
+            let speed = d.vel.length();
+            if speed > 0.01 {
+                tf.rotation = Quat::from_rotation_arc(Vec3::Z, d.vel / speed);
+            }
+            tf.scale = Vec3::new(*r, *r, *r * (1.0 + speed * 0.6).min(6.0));
+        }
         if let (Some(p), true, true) = (parent, tf.translation.y <= 0.02, is_blood) {
-            let size = 0.15 + tf.scale.x * 2.5;
+            // Only the bigger drops leave a mark (the mist just goes).
+            let r = drop.map(|d| d.0).unwrap_or(0.02);
+            if r < 0.012 {
+                commands.entity(e).despawn();
+                continue;
+            }
+            let size = 0.05 + r * 6.0;
             spawn_splat(&mut commands, &a, &mut splats, p.parent(), Vec3::new(tf.translation.x, 0.012, tf.translation.z), Vec3::Y, size, false);
             commands.entity(e).despawn();
             continue;

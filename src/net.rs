@@ -28,13 +28,13 @@ use std::{
 
 use crate::{
     fleet::{arms, FleetEntry},
-    player::{Mode, Player, PlayerLook},
+    player::{BodyType, Mode, Player, PlayerLook},
     ship::{Deck, Ship, Vessel},
 };
 
 pub const PORT: u16 = 47800;
 const MAGIC: [u8; 3] = *b"BTF";
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 /// Sends a second.
 const RATE: f32 = 20.0;
 /// Seconds of silence before a player is taken as gone.
@@ -131,7 +131,8 @@ fn handshake(addr: &str) -> Result<(UdpSocket, SocketAddr, u32, u8, bool), Strin
     let sock = UdpSocket::bind(("0.0.0.0", 0)).map_err(|e| e.to_string())?;
     sock.set_read_timeout(Some(Duration::from_millis(400))).map_err(|e| e.to_string())?;
     let hello = W::new(K_HELLO).0;
-    let until = Instant::now() + Duration::from_secs(6);
+    // (Long enough for a host that is still building its universe.)
+    let until = Instant::now() + Duration::from_secs(20);
     let mut buf = [0u8; 1500];
     while Instant::now() < until {
         sock.send_to(&hello, host).map_err(|e| e.to_string())?;
@@ -284,7 +285,12 @@ pub struct Remote {
     yaw: f32,
     seen: f32,
     seated: bool,
-    look: (u8, u32),
+    /// Helmet on.
+    suited: bool,
+    /// Body type and look, as they chose them.
+    look: (u8, PlayerLook),
+    /// Shown once their body is dressed (never the stand-in).
+    shown: bool,
 }
 
 /// A ship someone else is flying: we leave its helm and drive alone.
@@ -332,18 +338,29 @@ fn receive(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     vessels: Query<(Entity, &Vessel, Option<&FleetEntry>)>,
-    mut ships: Query<(&mut Transform, &mut Ship), Without<Remote>>,
-    kids: Query<&Children>,
-    decks: Query<(), With<Deck>>,
+    mut ships: Query<(&mut Transform, &mut Ship, Option<&ChildOf>), Without<Remote>>,
+    (kids, decks, is_ship, parents): (Query<&Children>, Query<(), With<Deck>>, Query<(), With<Ship>>, Query<&ChildOf, Without<Ship>>),
+    mut ports: Query<&mut crate::docking::DockingPort>,
     mut remotes: Query<(Entity, &mut Remote)>,
-    player: Query<&ChildOf, With<Player>>,
+    player: Query<(&Player, &ChildOf)>,
 ) {
     let t = now(&time);
     if net.sock.is_none() {
         return;
     }
     let by_hash: HashMap<u32, (Entity, Option<arms_race::R>)> = vessels.iter().map(|(e, v, f)| (name_hash(v.name), (e, f.map(|f| arms_race::R(f.race))))).collect();
-    let flying = player.iter().next().map(|c| c.parent());
+    // The ship we're flying ourselves, if any (being aboard one someone else
+    // flies is fine: it moves as they fly it, and we with it).
+    let flying = player.iter().next().filter(|(p, _)| p.mode == Mode::Piloting).and_then(|(_, c)| {
+        let mut e = c.parent();
+        for _ in 0..6 {
+            if is_ship.contains(e) {
+                return Some(e);
+            }
+            e = parents.get(e).ok()?.parent();
+        }
+        None
+    });
     let mut buf = [0u8; 1500];
     let mut packets = Vec::new();
     while let Some(s) = &net.sock {
@@ -413,7 +430,9 @@ fn receive(
         }
         match kind {
             K_STATE => {
-                let (Some(id), Some(ship), Some(deck), Some(pos), Some(yaw), Some(mode), Some(sp), Some(ls)) = (r.u8(), r.u32(), r.u8(), r.v3(), r.f32(), r.u8(), r.u8(), r.u32()) else { continue };
+                let (Some(id), Some(ship), Some(deck), Some(pos), Some(yaw), Some(flags)) = (r.u8(), r.u32(), r.u8(), r.v3(), r.f32(), r.u8()) else { continue };
+                let Some(look) = read_look(&mut r) else { continue };
+                let (seated, suited) = (flags & 1 != 0, flags & 2 != 0);
                 if id == net.me || made.contains(&id) {
                     continue;
                 }
@@ -423,8 +442,9 @@ fn receive(
                     rm.goal = if ship == 0 { pos - origin.0 } else { pos };
                     rm.yaw = yaw;
                     rm.seen = t;
-                    rm.seated = mode == 1;
-                    if rm.anchor != (ship, deck) || rm.look != (sp, ls) {
+                    rm.seated = seated;
+                    rm.suited = suited;
+                    if rm.anchor != (ship, deck) || rm.look != look {
                         // Moved to another deck (or changed how they look): start again there.
                         info!("net: player {} moved from {:?} to {:?}", id + 1, rm.anchor, (ship, deck));
                         commands.entity(e).try_despawn();
@@ -436,27 +456,50 @@ fn receive(
                 let Some(parent) = parent.or(if ship == 0 { Some(None) } else { None }) else { continue };
                 info!("net: player {} appears on {:?} at {at:.1?}", id + 1, (ship, deck));
                 made.push(id);
-                let who = spawn_avatar(&mut commands, &mut meshes, &mut materials, parent, at, yaw, sp, ls);
-                commands.entity(who).insert(Remote { id, anchor: (ship, deck), goal: at, yaw, seen: t, seated: mode == 1, look: (sp, ls) });
+                let who = spawn_avatar(&mut commands, &mut meshes, &mut materials, parent, at, yaw, look, seed.0);
+                commands.entity(who).insert(Remote { id, anchor: (ship, deck), goal: at, yaw, seen: t, seated, suited, look, shown: false });
             }
             K_SHIP => {
-                let (Some(_id), Some(h), Some(pos), Some(rot), Some(vel)) = (r.u8(), r.u32(), r.v3(), r.q(), r.v3()) else { continue };
+                let (Some(_id), Some(h), Some(pos), Some(rot), Some(vel), Some(ang), Some(thrust), Some(turn), Some(flags)) = (r.u8(), r.u32(), r.v3(), r.q(), r.v3(), r.v3(), r.v3(), r.v3(), r.u8()) else { continue };
                 let Some((e, _)) = by_hash.get(&h) else { continue };
                 // (Never fight the player for the ship they're flying.)
-                if flying.is_some_and(|f| f == *e || kids.get(*e).is_ok_and(|k| k.contains(&f))) {
+                if flying == Some(*e) {
                     continue;
                 }
-                if let Ok((mut tf, mut ship)) = ships.get_mut(*e) {
-                    let at = pos - origin.0;
-                    // Snap if far off, else ease toward it (the rest is its velocity).
-                    tf.translation = if tf.translation.distance(at) > 30.0 { at } else { tf.translation.lerp(at, 0.5) };
-                    tf.rotation = tf.rotation.slerp(rot, 0.5);
-                    ship.vel = vel;
-                    ship.thrust = Vec3::ZERO;
-                    ship.rot_cmd = Vec3::ZERO;
-                    ship.ang_vel = Vec3::ZERO;
-                    commands.entity(*e).insert(RemoteDriven);
+                let docked = flags & 1 != 0;
+                let Ok((mut tf, mut ship, parent)) = ships.get_mut(*e) else { continue };
+                if ship.docked && parent.is_some() {
+                    if docked {
+                        // Docked here as there: nothing to do.
+                        continue;
+                    }
+                    // They've cast off: our copy leaves its berth too, into
+                    // the world frame (where their updates are).
+                    for mut port in &mut ports {
+                        if port.occupant == Some(*e) {
+                            port.occupant = None;
+                        }
+                    }
+                    commands.entity(*e).remove::<ChildOf>();
+                    ship.docked = false;
+                    tf.translation = pos - origin.0;
+                    tf.rotation = rot;
                 }
+                let at = pos - origin.0;
+                if std::env::var_os("BTF_NETLOG").is_some() {
+                    info!("net: ship {h} to {at:.1?} (ours {:.1?}, docked here {})", tf.translation, ship.docked);
+                }
+                // Snap if far off, else ease toward it; between updates it
+                // flies on their controls, as they fly it.
+                tf.translation = if tf.translation.distance(at) > 30.0 { at } else { tf.translation.lerp(at, 0.35) };
+                tf.rotation = if tf.rotation.angle_between(rot) > 0.5 { rot } else { tf.rotation.slerp(rot, 0.35) };
+                ship.vel = vel;
+                ship.ang_vel = ang;
+                ship.thrust = thrust;
+                ship.rot_cmd = turn;
+                ship.dampers = flags & 2 != 0;
+                ship.braking = flags & 4 != 0;
+                commands.entity(*e).insert(RemoteDriven);
             }
             K_SHOT => {
                 let (Some(_id), Some(from_u), Some(rel), Some(carrier), Some(scale), Some(streak), Some(race), Some(heavy)) = (r.u8(), r.v3(), r.v3(), r.v3(), r.v3(), r.f32(), r.u8(), r.u8()) else { continue };
@@ -525,24 +568,48 @@ fn deck_index(deck: Entity, ship: Entity, kids: &Query<&Children>, decks: &Query
     kids.get(ship).ok().and_then(|k| k.iter().filter(|k| decks.contains(*k)).position(|k| k == deck)).map(|i| i as u8).unwrap_or(255)
 }
 
+/// Another player: their body, dressed as they chose, standing on `parent`
+/// (a deck) or out in the universe.
 #[allow(clippy::too_many_arguments)]
-fn spawn_avatar(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, parent: Option<Entity>, at: Vec3, yaw: f32, species: u8, look: u32) -> Entity {
-    use crate::bazaar::Species;
-    let sp = match species {
-        1 => Species::Tessari,
-        2 => Species::Vorr,
-        3 => Species::Ixil,
-        5 => Species::Oruun,
-        6 => Species::Silent,
-        _ => Species::Human,
-    };
-    // (spawn_person wants a deck: out in the open, a holder in the world.)
-    let holder = parent.unwrap_or_else(|| commands.spawn((Transform::default(), Visibility::default())).id());
-    let who = crate::bazaar::spawn_person(commands, meshes, materials, holder, sp, at, yaw, look as i32);
-    if parent.is_none() {
-        commands.entity(who).insert(ChildOf(holder));
+fn spawn_avatar(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, parent: Option<Entity>, at: Vec3, yaw: f32, look: (u8, PlayerLook), universe: u32) -> Entity {
+    let (body, look) = look;
+    let body = [BodyType::Male, BodyType::Female, BodyType::Androgynous][body as usize % 3];
+    let who = commands
+        .spawn((Transform::from_translation(at).with_rotation(Quat::from_rotation_y(yaw)), Visibility::Hidden, crate::player::WornLook(look)))
+        .id();
+    if let Some(p) = parent {
+        commands.entity(who).insert(ChildOf(p));
     }
+    crate::player::spawn_player_body(commands, who, meshes, materials, body, look.seed, look.morph(universe));
     who
+}
+
+fn write_look(w: W, body: BodyType, l: &PlayerLook) -> W {
+    let body = match body {
+        BodyType::Male => 0,
+        BodyType::Female => 1,
+        BodyType::Androgynous => 2,
+    };
+    w.u8(body).u32(l.seed).u8(l.species).u8(l.variant).u8(l.arms).u8(l.outfit).u8(l.helmet).u8(l.armour).u8(l.boots).u8(l.primary).u8(l.secondary).u8(l.plate).u8(l.lights)
+}
+
+fn read_look(r: &mut R) -> Option<(u8, PlayerLook)> {
+    let body = r.u8()?;
+    let l = PlayerLook {
+        seed: r.u32()?,
+        species: r.u8()?,
+        variant: r.u8()?,
+        arms: r.u8()?,
+        outfit: r.u8()?,
+        helmet: r.u8()?,
+        armour: r.u8()?,
+        boots: r.u8()?,
+        primary: r.u8()?,
+        secondary: r.u8()?,
+        plate: r.u8()?,
+        lights: r.u8()?,
+    };
+    Some((body, l))
 }
 
 /// A client that has just joined is put beside the host, wherever they
@@ -585,27 +652,46 @@ fn place_beside_host(
 }
 
 /// Other players glide toward where they last said they were.
-fn avatars(time: Res<Time>, mut q: Query<(&Remote, &mut Transform)>, mut commands: Commands, seated: Query<(), With<crate::boarding::Seated>>, ids: Query<Entity, With<Remote>>) {
+#[allow(clippy::type_complexity)]
+fn avatars(
+    time: Res<Time>,
+    mut q: Query<(Entity, &mut Remote, &mut Transform, &mut Visibility)>,
+    mut commands: Commands,
+    seated: Query<(), With<crate::boarding::Seated>>,
+    children: Query<&Children>,
+    dressed: Query<(), (With<crate::rig::RigModel>, Without<crate::rig::Reveal>)>,
+    mut helmet: Query<&mut Visibility, (With<crate::humanoid::HelmetPart>, Without<Remote>, Without<crate::humanoid::HairPart>)>,
+    mut hair: Query<&mut Visibility, (With<crate::humanoid::HairPart>, Without<Remote>, Without<crate::humanoid::HelmetPart>)>,
+) {
     let k = (time.delta_secs() * 10.0).min(1.0);
-    for (rm, mut tf) in &mut q {
+    for (e, mut rm, mut tf, mut vis) in &mut q {
         if tf.translation.distance(rm.goal) > 8.0 {
             tf.translation = rm.goal;
         } else {
             tf.translation = tf.translation.lerp(rm.goal, k);
         }
         tf.rotation = tf.rotation.slerp(Quat::from_rotation_y(rm.yaw), k);
-    }
-    // At a helm: sitting at the controls.
-    for e in &ids {
-        if let Ok((rm, _)) = q.get(e) {
-            match (rm.seated, seated.contains(e)) {
-                (true, false) => {
-                    commands.entity(e).insert((crate::boarding::Seated, crate::boarding::Role::Pilot));
-                }
-                (false, true) => {
-                    commands.entity(e).remove::<(crate::boarding::Seated, crate::boarding::Role)>();
-                }
-                _ => {}
+        // At a helm: sitting at the controls.
+        match (rm.seated, seated.contains(e)) {
+            (true, false) => {
+                commands.entity(e).insert((crate::boarding::Seated, crate::boarding::Role::Pilot));
+            }
+            (false, true) => {
+                commands.entity(e).remove::<(crate::boarding::Seated, crate::boarding::Role)>();
+            }
+            _ => {}
+        }
+        // Not until their real body is dressed; then helmet on or off, as theirs is.
+        if !rm.shown && children.iter_descendants(e).any(|d| dressed.contains(d)) {
+            rm.shown = true;
+            *vis = Visibility::Inherited;
+        }
+        for d in children.iter_descendants(e) {
+            if let Ok(mut v) = helmet.get_mut(d) {
+                v.set_if_neq(if rm.suited { Visibility::Inherited } else { Visibility::Hidden });
+            }
+            if let Ok(mut v) = hair.get_mut(d) {
+                v.set_if_neq(if rm.suited { Visibility::Hidden } else { Visibility::Inherited });
             }
         }
     }
@@ -615,7 +701,7 @@ fn avatars(time: Res<Time>, mut q: Query<(&Remote, &mut Transform)>, mut command
 fn send(
     time: Res<Time>,
     mut net: ResMut<Net>,
-    look: Res<PlayerLook>,
+    (look, body): (Res<PlayerLook>, Res<BodyType>),
     origin: Res<crate::origin::Origin>,
     player: Query<(&Player, &ChildOf, &GlobalTransform, &Transform)>,
     is_ship: Query<(), With<Ship>>,
@@ -667,12 +753,14 @@ fn send(
     if std::env::var_os("BTF_NETLOG").is_some() {
         info!("net: sending state as {} to {:?} ({} peers)", net.me, net.host, net.peers.len());
     }
-    let w = W::new(K_STATE).u8(net.me).u32(hash).u8(di).v3(pos).f32(p.body_yaw).u8((p.mode == Mode::Piloting) as u8).u8(look.species).u32(look.seed);
+    let flags = (p.mode == Mode::Piloting) as u8 | (*crate::player::SUITED.lock().unwrap() as u8) << 1;
+    let w = write_look(W::new(K_STATE).u8(net.me).u32(hash).u8(di).v3(pos).f32(p.body_yaw).u8(flags), *body, &look);
     net.send_all(&w.0, None);
     // And the ship we're flying.
     if let Some((v, gt, sh, _)) = flying.and_then(|f| ships.get(f).ok()) {
         let (_, rot, tr) = gt.to_scale_rotation_translation();
-        let w = W::new(K_SHIP).u8(net.me).u32(name_hash(v.name)).v3(tr + origin.0).q(rot).v3(sh.vel);
+        let flags = sh.docked as u8 | (sh.dampers as u8) << 1 | (sh.braking as u8) << 2;
+        let w = W::new(K_SHIP).u8(net.me).u32(name_hash(v.name)).v3(tr + origin.0).q(rot).v3(sh.vel).v3(sh.ang_vel).v3(sh.thrust).v3(sh.rot_cmd).u8(flags);
         net.send_all(&w.0, None);
     }
 }

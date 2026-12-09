@@ -937,12 +937,15 @@ fn dress_bodies(
     models: Query<&RigModel>,
     fp: Query<(), With<FirstPersonRig>>,
     roles: Query<&crate::boarding::Role>,
-    look: Option<Res<crate::player::PlayerLook>>,
+    (look, worn): (Option<Res<crate::player::PlayerLook>>, Query<&crate::player::WornLook>),
     (kit_files, gltfs, gnodes, gmeshes, gskins, assets): (Option<Res<KitOutfits>>, Res<Assets<bevy::gltf::Gltf>>, Res<Assets<bevy::gltf::GltfNode>>, Res<Assets<bevy::gltf::GltfMesh>>, Res<Assets<bevy::gltf::GltfSkin>>, Res<AssetServer>),
 ) {
-    let look_now = look.map(|l| *l).unwrap_or_default();
-    let outfit_index = look_now.outfit;
+    let mine = look.map(|l| *l).unwrap_or_default();
     for (e, mesh, skin, tf, parent) in &bodies {
+        // Another player wears their own look (carried on their body); you, yours.
+        let worn = parents.iter_ancestors(e).find_map(|a| worn.get(a).ok()).map(|w| w.0);
+        let look_now = worn.unwrap_or(mine);
+        let outfit_index = look_now.outfit;
         let race = names.get(parent.parent()).is_ok_and(|n| crate::rig::is_race_body(n.as_str()));
         if !race && !names.get(parent.parent()).is_ok_and(|n| n.as_str().to_ascii_lowercase().starts_with("superhero")) {
             continue;
@@ -980,7 +983,8 @@ fn dress_bodies(
             // Every outfit is sealed at the neck, helmet or not.
             list.push((Garment::Hood, Color::srgb(0.07, 0.07, 0.08), false));
             // Where the lamp's beam comes from: on the bone under this outfit's lamp.
-            if !first_person {
+            // (Your lamp only: another player's beam isn't yours to aim.)
+            if !first_person && worn.is_none() {
                 let mount = player_mount(outfit_index);
                 if let (Some(at), Some(j)) = (lamp_point(&src, &joints, &rest, mount), joints.iter().position(|n| n == mount.bone())) {
                     if let (Some(bone), Some(m)) = (skin.joints.get(j), ibp.get(j)) {
