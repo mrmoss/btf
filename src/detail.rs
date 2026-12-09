@@ -74,24 +74,31 @@ fn add_detail(
 
 /// Textures load without mipmaps, so at a distance fine detail (hull panel
 /// lines) aliases and crawls as things move: it reads as shaking. Every
-/// 8-bit colour texture gets a full mip chain (box-filtered, built on a
-/// background thread so no frame waits for it) and trilinear, anisotropic
-/// sampling.
-#[derive(Default)]
-pub struct MipJobs(Vec<(AssetId<Image>, usize, bevy::tasks::Task<(Vec<u8>, u32)>)>);
-
-pub fn build_mips(mut events: MessageReader<AssetEvent<Image>>, mut images: ResMut<Assets<Image>>, mut jobs: Local<MipJobs>) {
+/// 8-bit colour texture gets a full mip chain (box-filtered) and trilinear,
+/// anisotropic sampling.
+///
+/// The chains are built in the frame the texture arrives, on every core at
+/// once, before the renderer first sends it to the GPU. Built later (on a
+/// background thread, as they were) each texture went up twice, and the
+/// first copy stayed in video memory as long as a material's bind group held
+/// it: gigabytes, which overran a 6 GB card and froze the whole desktop.
+pub fn build_mips(mut events: MessageReader<AssetEvent<Image>>, mut images: ResMut<Assets<Image>>) {
     use bevy::image::{ImageFilterMode, ImageSamplerDescriptor};
     use bevy::render::render_resource::{TextureFormat, TextureUsages};
     if std::env::var_os("BTF_NO_MIPS").is_some() {
         events.clear();
         return;
     }
+    // Nothing bigger than settings::TEX_CAP across (BTF_TEX_MAX to change): the 4096 and 8192 textures some models bring cost four and
+    // sixteen times the memory for detail you'd need your nose on the wall
+    // to see.
+    let cap = std::env::var("BTF_TEX_MAX").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(crate::settings::TEX_CAP.load(std::sync::atomic::Ordering::Relaxed)).max(64);
     // Only textures loaded from files (never the engine's own render targets
     // or font atlases).
-    let ids: Vec<AssetId<Image>> = events.read().filter_map(|e| match e { AssetEvent::LoadedWithDependencies { id } => Some(*id), _ => None }).collect();
-    for id in ids {
-        let Some(img) = images.get(id) else { continue };
+    let mut todo: Vec<(AssetId<Image>, Vec<u8>, u32, u32, bool)> = Vec::new();
+    for e in events.read() {
+        let (AssetEvent::Added { id } | AssetEvent::LoadedWithDependencies { id }) = e else { continue };
+        let Some(img) = images.get(*id) else { continue };
         let d = &img.texture_descriptor;
         if d.usage.intersects(TextureUsages::RENDER_ATTACHMENT | TextureUsages::STORAGE_BINDING) || d.mip_level_count > 1 || d.size.depth_or_array_layers != 1 {
             continue;
@@ -103,51 +110,36 @@ pub fn build_mips(mut events: MessageReader<AssetEvent<Image>>, mut images: ResM
         if w < 64 || h < 64 || !w.is_power_of_two() || !h.is_power_of_two() {
             continue;
         }
-        let Some(base) = img.data.clone() else { continue };
-        if base.len() != (w * h * 4) as usize {
+        let Some(base) = img.data.as_ref() else { continue };
+        if base.len() != (w * h * 4) as usize || todo.iter().any(|(t, ..)| t == id) {
             continue;
         }
-        let srgb = d.format == TextureFormat::Rgba8UnormSrgb;
-        let len = base.len();
-        // Nothing bigger than 2048 across (1024 on a built-in GPU; BTF_TEX_MAX
-        // to change): the
-        // 4096 and 8192 textures some models bring cost four and sixteen
-        // times the memory for detail you'd need your nose on the wall to
-        // see, and memory is what a built-in GPU runs short of first.
-        let cap = std::env::var("BTF_TEX_MAX").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(crate::settings::TEX_CAP.load(std::sync::atomic::Ordering::Relaxed)).max(64);
-        let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-            let (data, levels) = mip_chain(base, w, h, srgb);
-            let (mut off, mut lw, mut lh, mut k) = (0usize, w, h, 0u32);
-            while (lw > cap || lh > cap) && k + 1 < levels {
-                off += (lw * lh * 4) as usize;
-                lw = (lw / 2).max(1);
-                lh = (lh / 2).max(1);
-                k += 1;
-            }
-            (if k == 0 { data } else { data[off..].to_vec() }, levels - k)
-        });
-        jobs.0.push((id, len, task));
+        todo.push((*id, base.clone(), w, h, d.format == TextureFormat::Rgba8UnormSrgb));
     }
-    // Finished chains go onto their images.
-    let mut i = 0;
-    while i < jobs.0.len() {
-        if !jobs.0[i].2.is_finished() {
-            i += 1;
-            continue;
+    if todo.is_empty() {
+        return;
+    }
+    let done = bevy::tasks::ComputeTaskPool::get().scope(|s| {
+        for (id, base, w, h, srgb) in todo {
+            s.spawn(async move {
+                let (data, levels) = mip_chain(base, w, h, srgb);
+                let (mut off, mut lw, mut lh, mut k) = (0usize, w, h, 0u32);
+                while (lw > cap || lh > cap) && k + 1 < levels {
+                    off += (lw * lh * 4) as usize;
+                    lw = (lw / 2).max(1);
+                    lh = (lh / 2).max(1);
+                    k += 1;
+                }
+                (id, if k == 0 { data } else { data[off..].to_vec() }, levels - k, lw, lh)
+            });
         }
-        let (id, len, task) = jobs.0.swap_remove(i);
-        let Some((data, levels)) = bevy::tasks::block_on(task).into() else { continue };
+    });
+    for (id, data, levels, w, h) in done {
         let Some(img) = images.get_mut(id) else { continue };
-        if img.data.as_ref().is_none_or(|d| d.len() != len) || img.texture_descriptor.mip_level_count > 1 {
-            continue;
-        }
-        // (Fewer levels than a full chain: the top ones were dropped.)
-        let full = 32 - img.width().max(img.height()).leading_zeros();
-        let shift = full.saturating_sub(levels);
-        img.texture_descriptor.size.width = (img.width() >> shift).max(1);
-        img.texture_descriptor.size.height = (img.height() >> shift).max(1);
-        img.data = Some(data);
+        img.texture_descriptor.size.width = w;
+        img.texture_descriptor.size.height = h;
         img.texture_descriptor.mip_level_count = levels;
+        img.data = Some(data);
         let mut d = match &img.sampler {
             bevy::image::ImageSampler::Descriptor(d) => d.clone(),
             _ => ImageSamplerDescriptor::linear(),

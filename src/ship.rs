@@ -1668,8 +1668,11 @@ fn doors(
         }
         // Quick enough to be open by the time you reach it.
         let speed = 4.0;
-        if (door.t == 0.0 && target > 0.0) || (door.t == 1.0 && target < 1.0) {
-            sfx.play(crate::audio::Sfx::Door, world, 0.5);
+        // A soft background sigh, not a hiss in your ear. Not at the start
+        // (every door settling as the ships appear) and not for the outer
+        // doors, which open by themselves.
+        if ((door.t == 0.0 && target > 0.0) || (door.t == 1.0 && target < 1.0)) && !door.outer && time.elapsed_secs() > 5.0 {
+            sfx.play(crate::audio::Sfx::Door, world, 0.15);
         }
         door.t += (target - door.t).clamp(-speed * dt, speed * dt);
         let e = door.t * door.t * (3.0 - 2.0 * door.t);

@@ -77,7 +77,74 @@ pub fn assets_dir() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets"))
 }
 
+const HELP: &str = "\
+BTF: walk your freighter's decks, fly it, explore.
+
+Usage: btf [options]
+
+Options:
+  -h, --help          show this and exit
+  --windowed          start in a window this run
+  --safe              safe mode: basic GPU features and limits, no MSAA, no shadows.
+                      Chosen by itself after a start that crashed or hung.
+  --lowspec           the lighter settings used on built-in and Intel GPUs
+  --gpu <name>        use the GPU whose name contains this (nvidia, arc, radeon...)
+  --backend <api>     graphics API: vulkan, gl, dx12 or metal
+  --nofleet           leave out the fleet of other ships and stations (much lighter)
+  --explore           ship explorer (builds with --features explorer only)
+
+Each option has an environment variable too: BTF_WINDOWED=1, BTF_SAFE=1,
+BTF_LOWSPEC=1, BTF_GPU=<name>, BTF_BACKEND=<api>, BTF_NOFLEET=1.
+More switches:
+  BTF_TEX_MAX=<px>    largest texture size (2048; 1024 on built-in and Intel GPUs;
+                      512 in safe mode). Lower it if the game runs out of video memory.
+  BTF_PRESENT=<mode>  present mode: fifo, relaxed, mailbox or immediate
+  BTF_SCALE=<percent> render scale
+
+Settings: ~/.config/btf/settings.txt (ESC in game). Crash details: ~/.config/btf/crash.log.
+In game: ESC menu and settings, F11 fullscreen, H hides the help.
+";
+
+/// Command-line options become their BTF_* environment variables, which the
+/// rest of the game reads.
+fn parse_args() {
+    let mut args = std::env::args().skip(1);
+    let set = |k: &str, v: &str| {
+        // SAFETY: called first thing in main, before any other thread exists.
+        unsafe { std::env::set_var(k, v) }
+    };
+    while let Some(a) = args.next() {
+        let (flag, inline) = match a.split_once('=') {
+            Some((f, v)) => (f.to_string(), Some(v.to_string())),
+            None => (a.clone(), None),
+        };
+        let mut value = |name: &str| {
+            inline.clone().or_else(|| args.next()).unwrap_or_else(|| {
+                eprintln!("{name} needs a value (btf --help)");
+                std::process::exit(2);
+            })
+        };
+        match flag.as_str() {
+            "-h" | "--help" => {
+                print!("{HELP}");
+                std::process::exit(0);
+            }
+            "--windowed" => set("BTF_WINDOWED", "1"),
+            "--safe" => set("BTF_SAFE", "1"),
+            "--lowspec" => set("BTF_LOWSPEC", "1"),
+            "--nofleet" => set("BTF_NOFLEET", "1"),
+            "--gpu" => set("BTF_GPU", &value("--gpu")),
+            "--backend" => set("BTF_BACKEND", &value("--backend")),
+            "--explore" => {}
+            _ => {
+                eprintln!("ignoring unknown option {a} (btf --help lists them)");
+            }
+        }
+    }
+}
+
 fn main() {
+    parse_args();
     if cfg!(not(feature = "explorer")) && std::env::args().any(|a| a == "--explore") {
         eprintln!("--explore needs the ship explorer: cargo run --release --features explorer -- --explore");
     }

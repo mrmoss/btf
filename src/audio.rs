@@ -248,11 +248,15 @@ fn build_sounds(mut commands: Commands, mut assets: ResMut<Assets<AudioSource>>)
             }),
         );
     }
-    // Door: a filtered air hiss sweeping up then down.
+    // Door: a low, soft air sigh, rising and falling (lower and gentler
+    // than a hiss, so it sits in the background).
     {
         let mut n = Noise(15);
         let mut bp = Bp { low: 0.0, band: 0.0 };
-        add(Sfx::Door, synth(0.6, |t, _| bp.run(n.next(), 600.0 + (t * 5.2).sin() * 900.0, 0.6) * (t * std::f32::consts::PI / 0.6).sin()));
+        add(Sfx::Door, synth(0.7, |t, _| {
+            let env = (t * std::f32::consts::PI / 0.7).sin();
+            bp.run(n.next(), 320.0 + (t * 4.5).sin() * 260.0, 0.9) * env * env
+        }));
     }
     // Docking clamp: heavy clunk with a metallic ring.
     {

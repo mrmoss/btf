@@ -696,7 +696,11 @@ pub fn dump_mem(time: Res<Time>, mut done: Local<bool>, meshes: Res<Assets<Mesh>
     let mut ims = Vec::new();
     for (id, im) in images.iter() {
         ni += 1;
-        let b = im.data.as_ref().map(|d| d.len()).unwrap_or(0);
+        // Sized from the descriptor (an image whose data lives only on the GPU has none here).
+        let d = &im.texture_descriptor;
+        let px = d.size.width as usize * d.size.height as usize * d.size.depth_or_array_layers as usize;
+        let bpp = d.format.block_copy_size(None).unwrap_or(4) as usize;
+        let b = px * bpp * if d.mip_level_count > 1 { 4 } else { 3 } / 3;
         bytes += b;
         ims.push((b >> 20, im.width(), im.height(), im.texture_descriptor.size.depth_or_array_layers, im.texture_descriptor.mip_level_count, format!("{:?}", im.texture_descriptor.format), id));
     }

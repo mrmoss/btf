@@ -146,9 +146,13 @@ fn gpu_defaults(adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
     }
     let first = !test_run() && std::env::var_os("BTF_SETTINGS").is_none() && config_path().is_some_and(|p| !p.exists());
     let forced = std::env::var("BTF_LOWSPEC").is_ok_and(|v| v != "0");
-    // A built-in GPU shares the machine's memory: textures no bigger than
-    // 1024 across there (2048 elsewhere).
-    if forced || integrated || safe_mode() {
+    // Textures no bigger than 1024 across on a built-in GPU (it shares the
+    // machine's memory) and on Intel's: an Arc A380 has 6 GB, and at 2048 the
+    // game needs more than that, and then the driver stalls the whole desktop.
+    // 512 in safe mode; 2048 elsewhere.
+    if safe_mode() {
+        TEX_CAP.store(512, std::sync::atomic::Ordering::Relaxed);
+    } else if forced || integrated || intel {
         TEX_CAP.store(1024, std::sync::atomic::Ordering::Relaxed);
     }
     if forced || (first && (intel || integrated)) {
@@ -253,7 +257,8 @@ impl Settings {
                 s.parse(&text);
             }
         }
-        if test_run() {
+        // BTF_WINDOWED=1 or --windowed: start in a window (saved only if you then change a setting in the menu).
+        if test_run() || std::env::var_os("BTF_WINDOWED").is_some() || std::env::args().any(|a| a == "--windowed") {
             s.display = Display::Windowed;
         }
         if std::env::var_os("BTF_NOVSYNC").is_some() {

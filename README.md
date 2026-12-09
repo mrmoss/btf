@@ -38,8 +38,11 @@ for laptops with two. The GPU in use is printed at startup.
 If the game crashes, the details go to `~/.config/btf/crash.log`, and the next
 start runs in safe mode (basic GPU features, no MSAA, no shadows); `BTF_SAFE=1`
 asks for safe mode any time. Textures are kept to 2048 px (1024 on built-in
-GPUs); `BTF_TEX_MAX=<px>` changes that. `BTF_PRESENT=fifo|relaxed|mailbox|immediate`
-forces a present mode (vsync uses mailbox).
+and Intel GPUs, 512 in safe mode); `BTF_TEX_MAX=<px>` changes that. If the
+game fills the card's video memory the driver can stall the whole desktop:
+lower it. `BTF_PRESENT=fifo|relaxed|mailbox|immediate`
+forces a present mode (vsync uses mailbox). `btf --help` lists the command-line
+options (`--windowed`, `--safe`, `--gpu`, `--backend`, `--nofleet`...).
 The GPU in use is printed in the log at startup.
 
 Click the window to capture the mouse, `Esc` to release it. `Esc` always
