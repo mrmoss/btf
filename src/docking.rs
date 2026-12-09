@@ -507,7 +507,13 @@ fn dock_motion(mut commands: Commands, time: Res<Time>, mut q: Query<(Entity, &m
 }
 
 /// An airlock opens when there is another deck's floor just outside it.
-fn airlock_links(mut decks: Query<(Entity, &mut Deck, &GlobalTransform)>, moving: Query<(), With<DockingMotion>>, parents: Query<&ChildOf>) {
+fn airlock_links(mut decks: Query<(Entity, &mut Deck, &GlobalTransform)>, moving: Query<(), With<DockingMotion>>, parents: Query<&ChildOf>, scopes: Query<(&crate::ship::Telescope, &ChildOf)>, frames: Query<&GlobalTransform, Without<Deck>>) {
+    // Collar sleeves still running out (or in), anywhere: (where, world).
+    let sliding: Vec<Vec3> = scopes
+        .iter()
+        .filter(|(s, _)| s.moving)
+        .filter_map(|(s, c)| decks.get(c.parent()).map(|d| d.2.transform_point(s.face)).ok().or_else(|| frames.get(c.parent()).ok().map(|g| g.transform_point(s.face))))
+        .collect();
     let snapshot: Vec<(Entity, Mat4, Vec<Rect>, Option<crate::ship::Ground>)> = decks
         .iter()
         .map(|(e, d, gt)| (e, gt.affine().inverse().into(), d.floors.clone(), d.ground.clone()))
@@ -518,7 +524,11 @@ fn airlock_links(mut decks: Query<(Entity, &mut Deck, &GlobalTransform)>, moving
         for i in 0..deck.airlocks.len() {
             let a = &deck.airlocks[i];
             let world = gt.transform_point(a.center + a.outward * 0.6);
+            // (Nor till both sleeves have met: the one here, and the other
+            // ship's across from it. No glimpse of space in between.)
+            let sleeves = sliding.iter().any(|p| p.distance(world) < 12.0);
             let open = !settling
+                && !sleeves
                 && snapshot.iter().any(|(other, inv, floors, ground)| {
                     if *other == e {
                         return false;
@@ -616,8 +626,10 @@ pub(crate) fn telescopes(
         // (Running out further takes longer: a couple of metres a second.)
         let goal = if want { extra } else { s.extra };
         if s.t == target && !first && (s.extra - goal).abs() < 0.01 {
+            s.moving = false;
             continue;
         }
+        s.moving = true;
         s.t += (target - s.t).clamp(-dt * 0.5, dt * 0.5);
         s.extra += (goal - s.extra).clamp(-dt * 2.5, dt * 2.5);
         let e = s.t * s.t * (3.0 - 2.0 * s.t);

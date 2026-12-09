@@ -55,7 +55,7 @@ impl Plugin for ArmsPlugin {
             .add_systems(Update, drones.before(fire_control))
             .add_systems(Startup, setup)
             .add_systems(Update, (fire_control.after(PlayerSet).after(crate::ship::ShipSim), recover, shimmer, debug_turrets, flashes))
-            .add_systems(PostUpdate, (tracers, dress_beams, beams).chain().before(bevy::transform::TransformSystems::Propagate))
+            .add_systems(PostUpdate, (tracers, dress_beams, beams).chain().in_set(ArmsFx).before(bevy::transform::TransformSystems::Propagate))
             .add_systems(PostUpdate, defend.before(DamageSet))
             .add_systems(PostUpdate, target_mark.after(bevy::transform::TransformSystems::Propagate));
     }
@@ -1149,6 +1149,7 @@ fn fire_control(
     screens: Query<(&super::plan::FeedScreen, &GlobalTransform)>,
     feed: Query<(&GlobalTransform, &Camera, &Projection), With<super::BowCam>>,
     mut pose: Query<&mut Transform, Without<Ship>>,
+    ports: Query<&crate::docking::DockingPort>,
 ) {
     let dt = time.delta_secs();
     for (_, mut a, ..) in &mut armed {
@@ -1168,7 +1169,10 @@ fn fire_control(
     let busy: Vec<Entity> = armed.iter().filter(|(e, a, ..)| a.auto || Some(*e) == piloted).map(|(e, ..)| e).collect();
     for vessel in busy {
         let Ok((e, mut arms, ship, gt, def)) = armed.get_mut(vessel) else { continue };
-        if ship.docked || arms.mounts.is_empty() || def.is_some_and(|d| d.disabled) {
+        // (Docked at a collar, ship to ship, it can still fight; set down
+        // in a hangar or on a pad, it can't.)
+        let berthed = ship.docked && !parents.get(e).ok().and_then(|p| ports.get(p.parent()).ok()).is_some_and(|p| p.entry.is_some() && !p.landing);
+        if berthed || arms.mounts.is_empty() || def.is_some_and(|d| d.disabled) {
             continue;
         }
         let yours = Some(e) == piloted;
@@ -1402,7 +1406,7 @@ fn fire_control(
                     MeshMaterial3d(aa.round[i].clone()),
                     Transform::from_scale(Vec3::ZERO),
                     NotShadowCaster,
-                    Beam { ship: e, gun: Some((src, Vec3::ZERO)), muzzle: inv.transform_point3(from - lag), dir: gt.rotation().inverse() * dir, t: 0.0, life: 0.55, tick: 0.0, spot: None },
+                    Beam { ship: e, gun: Some((src, Vec3::ZERO)), muzzle: inv.transform_point3(from - lag), dir: gt.rotation().inverse() * dir, t: 0.0, life: 0.55, tick: 0.0, spot: None, ghost: false, aim: (Vec3::ZERO, Vec3::NEG_Z) },
                     ChildOf(e),
                 ));
                 sfx.play_on(Sfx::Needle, from, 0.8, e);
@@ -1455,7 +1459,7 @@ fn fire_control(
                     MeshMaterial3d(aa.laser.clone()),
                     Transform::from_scale(Vec3::ZERO),
                     NotShadowCaster,
-                    Beam { ship: e, gun: Some((src, Vec3::new(o * 0.32 * scale, 0.0, 0.0))), muzzle: inv.transform_point3(from - lag), dir: gt.rotation().inverse() * dir, t: 0.0, life: 0.7, tick: 0.0, spot: None },
+                    Beam { ship: e, gun: Some((src, Vec3::new(o * 0.32 * scale, 0.0, 0.0))), muzzle: inv.transform_point3(from - lag), dir: gt.rotation().inverse() * dir, t: 0.0, life: 0.7, tick: 0.0, spot: None, ghost: false, aim: (Vec3::ZERO, Vec3::NEG_Z) },
                     ChildOf(e),
                 ));
             }
@@ -1759,6 +1763,10 @@ pub struct Beam {
     tick: f32,
     /// The glow where it lands.
     spot: Option<Entity>,
+    /// Another player's (seen, harmless: their game deals the damage).
+    ghost: bool,
+    /// Where it was drawn from, and down which way, last (ship space).
+    aim: (Vec3, Vec3),
 }
 
 /// How far a beam reaches, and what a bite of it does.
@@ -1773,11 +1781,23 @@ fn beam_light(mats: &Assets<StandardMaterial>, m: &Handle<StandardMaterial>) -> 
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+/// A target drone, for the network: (its ship, its orbit: radius, height,
+/// angle, rate).
+pub(crate) fn drone_orbit(d: &Drone) -> (Entity, [f32; 4]) {
+    (d.home, [d.r, d.y, d.a, d.w])
+}
+
+/// Shots and beams drawn (and beams landing) each frame.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ArmsFx;
+
 /// A beam's own look: a tube (its own mesh, so each end can be drawn as
 /// wide as it needs) with a soft glow round it in the beam's colour.
 #[derive(Component)]
-struct BeamLook {
+pub(crate) struct BeamLook {
     mesh: Handle<Mesh>,
+    /// The glow it was fired in (before it was dressed).
+    pub(crate) glow: Vec3,
 }
 
 const BEAM_SIDES: usize = 8;
@@ -1843,7 +1863,7 @@ fn dress_beams(
             ..default()
         });
         let mesh = meshes.add(beam_mesh());
-        commands.entity(e).insert((Mesh3d(mesh.clone()), MeshMaterial3d(core), BeamLook { mesh: mesh.clone() }));
+        commands.entity(e).insert((Mesh3d(mesh.clone()), MeshMaterial3d(core), BeamLook { mesh: mesh.clone(), glow: Vec3::new(c.red, c.green, c.blue) }));
         commands.spawn((Mesh3d(mesh), MeshMaterial3d(glow), Transform::from_scale(Vec3::new(3.5, 3.5, 1.0)), NotShadowCaster, ChildOf(e)));
     }
 }
@@ -1888,6 +1908,7 @@ fn beams(
             }
             _ => (b.muzzle, b.dir.normalize_or(Vec3::NEG_Z)),
         };
+        b.aim = (lfrom, ldir);
         let from = sgt.transform_point(lfrom);
         let dir = (sgt.rotation() * ldir).normalize_or(Vec3::NEG_Z);
         // What it lands on: the nearest hull (its hit spheres, or anything
@@ -1924,7 +1945,7 @@ fn beams(
         b.tick -= dt;
         if b.tick <= 0.0 {
             b.tick = BEAM_BITE.0;
-            if let Some(v) = victim {
+            if let Some(v) = victim.filter(|_| !b.ghost) {
                 damage.0.push((v, BEAM_BITE.1));
                 attacks.0.push((v, b.ship, BEAM_BITE.1));
             }
@@ -2183,50 +2204,84 @@ fn target_mark(
 
 /// A beam's ship, its gun (0 turret, 1 launcher, 2 third; and which), where
 /// on the gun, and how long it lasts.
-pub(crate) fn beam_info(b: &Beam) -> Option<(Entity, u8, u16, Vec3, f32)> {
-    let (g, off) = b.gun?;
-    let (k, j) = match g {
-        GunRef::Turret(j) => (0, j as u16),
-        GunRef::Launcher => (1, 0),
-        GunRef::Third => (2, 0),
-    };
-    Some((b.ship, k, j, off, b.life))
+/// A beam, for the network: (ship, from, down which way (ship space), age, life).
+pub(crate) fn beam_state(b: &Beam) -> (Entity, Vec3, Vec3, f32, f32, bool) {
+    (b.ship, b.aim.0, b.aim.1, b.t, b.life, b.ghost)
 }
 
-/// A beam another player fired, from the same gun on our copy of the ship.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn remote_beam(commands: &mut Commands, aa: &ArmsAssets, ship: Entity, kind: u8, j: u16, off: Vec3, life: f32, race: Race) {
-    let g = match kind {
-        0 => GunRef::Turret(j as usize),
-        1 => GunRef::Launcher,
-        _ => GunRef::Third,
-    };
-    let mat = if race == Race::Human { aa.laser.clone() } else { aa.round[idx(race)].clone() };
-    commands.spawn((
-        Mesh3d(aa.beam.clone()),
-        MeshMaterial3d(mat),
-        Transform::from_scale(Vec3::ZERO),
-        NotShadowCaster,
-        Beam { ship, gun: Some((g, off)), muzzle: Vec3::ZERO, dir: Vec3::NEG_Z, t: 0.0, life, tick: 0.0, spot: None },
-        ChildOf(ship),
-    ));
+/// Another player's beam, laid as theirs is now (ship space).
+pub(crate) fn steer_beam(b: &mut Beam, from: Vec3, dir: Vec3) {
+    b.muzzle = from;
+    b.dir = dir;
+}
+
+/// A beam another player fired: from where theirs is on our copy of the
+/// ship, in its colour; it follows their gun as they send it.
+pub(crate) fn remote_beam(commands: &mut Commands, aa: &ArmsAssets, mat: Handle<StandardMaterial>, ship: Entity, from: Vec3, dir: Vec3, life: f32) -> Entity {
+    commands
+        .spawn((
+            Mesh3d(aa.beam.clone()),
+            MeshMaterial3d(mat),
+            Transform::from_scale(Vec3::ZERO),
+            NotShadowCaster,
+            Beam { ship, gun: None, muzzle: from, dir, t: 0.0, life, tick: 0.0, spot: None, ghost: true, aim: (from, dir) },
+            ChildOf(ship),
+        ))
+        .id()
 }
 
 /// A shot another player fired: seen, harmless (their side deals the
 /// damage).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn remote_shot(commands: &mut Commands, aa: &ArmsAssets, bullets: &BulletAssets, from: Vec3, rel: Vec3, carrier: Vec3, scale: Vec3, streak: f32, race: Race, heavy: bool, shooter: Option<Entity>) -> Entity {
+pub(crate) fn remote_shot(commands: &mut Commands, mat: Handle<StandardMaterial>, bullets: &BulletAssets, from: Vec3, rel: Vec3, carrier: Vec3, scale: Vec3, streak: f32, heavy: bool, shooter: Option<Entity>) -> Entity {
     let speed = rel.length();
     let dir = rel.normalize_or(Vec3::NEG_Z);
     let b = fire_carried(commands, bullets, None, from, rel, carrier, 0.0, shooter, heavy);
-    commands.entity(b).insert((MeshMaterial3d(aa.round[idx(race)].clone()), Transform::from_translation(from).looking_to(dir, if dir.y.abs() > 0.9 { Vec3::X } else { Vec3::Y }).with_scale(scale), Tracer(scale, streak, speed), crate::projectile::Ghost));
+    commands.entity(b).insert((MeshMaterial3d(mat), Transform::from_translation(from).looking_to(dir, if dir.y.abs() > 0.9 { Vec3::X } else { Vec3::Y }).with_scale(scale), Tracer(scale, streak, speed), crate::projectile::Ghost));
     b
 }
 
-/// A race as a number, and back (for the network).
-pub(crate) fn race_code(r: Race) -> u8 {
-    idx(r) as u8
+/// The glow a shot or beam is drawn in (to send it, exactly).
+pub(crate) fn glow_of(mats: &Assets<StandardMaterial>, m: &Handle<StandardMaterial>) -> Vec3 {
+    mats.get(m).map(|m| Vec3::new(m.emissive.red, m.emissive.green, m.emissive.blue)).unwrap_or(Vec3::new(14.0, 9.0, 3.0))
 }
-pub(crate) fn race_of_code(c: u8) -> Race {
-    [Race::Human, Race::Tessari, Race::Vorr, Race::Ixil, Race::Oruun, Race::Ancient, Race::Silent][(c as usize).min(6)]
+
+/// A material glowing just so: one of ours if it matches (they all do, the
+/// palette being the same everywhere), else made once.
+pub(crate) fn glow_mat(aa: &ArmsAssets, materials: &mut Assets<StandardMaterial>, glow: Vec3) -> Handle<StandardMaterial> {
+    static MADE: std::sync::Mutex<Vec<(Vec3, Handle<StandardMaterial>)>> = std::sync::Mutex::new(Vec::new());
+    for h in aa.round.iter().chain(aa.heavy.iter()).chain(std::iter::once(&aa.laser)) {
+        if glow_of(materials, h).distance(glow) < 0.01 {
+            return h.clone();
+        }
+    }
+    let mut made = MADE.lock().unwrap();
+    if let Some((_, h)) = made.iter().find(|(g, _)| g.distance(glow) < 0.01) {
+        return h.clone();
+    }
+    let h = materials.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::rgb(glow.x, glow.y, glow.z), ..default() });
+    made.push((glow, h.clone()));
+    h
 }
+
+/// Every turret's lay (turned, lifted): the mounts, then the launcher and
+/// the third weapon.
+pub(crate) fn turret_lays(arms: &Arms) -> Vec<(f32, f32)> {
+    arms.mounts.iter().chain(arms.launcher.iter()).chain(arms.third.iter()).map(|m| (m.yaw, m.pitch)).collect()
+}
+
+/// Lay our copy's turrets as another player's are (and turn their heads).
+pub(crate) fn lay_turrets<F: bevy::ecs::query::QueryFilter>(arms: &mut Arms, lays: &[(f32, f32)], pose: &mut Query<&mut Transform, F>) {
+    let arms = &mut *arms;
+    for (m, (y, p)) in arms.mounts.iter_mut().chain(arms.launcher.iter_mut()).chain(arms.third.iter_mut()).zip(lays) {
+        m.yaw = *y;
+        m.pitch = *p;
+        if let Some(mut t) = m.head.and_then(|h| pose.get_mut(h).ok()) {
+            t.rotation = m.rot * Quat::from_rotation_y(m.yaw);
+        }
+        if let Some(mut t) = m.gun.and_then(|g| pose.get_mut(g).ok()) {
+            t.rotation = Quat::from_rotation_x(m.pitch);
+        }
+    }
+}
+

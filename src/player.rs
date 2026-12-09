@@ -25,10 +25,11 @@ impl Plugin for PlayerPlugin {
         app.insert_resource(Controls { external: true, ..default() })
             .init_resource::<BodyType>()
             .init_resource::<ForceBody>()
+            .init_resource::<Shake>()
             .add_systems(PostStartup, spawn_player)
             .add_systems(
                 Update,
-                (cursor_grab, change_body, interact, walk, helm, camera_rig, animate_body)
+                (cursor_grab, change_body, interact, walk, helm, feel_hits, camera_rig, shake_camera, animate_body)
                     .chain()
                     .in_set(PlayerSet)
                     .before(crate::ship::ShipSim),
@@ -1026,6 +1027,98 @@ fn camera_clear(deck: &Deck, p: Vec3) -> bool {
 
 /// Whether your helmet is on (for multiplayer: the others see it).
 pub static SUITED: std::sync::Mutex<bool> = std::sync::Mutex::new(true);
+
+/// What a body is doing, as the animations need it: yours from your
+/// controls, another player's from the network.
+#[derive(Component, Clone, Copy, Default, PartialEq)]
+pub struct Mimic {
+    pub piloting: bool,
+    pub rolling: bool,
+    /// Off the ground: (rising, about to land).
+    pub airborne: bool,
+    pub rising: bool,
+    pub landing: bool,
+    pub crouch: f32,
+    pub pitch: f32,
+    pub item: crate::gear::Item,
+    /// Gun up (just fired, or aiming).
+    pub ready: bool,
+    pub dead: bool,
+    pub flashlight: bool,
+}
+
+impl Mimic {
+    pub fn of(p: &Player, gear: &crate::gear::Gear, dead: bool) -> Self {
+        let airborne = p.hop > p.stand + 0.05;
+        Self {
+            piloting: p.mode == Mode::Piloting,
+            rolling: p.roll >= 0.0,
+            airborne,
+            rising: p.vy > 0.8,
+            landing: p.vy < -1.0 && p.hop - p.stand < 0.7,
+            crouch: p.crouch,
+            pitch: p.pitch,
+            item: gear.item,
+            ready: gear.ready > 0.0,
+            dead,
+            flashlight: gear.flashlight,
+        }
+    }
+}
+
+/// How hard the view is shaking (hits on the ship you're aboard); dies away.
+#[derive(Resource, Default)]
+pub struct Shake(pub f32);
+
+/// The ship you're aboard taking a hit (from anyone, in any game): a jolt
+/// through the frame you feel, and hear.
+#[allow(clippy::type_complexity)]
+fn feel_hits(
+    time: Res<Time>,
+    mut shake: ResMut<Shake>,
+    mut sfx: ResMut<crate::audio::SfxQueue>,
+    player: Single<&ChildOf, With<Player>>,
+    is_ship: Query<(), With<Ship>>,
+    parents: Query<&ChildOf>,
+    ships: Query<(&GlobalTransform, Option<&crate::combat::Health>, Option<&crate::fleet::arms::Defence>), With<Ship>>,
+    (mut last, mut quiet): (Local<Option<(Entity, f32)>>, Local<f32>),
+) {
+    let dt = time.delta_secs();
+    shake.0 *= (-dt * 5.0).exp();
+    *quiet -= dt;
+    let Some(ship) = vessel_of(player.parent(), &is_ship, &parents) else {
+        *last = None;
+        return;
+    };
+    let Ok((gt, hp, def)) = ships.get(ship) else { return };
+    let max = hp.map(|h| h.max).unwrap_or(100.0).max(1.0);
+    let total = hp.map(|h| h.hp).unwrap_or(0.0) + def.map(|d| d.shield).unwrap_or(0.0);
+    if let Some((s, before)) = *last {
+        let drop = before - total;
+        if s == ship && drop > 0.01 {
+            // Bigger hits (for the ship's size) shake harder.
+            shake.0 = (shake.0 + 0.3 + drop / (max * 0.04)).min(1.6);
+            if *quiet <= 0.0 {
+                sfx.play_on(crate::audio::Sfx::Hull, gt.translation(), (0.4 + drop / (max * 0.05)).min(1.5), ship);
+                *quiet = 0.18;
+            }
+        }
+    }
+    *last = Some((ship, total));
+}
+
+/// The view shakes with the hits (after it's placed each frame).
+fn shake_camera(time: Res<Time>, shake: Res<Shake>, controls: Res<Controls>, player: Single<&Player>, mut cam: Single<&mut Transform, With<PlayerCamera>>) {
+    if shake.0 < 0.01 {
+        return;
+    }
+    let t = time.elapsed_secs();
+    let n = Vec3::new((t * 53.0).sin() + (t * 31.0).cos() * 0.5, (t * 47.0).cos() + (t * 29.0).sin() * 0.5, (t * 41.0).sin()) / 1.5;
+    // (The chase camera is further out: it moves more.)
+    let far = controls.external && player.mode == Mode::Piloting;
+    cam.translation += n * shake.0 * if far { 0.35 } else { 0.035 };
+    cam.rotation *= Quat::from_euler(EulerRot::XYZ, n.x * 0.012 * shake.0, n.y * 0.008 * shake.0, n.z * 0.02 * shake.0);
+}
 
 /// Seats other players are sitting in (deck, spot in its frame): taken.
 pub static TAKEN_SEATS: std::sync::Mutex<Vec<(Entity, Vec3)>> = std::sync::Mutex::new(Vec::new());

@@ -56,6 +56,7 @@ mod station;
 mod textures;
 mod trex;
 mod net;
+mod netsync;
 mod universe;
 mod world;
 mod worlds;
@@ -257,6 +258,7 @@ fn main() {
         .add_plugins((limbs::LimbsPlugin, wander::WanderPlugin))
         .add_plugins(fleet::FleetPlugin)
         .add_plugins(net::NetPlugin)
+        .add_plugins(netsync::NetSyncPlugin)
         .add_plugins(critters::CrittersPlugin)
         .add_plugins(skins::SkinsPlugin)
         .add_plugins(customize::CustomizePlugin)

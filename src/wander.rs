@@ -203,7 +203,7 @@ impl Grid {
 #[derive(Resource, Default)]
 struct Grids(HashMap<Entity, Option<Grid>>);
 
-fn walk(time: Res<Time>, mut grids: ResMut<Grids>, decks: Query<&Deck>, mut q: Query<(&mut Walker, &mut Transform, &ChildOf, Option<&crate::combat::Health>)>) {
+fn walk(time: Res<Time>, mut grids: ResMut<Grids>, decks: Query<&Deck>, mut q: Query<(&mut Walker, &mut Transform, &ChildOf, Option<&crate::combat::Health>), Without<crate::netsync::Puppet>>) {
     let dt = time.delta_secs().min(0.1);
     let log = std::env::var_os("BTF_WALKLOG").is_some() && (time.elapsed_secs() % 2.0) < dt;
     if log {

@@ -1,0 +1,731 @@
+//! Multiplayer, beyond the players themselves: what they do (hand guns,
+//! the scanner, their ships' guns, turrets and target drones), and the
+//! world's own movers (crew, droids, the crowd, traffic), which the host's
+//! game runs for everyone.
+//!
+//! Who decides what: each player's game decides for them, the ship they fly
+//! and any turrets they've set loose (and those turrets' drones); the
+//! host's decides for everything else that moves. Damage goes to whoever
+//! decides for the thing hit: a client's shot at a crewman is the host's to
+//! deal; a hit on a ship is dealt in every game.
+
+use std::collections::{HashMap, HashSet};
+
+use bevy::prelude::*;
+
+use crate::combat::{DamageQueue, DamageSet, Health, HitSphere, HullSphere};
+use crate::fleet::arms::{self, Arms, Beam, Tracer};
+use crate::net::{deck_index, deck_of, name_hash, now, Inbox, Net, RemoteShot, Role, K_BEAM, K_SHOT, R, W};
+use crate::player::Player;
+use crate::ship::{Deck, Ship, Vessel};
+
+const K_PFIRE: u8 = 9;
+const K_SCAN: u8 = 10;
+const K_BEAMAIM: u8 = 11;
+const K_TURRETS: u8 = 12;
+const K_DRONES: u8 = 13;
+const K_MOVERS: u8 = 14;
+const K_DMG: u8 = 15;
+
+/// How often turrets, beams and drones are told (per second).
+const AIM_RATE: f32 = 20.0;
+/// How often the world's movers are told.
+const MOVER_RATE: f32 = 15.0;
+/// Every mover again (moving or not) this often (s).
+const MOVER_REFRESH: f32 = 4.0;
+
+pub struct NetSyncPlugin;
+
+impl Plugin for NetSyncPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Movers>()
+            .init_resource::<Incoming>()
+            .add_systems(Update, (key_movers, hear_fx, hear_ships, hear_movers, hear_damage).chain().after(crate::net::NetReceive).before(crate::ship::ShipSim))
+            .add_systems(Update, fly_puppet_drones.after(hear_ships))
+            .add_systems(PostUpdate, (tell_ship_fx, tell_gear, tell_movers).after(arms::ArmsFx))
+            .add_systems(PostUpdate, pass_damage.in_set(NetDamage).after(arms::ArmsFx).before(DamageSet))
+            .add_systems(PostUpdate, place_puppets.before(bevy::transform::TransformSystems::Propagate));
+    }
+}
+
+/// Where damage is passed between games (before anything shields it).
+#[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
+pub struct NetDamage;
+
+// ---------------------------------------------------------------------------
+// Ships' guns: beams, turrets, drones.
+
+/// One of our beams the others see, by number.
+#[derive(Component)]
+pub struct NetBeam(u16);
+
+/// Another player's beam: (their number, the beam's).
+#[derive(Component)]
+struct RemoteBeam(u8, u16);
+
+/// One of our target drones, by number.
+#[derive(Component)]
+struct NetDrone(u16);
+
+/// Another player's target drone, flying the orbit theirs flies:
+/// (their number, ship, drone number; radius, height, angle, rate).
+#[derive(Component)]
+pub struct PuppetDrone {
+    pid: u8,
+    ship: u32,
+    id: u16,
+    orbit: [f32; 4],
+    seen: f32,
+}
+
+/// The ships this game decides for: the one you fly, and any whose turrets
+/// you've set loose.
+fn ours<'a>(flying: Option<Entity>, ships: impl Iterator<Item = (Entity, &'a Arms)>) -> HashSet<Entity> {
+    let mut s: HashSet<Entity> = ships.filter(|(_, a)| a.auto).map(|(e, _)| e).collect();
+    s.extend(flying);
+    s
+}
+
+fn flown(player: &Query<(Entity, &Player, &ChildOf)>, is_ship: &Query<(), With<Ship>>, parents: &Query<&ChildOf>) -> Option<Entity> {
+    let (_, p, c) = player.single().ok()?;
+    if p.mode != crate::player::Mode::Piloting {
+        return None;
+    }
+    crate::player::vessel_of(c.parent(), is_ship, parents)
+}
+
+/// Our ships' shots, beams (and where they point), turrets and drones go out.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn tell_ship_fx(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut net: ResMut<Net>,
+    origin: Res<crate::origin::Origin>,
+    mats: Res<Assets<StandardMaterial>>,
+    (player, is_ship, parents): (Query<(Entity, &Player, &ChildOf)>, Query<(), With<Ship>>, Query<&ChildOf>),
+    ships: Query<(Entity, &Vessel, &Ship, Option<&Arms>)>,
+    shots: Query<(Entity, &crate::projectile::Bullet, &Transform, &Tracer, &MeshMaterial3d<StandardMaterial>), (Added<Tracer>, Without<crate::projectile::Ghost>)>,
+    beams: Query<(Entity, &Beam, Option<&NetBeam>, Option<&arms::BeamLook>, &MeshMaterial3d<StandardMaterial>)>,
+    drones: Query<(Entity, &arms::Drone, Option<&NetDrone>)>,
+    (mut next, mut ids): (Local<f32>, Local<u16>),
+) {
+    if !net.live() {
+        return;
+    }
+    let mine = ours(flown(&player, &is_ship, &parents), ships.iter().filter_map(|(e, _, _, a)| a.map(|a| (e, a))));
+    let hash = |e: Entity| ships.get(e).map(|s| name_hash(s.1.name)).unwrap_or(0);
+    for (e, b, tf, tr, m) in &shots {
+        let Some(s) = b.shooter.filter(|s| mine.contains(s)) else { continue };
+        let carrier = ships.get(s).map(|x| x.2.vel).unwrap_or_default();
+        net.next_shot = net.next_shot.wrapping_add(1);
+        let id = net.next_shot;
+        commands.entity(e).insert(crate::projectile::NetShot(id));
+        let w = W::new(K_SHOT).u8(net.me).u32(hash(s)).u16(id).v3(tf.translation + origin.0).v3(b.vel - carrier).v3(carrier).v3(tr.0).f32(tr.1).v3(arms::glow_of(&mats, &m.0)).u8(b.heavy as u8);
+        net.send_all(&w.0, None);
+    }
+    // New beams: from where, which way, how long, what colour.
+    for (e, b, nb, look, m) in &beams {
+        let (ship, from, dir, t, life, ghost) = arms::beam_state(b);
+        if ghost || nb.is_some() || !mine.contains(&ship) {
+            continue;
+        }
+        *ids = ids.wrapping_add(1);
+        commands.entity(e).insert(NetBeam(*ids));
+        let glow = look.map(|l| l.glow).unwrap_or_else(|| arms::glow_of(&mats, &m.0));
+        let w = W::new(K_BEAM).u8(net.me).u32(hash(ship)).u16(*ids).v3(from).v3(dir).f32(life - t).v3(glow);
+        net.send_all(&w.0, None);
+    }
+    let t = now(&time);
+    if t < *next {
+        return;
+    }
+    *next = t + 1.0 / AIM_RATE;
+    // Where every beam of ours points now, as its gun turns.
+    for (_, b, nb, ..) in &beams {
+        let (ship, from, dir, ..) = arms::beam_state(b);
+        if let Some(nb) = nb {
+            net.send_all(&W::new(K_BEAMAIM).u8(net.me).u32(hash(ship)).u16(nb.0).v3(from).v3(dir).0, None);
+        }
+    }
+    // How our turrets are laid, and our drones' orbits.
+    for &s in &mine {
+        let Ok((_, v, _, Some(a))) = ships.get(s) else { continue };
+        let lays = arms::turret_lays(a);
+        if !lays.is_empty() {
+            let mut w = W::new(K_TURRETS).u8(net.me).u32(name_hash(v.name)).u8(lays.len().min(60) as u8);
+            for (y, p) in lays.iter().take(60) {
+                w = w.f32(*y).f32(*p);
+            }
+            net.send_all(&w.0, None);
+        }
+        let mut list = Vec::new();
+        for (e, d, nd) in &drones {
+            let (home, orbit) = arms::drone_orbit(d);
+            if home != s {
+                continue;
+            }
+            let id = match nd {
+                Some(n) => n.0,
+                None => {
+                    *ids = ids.wrapping_add(1);
+                    commands.entity(e).insert(NetDrone(*ids));
+                    *ids
+                }
+            };
+            list.push((id, orbit));
+        }
+        if a.auto {
+            let mut w = W::new(K_DRONES).u8(net.me).u32(name_hash(v.name)).u8(list.len().min(40) as u8);
+            for (id, o) in list.iter().take(40) {
+                w = w.u16(*id).f32(o[0]).f32(o[1]).f32(o[2]).f32(o[3]);
+            }
+            net.send_all(&w.0, None);
+        }
+    }
+}
+
+/// Their beams (begun and steered), turrets and drones, on our copies.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn hear_ships(
+    mut commands: Commands,
+    time: Res<Time>,
+    inbox: Res<Inbox>,
+    net: Res<Net>,
+    aa: Option<Res<arms::ArmsAssets>>,
+    (mut meshes, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<StandardMaterial>>),
+    vessels: Query<(Entity, &Vessel)>,
+    mut armed: Query<&mut Arms>,
+    mut pose: Query<&mut Transform, (Without<Ship>, Without<PuppetDrone>)>,
+    mut beams: Query<(&RemoteBeam, &mut Beam)>,
+    mut puppets: Query<(Entity, &mut PuppetDrone, &Transform), Without<Ship>>,
+    (gts, mut booms): (Query<&GlobalTransform>, ResMut<crate::ordnance::Explosions>),
+    mut look: Local<Option<(Handle<Mesh>, Handle<Mesh>, Handle<StandardMaterial>, Handle<StandardMaterial>)>>,
+) {
+    let Some(aa) = aa else { return };
+    let t = now(&time);
+    let by_hash: HashMap<u32, Entity> = vessels.iter().map(|(e, v)| (name_hash(v.name), e)).collect();
+    for (kind, bytes) in &inbox.0 {
+        let Some((_, mut r)) = R::open(bytes) else { continue };
+        match *kind {
+            K_BEAM => {
+                let (Some(pid), Some(h), Some(id), Some(from), Some(dir), Some(life), Some(glow)) = (r.u8(), r.u32(), r.u16(), r.v3(), r.v3(), r.f32(), r.v3()) else { continue };
+                if pid == net.me {
+                    continue;
+                }
+                let Some(&ship) = by_hash.get(&h) else { continue };
+                let mat = arms::glow_mat(&aa, &mut materials, glow);
+                let e = arms::remote_beam(&mut commands, &aa, mat, ship, from, dir, life.clamp(0.05, 3.0));
+                commands.entity(e).insert(RemoteBeam(pid, id));
+            }
+            K_BEAMAIM => {
+                let (Some(pid), Some(_h), Some(id), Some(from), Some(dir)) = (r.u8(), r.u32(), r.u16(), r.v3(), r.v3()) else { continue };
+                for (rb, mut b) in &mut beams {
+                    if rb.0 == pid && rb.1 == id {
+                        arms::steer_beam(&mut b, from, dir);
+                    }
+                }
+            }
+            K_TURRETS => {
+                let (Some(pid), Some(h), Some(n)) = (r.u8(), r.u32(), r.u8()) else { continue };
+                if pid == net.me {
+                    continue;
+                }
+                let lays: Vec<(f32, f32)> = (0..n).map_while(|_| Some((r.f32()?, r.f32()?))).collect();
+                let Some(&ship) = by_hash.get(&h) else { continue };
+                // (Not the turrets we're working ourselves.)
+                if let Ok(mut a) = armed.get_mut(ship) {
+                    if !a.auto {
+                        arms::lay_turrets(&mut a, &lays, &mut pose);
+                    }
+                }
+            }
+            K_DRONES => {
+                let (Some(pid), Some(h), Some(n)) = (r.u8(), r.u32(), r.u8()) else { continue };
+                if pid == net.me {
+                    continue;
+                }
+                let list: Vec<(u16, [f32; 4])> = (0..n).map_while(|_| Some((r.u16()?, [r.f32()?, r.f32()?, r.f32()?, r.f32()?]))).collect();
+                let Some(&home) = by_hash.get(&h) else { continue };
+                // Gone from their list: shot down (or called in).
+                for (e, pd, tf) in &puppets {
+                    if pd.pid == pid && pd.ship == h && !list.iter().any(|(id, _)| *id == pd.id) {
+                        if let Ok(g) = gts.get(home) {
+                            booms.0.push((g.transform_point(tf.translation), 6.0, 0.0, Some(home)));
+                        }
+                        commands.entity(e).try_despawn();
+                    }
+                }
+                let (ball, ring, body, lamp) = look
+                    .get_or_insert_with(|| {
+                        (
+                            meshes.add(Sphere::new(1.0).mesh().ico(2).unwrap()),
+                            meshes.add(Torus::new(1.15, 1.45)),
+                            materials.add(StandardMaterial { base_color: Color::srgb(0.85, 0.35, 0.1), metallic: 0.6, perceptual_roughness: 0.4, ..default() }),
+                            materials.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::rgb(8.0, 2.0, 0.5), ..default() }),
+                        )
+                    })
+                    .clone();
+                for (id, orbit) in list {
+                    if let Some((_, mut pd, _)) = puppets.iter_mut().find(|(_, pd, _)| pd.pid == pid && pd.ship == h && pd.id == id) {
+                        pd.orbit = orbit;
+                        pd.seen = t;
+                        continue;
+                    }
+                    let [rr, y, a, _] = orbit;
+                    let e = commands
+                        .spawn((
+                            PuppetDrone { pid, ship: h, id, orbit, seen: t },
+                            Health::new(25.0),
+                            Name::new("TARGET DRONE"),
+                            Mesh3d(ball.clone()),
+                            MeshMaterial3d(body.clone()),
+                            Transform::from_xyz(a.cos() * rr, y, a.sin() * rr).with_scale(Vec3::splat(2.0)),
+                            Visibility::default(),
+                            ChildOf(home),
+                        ))
+                        .id();
+                    commands.spawn((Mesh3d(ring.clone()), MeshMaterial3d(lamp.clone()), Transform::default(), bevy::light::NotShadowCaster, ChildOf(e)));
+                    commands.spawn((HitSphere { radius: 2.4, owner: e }, HullSphere, Transform::default(), Visibility::default(), ChildOf(e)));
+                }
+            }
+            _ => {}
+        }
+    }
+    // (Their drones, unheard of for a while: they've gone.)
+    for (e, pd, _) in &puppets {
+        if t - pd.seen > 3.0 {
+            commands.entity(e).try_despawn();
+        }
+    }
+}
+
+/// Their drones fly the orbits theirs fly (the same sum, so the same place).
+fn fly_puppet_drones(time: Res<Time>, mut q: Query<(&mut PuppetDrone, &mut Transform)>) {
+    let dt = time.delta_secs();
+    let t = time.elapsed_secs();
+    for (mut d, mut tf) in &mut q {
+        let [r, y, a, w] = d.orbit;
+        let a = a + w * dt;
+        d.orbit[2] = a;
+        tf.translation = Vec3::new(a.cos() * r, y + (t * 0.3 + a).sin() * r * 0.08, a.sin() * r);
+        tf.rotate_y(dt * 0.8);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Hand guns and the scanner.
+
+/// Our shots on foot and the scanner's beam go out (where on which deck).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn tell_gear(
+    mut commands: Commands,
+    mut net: ResMut<Net>,
+    origin: Res<crate::origin::Origin>,
+    gear: Res<crate::gear::Gear>,
+    player: Query<(Entity, &ChildOf), With<Player>>,
+    (is_ship, parents, kids, decks): (Query<(), With<Ship>>, Query<&ChildOf>, Query<&Children>, Query<(), With<Deck>>),
+    vessels: Query<&Vessel>,
+    gts: Query<&GlobalTransform>,
+    shots: Query<(Entity, &crate::projectile::Bullet, &Transform, Option<&ChildOf>), (Added<crate::projectile::Bullet>, Without<crate::projectile::Ghost>)>,
+    keyed: Query<(), With<NetKey>>,
+) {
+    if !net.live() {
+        return;
+    }
+    let Ok((pe, c)) = player.single() else { return };
+    let deck = c.parent();
+    let ship = crate::player::vessel_of(deck, &is_ship, &parents);
+    let (hash, di) = match ship.and_then(|s| vessels.get(s).ok().map(|v| (s, v))) {
+        Some((s, v)) => (name_hash(v.name), deck_index(deck, s, &kids, &decks)),
+        None => (0, 0),
+    };
+    // (In the deck's frame; out in the open, the universe's.)
+    let to_local = |w: Vec3| if hash == 0 { w + origin.0 } else { gts.get(deck).map(|g| g.affine().inverse().transform_point3(w)).unwrap_or(w) };
+    use crate::gear::Item;
+    let item = match gear.item {
+        Item::Carbine => 3,
+        Item::Relic => 4,
+        _ => 1,
+    };
+    for (e, b, tf, parent) in &shots {
+        // (The host's movers shoot too: traffic out in the open.)
+        if net.role == Role::Host && parent.is_none() && b.shooter.is_some_and(|s| keyed.contains(s)) {
+            net.next_shot = net.next_shot.wrapping_add(1);
+            let id = net.next_shot;
+            commands.entity(e).insert(crate::projectile::NetShot(id));
+            net.send_all(&W::new(K_PFIRE).u8(net.me).u16(id).u32(0).u8(0).v3(tf.translation + origin.0).v3(b.vel).u8(5).0, None);
+            continue;
+        }
+        if b.shooter != Some(pe) {
+            continue;
+        }
+        net.next_shot = net.next_shot.wrapping_add(1);
+        let id = net.next_shot;
+        commands.entity(e).insert(crate::projectile::NetShot(id));
+        let (pos, vel) = if hash == 0 { (tf.translation + origin.0, b.vel) } else { (tf.translation, b.vel) };
+        net.send_all(&W::new(K_PFIRE).u8(net.me).u16(id).u32(hash).u8(di).v3(pos).v3(vel).u8(item).0, None);
+    }
+    if let Some((a, b)) = gear.scan_beam {
+        net.send_all(&W::new(K_SCAN).u8(net.me).u32(hash).u8(di).v3(to_local(a)).v3(to_local(b)).0, None);
+    }
+}
+
+/// Their shots on foot (seen, heard, harmless here) and their scanning.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn hear_fx(
+    mut commands: Commands,
+    inbox: Res<Inbox>,
+    net: Res<Net>,
+    origin: Res<crate::origin::Origin>,
+    bullets: Option<Res<crate::projectile::BulletAssets>>,
+    fx: Option<Res<crate::gear::FxAssets>>,
+    mut sfx: ResMut<crate::audio::SfxQueue>,
+    vessels: Query<(Entity, &Vessel)>,
+    (kids, decks, gts): (Query<&Children>, Query<(), With<Deck>>, Query<&GlobalTransform>),
+) {
+    let (Some(bullets), Some(fx)) = (bullets, fx) else { return };
+    let place = |h: u32, di: u8| -> Option<Option<Entity>> {
+        if h == 0 {
+            return Some(None);
+        }
+        let ship = vessels.iter().find(|(_, v)| name_hash(v.name) == h)?.0;
+        Some(Some(deck_of(ship, di, &kids, &decks)?))
+    };
+    for (kind, bytes) in &inbox.0 {
+        let Some((_, mut r)) = R::open(bytes) else { continue };
+        match *kind {
+            K_PFIRE => {
+                let (Some(pid), Some(sid), Some(h), Some(di), Some(pos), Some(vel), Some(item)) = (r.u8(), r.u16(), r.u32(), r.u8(), r.v3(), r.v3(), r.u8()) else { continue };
+                if pid == net.me {
+                    continue;
+                }
+                let Some(deck) = place(h, di) else { continue };
+                let at = if deck.is_none() { pos - origin.0 } else { pos };
+                let relic = item == 4;
+                let e = crate::projectile::fire(&mut commands, &bullets, deck, at, vel, 0.0, None, relic);
+                commands.entity(e).insert((crate::projectile::Ghost, RemoteShot(pid, sid)));
+                let world = match deck {
+                    Some(d) => gts.get(d).map(|g| g.transform_point(at)).unwrap_or(at),
+                    None => at,
+                };
+                use crate::audio::Sfx;
+                let s = match item {
+                    // (A ship's gun out in space: not heard.)
+                    5 => continue,
+                    3 => Sfx::Carbine,
+                    4 => Sfx::Cannon,
+                    _ => Sfx::Pistol,
+                };
+                sfx.play(s, world, if relic { 0.5 } else { 1.0 });
+            }
+            K_SCAN => {
+                let (Some(pid), Some(h), Some(di), Some(a), Some(b)) = (r.u8(), r.u32(), r.u8(), r.v3(), r.v3()) else { continue };
+                if pid == net.me {
+                    continue;
+                }
+                let Some(deck) = place(h, di) else { continue };
+                let (a, b) = match deck {
+                    Some(d) => match gts.get(d) {
+                        Ok(g) => (g.transform_point(a), g.transform_point(b)),
+                        Err(_) => continue,
+                    },
+                    None => (a - origin.0, b - origin.0),
+                };
+                crate::gear::spawn_beam(&mut commands, &fx, &fx.scan_mat, a, b, 0.008, 0.06);
+            }
+            _ => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The world's movers.
+
+/// Something that moves on its own, known by the same number in every game
+/// (from what it is, where it's put and where it starts).
+#[derive(Component, Clone, Copy)]
+pub struct NetKey(pub u32);
+
+/// (Client) a mover the host runs: it goes where the host says.
+#[derive(Component)]
+pub struct Puppet {
+    at: Vec3,
+    rot: Quat,
+    /// In the universe's frame (traffic), not its parent's.
+    world: bool,
+    heard: bool,
+}
+
+/// Every mover by its number.
+#[derive(Resource, Default)]
+struct Movers(HashMap<u32, Entity>);
+
+fn fnv(h: u32, bytes: &[u8]) -> u32 {
+    bytes.iter().fold(h, |h, b| (h ^ *b as u32).wrapping_mul(16777619))
+}
+
+/// New movers get their numbers (and, in a client, are handed to the host).
+#[allow(clippy::type_complexity)]
+fn key_movers(
+    mut commands: Commands,
+    net: Res<Net>,
+    mut movers: ResMut<Movers>,
+    new: Query<(Entity, &Transform, Option<&ChildOf>, Has<crate::wander::Walker>, Has<crate::universe::Traffic>), Or<(Added<crate::wander::Walker>, Added<crate::universe::Traffic>, Added<crate::bazaar::Npc>)>>,
+    names: Query<&Name>,
+) {
+    if net.role == Role::Single {
+        return;
+    }
+    movers.0.retain(|_, e| commands.get_entity(*e).is_ok());
+    for (e, tf, parent, walker, traffic) in &new {
+        let kind: u8 = if traffic { 2 } else if walker { 1 } else { 3 };
+        let mut h = fnv(2166136261, &[kind]);
+        if let Some(n) = parent.and_then(|p| names.get(p.parent()).ok()) {
+            h = fnv(h, n.as_str().as_bytes());
+        }
+        if let Ok(n) = names.get(e) {
+            h = fnv(h, n.as_str().as_bytes());
+        }
+        let q = (tf.translation * 100.0).round().as_ivec3();
+        for v in [q.x, q.y, q.z] {
+            h = fnv(h, &v.to_le_bytes());
+        }
+        // (Two alike: the next number.)
+        while movers.0.get(&h).is_some_and(|o| *o != e) {
+            h = h.wrapping_add(1);
+        }
+        movers.0.insert(h, e);
+        commands.entity(e).insert(NetKey(h));
+        if net.role == Role::Client {
+            commands.entity(e).insert(Puppet { at: tf.translation, rot: tf.rotation, world: traffic, heard: false });
+        }
+    }
+}
+
+/// (Host) movers that moved go out, and every one now and then.
+#[allow(clippy::type_complexity)]
+fn tell_movers(
+    time: Res<Time>,
+    net: Res<Net>,
+    origin: Res<crate::origin::Origin>,
+    moved: Query<&NetKey, Changed<Transform>>,
+    all: Query<(&NetKey, &Transform, Option<&Health>, Option<&Visibility>, Has<crate::universe::Traffic>)>,
+    movers: Res<Movers>,
+    (mut dirty, mut next, mut refresh): (Local<HashSet<u32>>, Local<f32>, Local<f32>),
+) {
+    if net.role != Role::Host || !net.live() {
+        return;
+    }
+    dirty.extend(moved.iter().map(|k| k.0));
+    let t = now(&time);
+    if t < *next {
+        return;
+    }
+    *next = t + 1.0 / MOVER_RATE;
+    if t > *refresh {
+        *refresh = t + MOVER_REFRESH;
+        dirty.extend(movers.0.keys().copied());
+    }
+    let mut batch: Vec<u8> = Vec::new();
+    let mut n = 0u16;
+    let flush = |batch: &mut Vec<u8>, n: &mut u16| {
+        if *n > 0 {
+            let mut w = W::new(K_MOVERS).u16(*n);
+            w.0.extend_from_slice(batch);
+            net.send_all(&w.0, None);
+        }
+        batch.clear();
+        *n = 0;
+    };
+    for k in dirty.drain() {
+        let Some(&e) = movers.0.get(&k) else { continue };
+        let Ok((_, tf, hp, vis, traffic)) = all.get(e) else { continue };
+        let dead = hp.is_some_and(|h| !h.alive());
+        let hidden = vis.is_some_and(|v| *v == Visibility::Hidden);
+        let pos = if traffic { tf.translation + origin.0 } else { tf.translation };
+        let w = W(Vec::new()).u32(k).u8(dead as u8 | (hidden as u8) << 1).v3(pos).q(tf.rotation);
+        batch.extend_from_slice(&w.0);
+        n += 1;
+        if n >= 34 {
+            flush(&mut batch, &mut n);
+        }
+    }
+    flush(&mut batch, &mut n);
+}
+
+/// (Client) where the host says its movers are.
+fn hear_movers(inbox: Res<Inbox>, net: Res<Net>, movers: Res<Movers>, mut q: Query<(&mut Puppet, Option<&Health>, &mut Visibility)>, mut damage: ResMut<DamageQueue>) {
+    if net.role != Role::Client {
+        return;
+    }
+    for (kind, bytes) in &inbox.0 {
+        if *kind != K_MOVERS {
+            continue;
+        }
+        let Some((_, mut r)) = R::open(bytes) else { continue };
+        let Some(n) = r.u16() else { continue };
+        for _ in 0..n {
+            let (Some(k), Some(flags), Some(pos), Some(rot)) = (r.u32(), r.u8(), r.v3(), r.q()) else { break };
+            let Some(&e) = movers.0.get(&k) else { continue };
+            let Ok((mut p, hp, mut vis)) = q.get_mut(e) else { continue };
+            p.at = pos;
+            p.rot = rot;
+            p.heard = true;
+            if flags & 1 != 0 && hp.is_some_and(|h| h.alive()) {
+                damage.0.push((e, 1.0e6));
+            }
+            if p.world {
+                vis.set_if_neq(if flags & 2 != 0 { Visibility::Hidden } else { Visibility::Inherited });
+            }
+        }
+    }
+}
+
+/// (Client) movers glide to where the host has them.
+fn place_puppets(time: Res<Time>, origin: Res<crate::origin::Origin>, mut q: Query<(&Puppet, &mut Transform)>) {
+    let k = (time.delta_secs() * 10.0).min(1.0);
+    for (p, mut tf) in &mut q {
+        if !p.heard {
+            continue;
+        }
+        let at = if p.world { p.at - origin.0 } else { p.at };
+        if tf.translation.distance(at) > 20.0 {
+            tf.translation = at;
+            tf.rotation = p.rot;
+        } else {
+            tf.translation = tf.translation.lerp(at, k);
+            tf.rotation = tf.rotation.slerp(p.rot, k);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Damage.
+
+/// Damage heard from the others, to be dealt here this frame.
+#[derive(Resource, Default)]
+struct Incoming(Vec<(Entity, f32)>);
+
+/// Who something hit is, to the others.
+enum Victim {
+    /// A mover the host runs.
+    Mover(u32),
+    /// Another player's drone: (whose, ship, number).
+    Drone(u8, u32, u16),
+    /// A ship (every game deals it).
+    Ship(u32),
+}
+
+fn write_victim(w: W, v: &Victim) -> W {
+    match v {
+        Victim::Mover(k) => w.u8(0).u32(*k),
+        Victim::Drone(p, h, id) => w.u8(1).u8(*p).u32(*h).u16(*id),
+        Victim::Ship(h) => w.u8(2).u32(*h),
+    }
+}
+
+/// Damage for things this game doesn't decide for goes to the game that
+/// does (and isn't dealt here: it'll hear how it went); hits on ships go to
+/// every game; and what the others dealt here is dealt.
+#[allow(clippy::type_complexity)]
+fn pass_damage(
+    net: Res<Net>,
+    mut queue: ResMut<DamageQueue>,
+    mut incoming: ResMut<Incoming>,
+    keys: Query<&NetKey>,
+    puppets: Query<(), With<Puppet>>,
+    drones: Query<&PuppetDrone>,
+    vessels: Query<&Vessel, With<Ship>>,
+) {
+    if !net.live() {
+        incoming.0.clear();
+        return;
+    }
+    let mut keep = Vec::new();
+    // (One message a frame for each thing hit, however many hits.)
+    let mut sums: Vec<(Entity, f32)> = Vec::new();
+    for (e, amount) in queue.0.drain(..) {
+        match sums.iter_mut().find(|(x, _)| *x == e) {
+            Some(s) => s.1 += amount,
+            None => sums.push((e, amount)),
+        }
+    }
+    for (e, amount) in sums {
+        let victim = if let Ok(d) = drones.get(e) {
+            Some((Victim::Drone(d.pid, d.ship, d.id), false))
+        } else if puppets.contains(e) {
+            keys.get(e).ok().map(|k| (Victim::Mover(k.0), false))
+        } else if let Ok(v) = vessels.get(e) {
+            Some((Victim::Ship(name_hash(v.name)), true))
+        } else {
+            None
+        };
+        match victim {
+            Some((v, deal_here)) => {
+                net.send_all(&write_victim(W::new(K_DMG).u8(net.me), &v).f32(amount).0, None);
+                if deal_here {
+                    keep.push((e, amount));
+                }
+            }
+            None => keep.push((e, amount)),
+        }
+    }
+    keep.append(&mut incoming.0);
+    queue.0 = keep;
+}
+
+/// Damage the others dealt to things here.
+#[allow(clippy::type_complexity)]
+fn hear_damage(
+    inbox: Res<Inbox>,
+    net: Res<Net>,
+    movers: Res<Movers>,
+    mut incoming: ResMut<Incoming>,
+    vessels: Query<(Entity, &Vessel), With<Ship>>,
+    drones: Query<(Entity, &NetDrone, &arms::Drone)>,
+    mut sfx: ResMut<crate::audio::SfxQueue>,
+    gts: Query<&GlobalTransform>,
+) {
+    for (kind, bytes) in &inbox.0 {
+        if *kind != K_DMG {
+            continue;
+        }
+        let Some((_, mut r)) = R::open(bytes) else { continue };
+        let (Some(pid), Some(v)) = (r.u8(), r.u8()) else { continue };
+        if pid == net.me {
+            continue;
+        }
+        let target = match v {
+            0 => {
+                let Some(k) = r.u32() else { continue };
+                if net.role != Role::Host {
+                    continue;
+                }
+                movers.0.get(&k).copied()
+            }
+            1 => {
+                let (Some(owner), Some(h), Some(id)) = (r.u8(), r.u32(), r.u16()) else { continue };
+                if owner != net.me {
+                    continue;
+                }
+                let home = vessels.iter().find(|(_, v)| name_hash(v.name) == h).map(|(e, _)| e);
+                drones.iter().find(|(_, nd, d)| nd.0 == id && Some(arms::drone_orbit(d).0) == home).map(|(e, ..)| e)
+            }
+            _ => {
+                let Some(h) = r.u32() else { continue };
+                let ship = vessels.iter().find(|(_, v)| name_hash(v.name) == h).map(|(e, _)| e);
+                // (Heard on the hull: theirs hit it in their game.)
+                if let Some(s) = ship {
+                    if let Ok(g) = gts.get(s) {
+                        sfx.play_on(crate::audio::Sfx::Hull, g.translation(), 0.5, s);
+                    }
+                }
+                ship
+            }
+        };
+        let Some(amount) = r.f32() else { continue };
+        if let Some(e) = target {
+            incoming.0.push((e, amount));
+        }
+    }
+}

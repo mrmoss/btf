@@ -34,7 +34,7 @@ use crate::{
 
 pub const PORT: u16 = 47800;
 const MAGIC: [u8; 3] = *b"BTF";
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
 /// Sends a second.
 const RATE: f32 = 20.0;
 /// Seconds of silence before a player is taken as gone.
@@ -156,48 +156,48 @@ const K_HELLO: u8 = 1;
 const K_WELCOME: u8 = 2;
 const K_STATE: u8 = 3;
 const K_SHIP: u8 = 4;
-const K_SHOT: u8 = 5;
-const K_BEAM: u8 = 6;
+pub(crate) const K_SHOT: u8 = 5;
+pub(crate) const K_BEAM: u8 = 6;
 const K_BYE: u8 = 7;
 const K_HIT: u8 = 8;
 
-struct W(Vec<u8>);
+pub(crate) struct W(pub(crate) Vec<u8>);
 
 impl W {
-    fn new(kind: u8) -> Self {
+    pub(crate) fn new(kind: u8) -> Self {
         let mut v = MAGIC.to_vec();
         v.push(VERSION);
         v.push(kind);
         W(v)
     }
-    fn u8(mut self, x: u8) -> Self {
+    pub(crate) fn u8(mut self, x: u8) -> Self {
         self.0.push(x);
         self
     }
-    fn u16(mut self, x: u16) -> Self {
+    pub(crate) fn u16(mut self, x: u16) -> Self {
         self.0.extend_from_slice(&x.to_le_bytes());
         self
     }
-    fn u32(mut self, x: u32) -> Self {
+    pub(crate) fn u32(mut self, x: u32) -> Self {
         self.0.extend_from_slice(&x.to_le_bytes());
         self
     }
-    fn f32(mut self, x: f32) -> Self {
+    pub(crate) fn f32(mut self, x: f32) -> Self {
         self.0.extend_from_slice(&x.to_le_bytes());
         self
     }
-    fn v3(self, v: Vec3) -> Self {
+    pub(crate) fn v3(self, v: Vec3) -> Self {
         self.f32(v.x).f32(v.y).f32(v.z)
     }
-    fn q(self, q: Quat) -> Self {
+    pub(crate) fn q(self, q: Quat) -> Self {
         self.f32(q.x).f32(q.y).f32(q.z).f32(q.w)
     }
 }
 
-struct R<'a>(&'a [u8]);
+pub(crate) struct R<'a>(&'a [u8]);
 
 impl<'a> R<'a> {
-    fn open(b: &'a [u8]) -> Option<(u8, Self)> {
+    pub(crate) fn open(b: &'a [u8]) -> Option<(u8, Self)> {
         if b.len() < 5 || b[..3] != MAGIC || b[3] != VERSION {
             return None;
         }
@@ -208,29 +208,29 @@ impl<'a> R<'a> {
         self.0 = rest;
         Some(*a)
     }
-    fn u8(&mut self) -> Option<u8> {
+    pub(crate) fn u8(&mut self) -> Option<u8> {
         self.take::<1>().map(|a| a[0])
     }
-    fn u16(&mut self) -> Option<u16> {
+    pub(crate) fn u16(&mut self) -> Option<u16> {
         self.take().map(u16::from_le_bytes)
     }
-    fn u32(&mut self) -> Option<u32> {
+    pub(crate) fn u32(&mut self) -> Option<u32> {
         self.take().map(u32::from_le_bytes)
     }
-    fn f32(&mut self) -> Option<f32> {
+    pub(crate) fn f32(&mut self) -> Option<f32> {
         self.take().map(f32::from_le_bytes).filter(|x: &f32| x.is_finite())
     }
-    fn v3(&mut self) -> Option<Vec3> {
+    pub(crate) fn v3(&mut self) -> Option<Vec3> {
         Some(Vec3::new(self.f32()?, self.f32()?, self.f32()?))
     }
-    fn q(&mut self) -> Option<Quat> {
+    pub(crate) fn q(&mut self) -> Option<Quat> {
         let q = Quat::from_xyzw(self.f32()?, self.f32()?, self.f32()?, self.f32()?);
         (q.length_squared() > 0.5).then(|| q.normalize())
     }
 }
 
 /// A ship's name as a number both sides agree on (FNV-1a).
-fn name_hash(name: &str) -> u32 {
+pub(crate) fn name_hash(name: &str) -> u32 {
     name.bytes().fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619)).max(1)
 }
 
@@ -242,7 +242,7 @@ pub struct Net {
     pub role: Role,
     sock: Option<UdpSocket>,
     /// Our player number (the host is 0).
-    me: u8,
+    pub me: u8,
     host: Option<SocketAddr>,
     /// (Host) who's joined: address, player number, last heard from.
     peers: Vec<(SocketAddr, u8, f32)>,
@@ -253,11 +253,23 @@ pub struct Net {
     /// (Client) put next to the host once, on joining.
     placed: bool,
     /// Our shots' numbers (so we can say where each hit).
-    next_shot: u16,
+    pub(crate) next_shot: u16,
 }
 
+/// Where packets are read (`netsync` handles its kinds after).
+#[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
+pub struct NetReceive;
+
+/// Messages for the systems in `netsync`: (kind, bytes), this frame's.
+#[derive(Resource, Default)]
+pub(crate) struct Inbox(pub(crate) Vec<(u8, Vec<u8>)>);
+
 impl Net {
-    fn send_all(&self, bytes: &[u8], except: Option<SocketAddr>) {
+    /// On line (hosting, or joined).
+    pub fn live(&self) -> bool {
+        self.role != Role::Single && self.sock.is_some()
+    }
+    pub(crate) fn send_all(&self, bytes: &[u8], except: Option<SocketAddr>) {
         let Some(s) = &self.sock else { return };
         match self.role {
             Role::Host => {
@@ -299,12 +311,12 @@ pub struct Remote {
 /// Another player's shot, as we see it: (their number, the shot's number),
 /// so their game can tell us where it hit.
 #[derive(Component)]
-pub struct RemoteShot(u8, u16);
+pub struct RemoteShot(pub(crate) u8, pub(crate) u16);
 
 /// A ship someone else is flying: their controls, as last heard, which it
 /// flies on between their updates (until they stop coming: then it coasts).
 #[derive(Component)]
-pub struct RemoteDriven {
+pub(crate) struct RemoteDriven {
     thrust: Vec3,
     turn: Vec3,
     braking: bool,
@@ -327,9 +339,10 @@ impl Plugin for NetPlugin {
         }
         let show_panel = net.role == Role::Single && net.status.is_empty() && !explore_requested() && std::env::var_os("BTF_LIVE").is_none() && std::env::var_os("BTF_NONET").is_none();
         app.insert_resource(net)
+            .init_resource::<Inbox>()
             .insert_resource(Panel { open: show_panel, field: String::new(), note: String::new() })
             .add_systems(Startup, spawn_ui)
-            .add_systems(Update, (receive, drive_remote).chain().after(crate::player::PlayerSet).before(crate::ship::ShipSim))
+            .add_systems(Update, (receive.in_set(NetReceive), drive_remote).chain().after(crate::player::PlayerSet).before(crate::ship::PoolSet))
             .add_systems(Update, (place_beside_host, avatars, send).chain().after(drive_remote))
             .add_systems(Update, (panel_input, panel_ui, status_ui))
             .add_systems(Last, goodbye);
@@ -338,7 +351,7 @@ impl Plugin for NetPlugin {
 
 /// Wall-clock seconds (game time stalls and clamps when frames are slow,
 /// and the network doesn't).
-fn now(_time: &Time) -> f32 {
+pub(crate) fn now(_time: &Time) -> f32 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_secs_f32()
 }
@@ -359,13 +372,14 @@ fn receive(
     mut ports: Query<(Entity, &mut crate::docking::DockingPort, &GlobalTransform)>,
     shots: Query<(Entity, &RemoteShot, &crate::projectile::Bullet, &MeshMaterial3d<StandardMaterial>)>,
     mut remotes: Query<(Entity, &mut Remote)>,
-    player: Query<(&Player, &ChildOf)>,
+    (player, mut inbox): (Query<(&Player, &ChildOf)>, ResMut<Inbox>),
 ) {
     let t = now(&time);
+    inbox.0.clear();
     if net.sock.is_none() {
         return;
     }
-    let by_hash: HashMap<u32, (Entity, Option<arms_race::R>)> = vessels.iter().map(|(e, v, f)| (name_hash(v.name), (e, f.map(|f| arms_race::R(f.race))))).collect();
+    let by_hash: HashMap<u32, (Entity, ())> = vessels.iter().map(|(e, v, _)| (name_hash(v.name), (e, ()))).collect();
     // The ship we're flying ourselves, if any (being aboard one someone else
     // flies is fine: it moves as they fly it, and we with it).
     let flying = player.iter().next().filter(|(p, _)| p.mode == Mode::Piloting).and_then(|(_, c)| {
@@ -449,6 +463,7 @@ fn receive(
             K_STATE => {
                 let (Some(id), Some(ship), Some(deck), Some(pos), Some(yaw), Some(flags)) = (r.u8(), r.u32(), r.u8(), r.v3(), r.f32(), r.u8()) else { continue };
                 let Some(look) = read_look(&mut r) else { continue };
+                let Some(mimic) = read_mimic(&mut r, flags & 1 != 0) else { continue };
                 let (seated, suited) = (flags & 1 != 0, flags & 2 != 0);
                 if id == net.me || made.contains(&id) {
                     continue;
@@ -461,6 +476,7 @@ fn receive(
                     rm.seen = t;
                     rm.seated = seated;
                     rm.suited = suited;
+                    commands.entity(e).insert(mimic);
                     if rm.anchor != (ship, deck) || rm.look != look {
                         // Moved to another deck (or changed how they look): start again there.
                         info!("net: player {} moved from {:?} to {:?}", id + 1, rm.anchor, (ship, deck));
@@ -474,7 +490,7 @@ fn receive(
                 info!("net: player {} appears on {:?} at {at:.1?}", id + 1, (ship, deck));
                 made.push(id);
                 let who = spawn_avatar(&mut commands, &mut meshes, &mut materials, parent, at, yaw, look, seed.0);
-                commands.entity(who).insert(Remote { id, anchor: (ship, deck), goal: at, yaw, seen: t, seated, suited, look, shown: false });
+                commands.entity(who).insert((Remote { id, anchor: (ship, deck), goal: at, yaw, seen: t, seated, suited, look, shown: false }, mimic));
             }
             K_SHIP => {
                 let (Some(_id), Some(h), Some(pos), Some(rot), Some(vel), Some(ang), Some(thrust), Some(turn), Some(flags), Some(owner_at), Some(hold_at), Some(hold_rot)) = (r.u8(), r.u32(), r.v3(), r.q(), r.v3(), r.v3(), r.v3(), r.v3(), r.u8(), r.v3(), r.v3(), r.q()) else { continue };
@@ -488,7 +504,9 @@ fn receive(
                 let Ok((mut tf, mut ship, parent)) = ships.get_mut(*e) else { continue };
                 if ship.docked && parent.is_some() {
                     if docked {
-                        // Docked here as there: nothing to do.
+                        // Docked here as there: its helm still pushes what
+                        // it's docked to (see ship::pool_docked).
+                        commands.entity(*e).insert(RemoteDriven { thrust, turn, braking: flags & 4 != 0, dampers: flags & 2 != 0, heard: t });
                         continue;
                     }
                     // They've cast off: our copy leaves its berth too, into
@@ -539,11 +557,13 @@ fn receive(
                 commands.entity(*e).insert(RemoteDriven { thrust, turn, braking: flags & 4 != 0, dampers: flags & 2 != 0, heard: t });
             }
             K_SHOT => {
-                let (Some(pid), Some(h), Some(sid), Some(from_u), Some(rel), Some(carrier), Some(scale), Some(streak), Some(race), Some(heavy)) = (r.u8(), r.u32(), r.u16(), r.v3(), r.v3(), r.v3(), r.v3(), r.f32(), r.u8(), r.u8()) else { continue };
+                let (Some(pid), Some(h), Some(sid), Some(from_u), Some(rel), Some(carrier), Some(scale), Some(streak), Some(glow), Some(heavy)) = (r.u8(), r.u32(), r.u16(), r.v3(), r.v3(), r.v3(), r.v3(), r.f32(), r.v3(), r.u8()) else { continue };
                 if let (Some(aa), Some(b)) = (&aa, &bullets) {
                     // (Their ship is the shooter: a ghost passes through it, and anything.)
                     let shooter = by_hash.get(&h).map(|(e, _)| *e);
-                    let e = arms::remote_shot(&mut commands, aa, b, from_u - origin.0, rel, carrier, scale, streak, arms::race_of_code(race), heavy != 0, shooter);
+                    // (The very colour it is in their game.)
+                    let mat = arms::glow_mat(aa, &mut materials, glow);
+                    let e = arms::remote_shot(&mut commands, mat, b, from_u - origin.0, rel, carrier, scale, streak, heavy != 0, shooter);
                     commands.entity(e).insert(RemoteShot(pid, sid));
                 }
             }
@@ -569,12 +589,7 @@ fn receive(
                     crate::projectile::remote_impact(&mut commands, b, at - origin.0, n, heavy, mat);
                 }
             }
-            K_BEAM => {
-                let (Some(_id), Some(h), Some(k), Some(j), Some(off), Some(life)) = (r.u8(), r.u32(), r.u8(), r.u16(), r.v3(), r.f32()) else { continue };
-                if let (Some(aa), Some((e, race))) = (&aa, by_hash.get(&h)) {
-                    arms::remote_beam(&mut commands, aa, *e, k, j, off, life.min(3.0), race.map(|r| r.0).unwrap_or(crate::fleet::kit::Race::Human));
-                }
-            }
+
             K_BYE => {
                 let Some(id) = r.u8() else { continue };
                 for (e, rm) in &remotes {
@@ -586,7 +601,8 @@ fn receive(
                     net.peers.retain(|p| p.1 != id);
                 }
             }
-            _ => {}
+            // (The rest: see netsync.)
+            k => inbox.0.push((k, bytes.clone())),
         }
     }
     // Gone quiet: gone.
@@ -625,14 +641,8 @@ fn drive_remote(time: Res<Time>, mut commands: Commands, mut q: Query<(Entity, &
     }
 }
 
-/// (A race, wrapped so the map's type reads.)
-mod arms_race {
-    #[derive(Clone, Copy)]
-    pub struct R(pub crate::fleet::kit::Race);
-}
-
 /// A ship's `n`th deck (255: the ship itself is the deck).
-fn deck_of(ship: Entity, n: u8, kids: &Query<&Children>, decks: &Query<(), With<Deck>>) -> Option<Entity> {
+pub(crate) fn deck_of(ship: Entity, n: u8, kids: &Query<&Children>, decks: &Query<(), With<Deck>>) -> Option<Entity> {
     if n == 255 {
         return Some(ship);
     }
@@ -640,7 +650,7 @@ fn deck_of(ship: Entity, n: u8, kids: &Query<&Children>, decks: &Query<(), With<
 }
 
 /// Which of its ship's decks this is (255 if the ship is the deck itself).
-fn deck_index(deck: Entity, ship: Entity, kids: &Query<&Children>, decks: &Query<(), With<Deck>>) -> u8 {
+pub(crate) fn deck_index(deck: Entity, ship: Entity, kids: &Query<&Children>, decks: &Query<(), With<Deck>>) -> u8 {
     if deck == ship {
         return 255;
     }
@@ -661,6 +671,39 @@ fn spawn_avatar(commands: &mut Commands, meshes: &mut Assets<Mesh>, materials: &
     }
     crate::player::spawn_player_body(commands, who, meshes, materials, body, look.seed, look.morph(universe));
     who
+}
+
+/// What their body is doing (see `player::Mimic`).
+fn write_mimic(w: W, m: &crate::player::Mimic) -> W {
+    use crate::gear::Item;
+    let item = match m.item {
+        Item::Hands => 0,
+        Item::Pistol => 1,
+        Item::Scanner => 2,
+        Item::Carbine => 3,
+        Item::Relic => 4,
+    };
+    let f = m.rolling as u8 | (m.airborne as u8) << 1 | (m.rising as u8) << 2 | (m.landing as u8) << 3 | (m.ready as u8) << 4 | (m.dead as u8) << 5 | (m.flashlight as u8) << 6;
+    w.u8(f).f32(m.crouch).f32(m.pitch).u8(item)
+}
+
+fn read_mimic(r: &mut R, piloting: bool) -> Option<crate::player::Mimic> {
+    use crate::gear::Item;
+    let (f, crouch, pitch, item) = (r.u8()?, r.f32()?, r.f32()?, r.u8()?);
+    let item = [Item::Hands, Item::Pistol, Item::Scanner, Item::Carbine, Item::Relic][(item as usize).min(4)];
+    Some(crate::player::Mimic {
+        piloting,
+        rolling: f & 1 != 0,
+        airborne: f & 2 != 0,
+        rising: f & 4 != 0,
+        landing: f & 8 != 0,
+        crouch,
+        pitch,
+        item,
+        ready: f & 16 != 0,
+        dead: f & 32 != 0,
+        flashlight: f & 64 != 0,
+    })
 }
 
 fn write_look(w: W, body: BodyType, l: &PlayerLook) -> W {
@@ -730,13 +773,14 @@ fn place_beside_host(
     net.status = format!("{} - BESIDE THE HOST", net.status);
 }
 
+/// How far up another player sits in a seat (their game puts them on its floor).
+const SEAT_RAISE: f32 = 0.1;
+
 /// Other players glide toward where they last said they were.
 #[allow(clippy::type_complexity)]
 fn avatars(
     time: Res<Time>,
     mut q: Query<(Entity, &mut Remote, &mut Transform, &mut Visibility)>,
-    mut commands: Commands,
-    seated: Query<(), With<crate::boarding::Seated>>,
     children: Query<&Children>,
     dressed: Query<(), (With<crate::rig::RigModel>, Without<crate::rig::Reveal>)>,
     mut helmet: Query<&mut Visibility, (With<crate::humanoid::HelmetPart>, Without<Remote>, Without<crate::humanoid::HairPart>)>,
@@ -751,23 +795,14 @@ fn avatars(
         // In a seat their game puts them on its middle; a seated body's hips
         // sit behind its feet, so (like the crew) they sit forward of it, on
         // the cushion rather than in the backrest, pack clear of it.
-        let goal = if rm.seated { rm.goal + Quat::from_rotation_y(rm.yaw) * Vec3::NEG_Z * (crate::boarding::SEAT_REACH + 0.04) } else { rm.goal };
+        // (And up a touch: the helm seats are deeper than a crew chair.)
+        let goal = if rm.seated { rm.goal + Quat::from_rotation_y(rm.yaw) * Vec3::NEG_Z * (crate::boarding::SEAT_REACH + 0.04) + Vec3::Y * SEAT_RAISE } else { rm.goal };
         if tf.translation.distance(goal) > 8.0 {
             tf.translation = goal;
         } else {
             tf.translation = tf.translation.lerp(goal, k);
         }
         tf.rotation = tf.rotation.slerp(Quat::from_rotation_y(rm.yaw), k);
-        // At a helm: sitting at the controls.
-        match (rm.seated, seated.contains(e)) {
-            (true, false) => {
-                commands.entity(e).insert((crate::boarding::Seated, crate::boarding::Role::Pilot));
-            }
-            (false, true) => {
-                commands.entity(e).remove::<(crate::boarding::Seated, crate::boarding::Role)>();
-            }
-            _ => {}
-        }
         // Not until their real body is dressed; then helmet on or off, as theirs is.
         if !rm.shown && children.iter_descendants(e).any(|d| dressed.contains(d)) {
             rm.shown = true;
@@ -797,10 +832,9 @@ fn send(
     (berth, frames, ports): (Query<(&Transform, Option<&crate::docking::DockingMotion>), With<Ship>>, Query<&GlobalTransform>, Query<(), With<crate::docking::DockingPort>>),
     kids: Query<&Children>,
     decks: Query<(), With<Deck>>,
-    shots: Query<(Entity, &crate::projectile::Bullet, &Transform, &arms::Tracer), Added<arms::Tracer>>,
-    beams: Query<&arms::Beam, Added<arms::Beam>>,
     mut hits: ResMut<crate::projectile::NetHits>,
-    mut commands: Commands,
+    (gear, status): (Res<crate::gear::Gear>, Res<crate::moon::MoonStatus>),
+    driven: Query<(), With<RemoteDriven>>,
 ) {
     if net.role == Role::Single || net.sock.is_none() {
         hits.0.clear();
@@ -817,31 +851,6 @@ fn send(
     let deck = parent.parent();
     let ship = crate::player::vessel_of(deck, &is_ship, &parents);
     let flying = ship.filter(|_| p.mode == Mode::Piloting);
-    // Every shot and beam from the ship we're flying goes out as it's fired.
-    if let Some(f) = flying {
-        let race = ships.get(f).ok().and_then(|s| s.3).map(|e| e.race).unwrap_or(crate::fleet::kit::Race::Human);
-        let carrier = ships.get(f).map(|s| s.2.vel).unwrap_or_default();
-        let hash = ships.get(f).map(|s| name_hash(s.0.name)).unwrap_or(0);
-        for (e, b, tf, tr) in &shots {
-            if b.shooter != Some(f) {
-                continue;
-            }
-            net.next_shot = net.next_shot.wrapping_add(1);
-            let id = net.next_shot;
-            commands.entity(e).insert(crate::projectile::NetShot(id));
-            let w = W::new(K_SHOT).u8(net.me).u32(hash).u16(id).v3(tf.translation + origin.0).v3(b.vel - carrier).v3(carrier).v3(tr.0).f32(tr.1).u8(arms::race_code(race)).u8(b.heavy as u8);
-            net.send_all(&w.0, None);
-        }
-        if let Ok((v, ..)) = ships.get(f) {
-            for bm in &beams {
-                if let Some((s, k, j, off, life)) = arms::beam_info(bm).filter(|i| i.0 == f) {
-                    let _ = s;
-                    let w = W::new(K_BEAM).u8(net.me).u32(name_hash(v.name)).u8(k).u16(j).v3(off).f32(life);
-                    net.send_all(&w.0, None);
-                }
-            }
-        }
-    }
     let t = now(&time);
     if t < net.next_send {
         return;
@@ -857,6 +866,7 @@ fn send(
     }
     let flags = (p.mode == Mode::Piloting) as u8 | (*crate::player::SUITED.lock().unwrap() as u8) << 1;
     let w = write_look(W::new(K_STATE).u8(net.me).u32(hash).u8(di).v3(pos).f32(p.body_yaw).u8(flags), *body, &look);
+    let w = write_mimic(w, &crate::player::Mimic::of(p, &gear, status.player_dead_t > 0.0));
     net.send_all(&w.0, None);
     // And the ship we're flying.
     if let Some((f, (v, gt, sh, _))) = flying.and_then(|f| ships.get(f).ok().map(|s| (f, s))) {
@@ -871,6 +881,26 @@ fn send(
         let flags = sh.docked as u8 | (sh.dampers as u8) << 1 | (sh.braking as u8) << 2 | (port.is_some() as u8) << 3;
         let w = W::new(K_SHIP).u8(net.me).u32(name_hash(v.name)).v3(tr + origin.0).q(rot).v3(sh.vel).v3(sh.ang_vel).v3(sh.thrust).v3(sh.rot_cmd).u8(flags).v3(owner_at).v3(hold.translation).q(hold.rotation);
         net.send_all(&w.0, None);
+        // Docked to a ship nobody else is flying: we move it (pushing it from
+        // ours), so we say where it is too.
+        if sh.docked {
+            let mut at = f;
+            for _ in 0..8 {
+                let Ok(p) = parents.get(at) else { break };
+                at = p.parent();
+                if let Ok((rv, rgt, rs, _)) = ships.get(at) {
+                    if !rs.docked && !driven.contains(at) {
+                        let (_, rot, tr) = rgt.to_scale_rotation_translation();
+                        let flags = (rs.dampers as u8) << 1;
+                        let w = W::new(K_SHIP).u8(net.me).u32(name_hash(rv.name)).v3(tr + origin.0).q(rot).v3(rs.vel).v3(rs.ang_vel).v3(Vec3::ZERO).v3(Vec3::ZERO).u8(flags).v3(Vec3::ZERO).v3(Vec3::ZERO).q(Quat::IDENTITY);
+                        net.send_all(&w.0, None);
+                    }
+                    if !rs.docked {
+                        break;
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -728,6 +728,7 @@ fn hold_items(
     children: Query<&Children>,
     names: Query<&Name>,
     mut chests: Local<HashMap<Entity, Entity>>,
+    mimics: Query<&crate::player::Mimic>,
 ) {
     for (mut item, parent, mut tf) in &mut items {
         let (Ok(holder), Ok(owner)) = (globals.get(parent.parent()), globals.get(item.owner)) else { continue };
@@ -752,7 +753,9 @@ fn hold_items(
         };
         // Offsets below are from a 1.31 m chest bone (the base body).
         let follow = chest.map(|c| c - Vec3::new(0.0, 1.31, 0.0)).unwrap_or(Vec3::ZERO);
-        item.relaxed = item.player && !item.view && gear.ready <= 0.0;
+        // (Another player's: up when theirs is.)
+        let mimic = mimics.get(item.owner).ok();
+        item.relaxed = item.player && !item.view && mimic.map_or(gear.ready <= 0.0, |m| !m.ready);
         if item.relaxed {
             // Carried: in the holder's own frame (the way the body faces).
             match item.butt {
@@ -772,7 +775,7 @@ fn hold_items(
             }
             continue;
         }
-        let pitch = if item.player { players.get(item.owner).map(|p| p.pitch).unwrap_or(0.0) } else { 0.0 };
+        let pitch = if item.player { players.get(item.owner).map(|p| p.pitch).ok().or(mimic.map(|m| m.pitch)).unwrap_or(0.0) } else { 0.0 };
         let want = owner.rotation() * Quat::from_rotation_x(pitch);
         // In the holder's (person's) frame: y up, -Z forward, +X to the right.
         let rot = holder.rotation().inverse() * want;
@@ -937,6 +940,7 @@ pub(crate) fn choose_anims(
     guards: Query<(&crate::law::Guard, &crate::law::Gait)>,
     health: Query<&crate::combat::Health>,
     (fp, consoles, law, roles, frozen, seated, controls): (Query<(), With<FirstPersonRig>>, Query<(), With<crate::boarding::AtConsole>>, Res<crate::law::Law>, Query<&crate::boarding::Role>, Query<&Frozen>, Query<(), With<crate::boarding::Seated>>, Res<crate::player::Controls>),
+    mimics: Query<&crate::player::Mimic>,
     mut last: Local<HashMap<Entity, Vec3>>,
     mut smooth: Local<HashMap<Entity, (f32, u8)>>,
 ) {
@@ -990,36 +994,38 @@ pub(crate) fn choose_anims(
             }
         };
         let alive = health.get(owner).map(|h| h.alive()).unwrap_or(true);
+        // You (from your controls), or another player (from theirs).
+        let act = player.get(owner).ok().map(|p| crate::player::Mimic::of(p, &gear, status.player_dead_t > 0.0)).or_else(|| mimics.get(owner).ok().copied());
         if fp.contains(rig.person) {
             // First-person arms: raised to aim when holding something.
             let armed = gear.item != crate::gear::Item::Hands;
             add(n(if armed { "Pistol_Aim_Neutral" } else { "Idle_Loop" }, Part::Full), 1.0, 1.0, true);
-        } else if let Ok(p) = player.get(owner) {
-            // You.
-            let armed = !matches!(gear.item, crate::gear::Item::Hands | crate::gear::Item::Scanner) && gear.ready > 0.0;
-            if status.player_dead_t > 0.0 {
+        } else if let Some(p) = act {
+            // A player.
+            let armed = !matches!(p.item, crate::gear::Item::Hands | crate::gear::Item::Scanner) && p.ready;
+            if p.dead {
                 add(n("Death01", Part::Full), 1.0, 1.0, false);
-            } else if p.mode == crate::player::Mode::Piloting {
+            } else if p.piloting {
                 add(n("Driving_Loop", Part::Full), 1.0, 1.0, true);
-            } else if p.roll >= 0.0 {
+            } else if p.rolling {
                 add(n("Roll", Part::Full), 1.0, 1.3, false);
-            } else if p.hop > p.stand + 0.05 && !armed {
+            } else if p.airborne && !armed {
                 // A jump in three parts: push off, hang, and reach for the
                 // ground on the way down.
-                if p.vy > 0.8 {
+                if p.rising {
                     add(n("Jump_Start", Part::Full), 1.0, 1.5, false);
-                } else if p.vy < -1.0 && p.hop - p.stand < 0.7 {
+                } else if p.landing {
                     add(n("Jump_Land", Part::Full), 1.0, 1.2, false);
                 } else {
                     add(n("Idle_Loop", Part::Full), 0.55, 1.0, true);
                     add(n("Jump_Loop", Part::Full), 0.45, 1.0, true);
                 }
-            } else if p.hop > p.stand + 0.05 {
+            } else if p.airborne {
                 // Jumping with a gun: legs hop, arms keep aiming.
                 add(n("Idle_Loop", Part::Lower), 0.7, 1.0, true);
                 add(n("Jump_Loop", Part::Lower), 0.3, 1.0, true);
                 add(n("Pistol_Aim_Neutral", Part::Upper), 1.0, 1.0, true);
-            } else if armed && matches!(gear.item, crate::gear::Item::Carbine | crate::gear::Item::Relic) {
+            } else if armed && matches!(p.item, crate::gear::Item::Carbine | crate::gear::Item::Relic) {
                 // Long gun: the whole body moves naturally (IK puts the arms on
                 // the gun, and the gun rides on the chest).
                 let (clip, sp) = locomotion(speed, p.crouch > 0.5, Part::Full, "Idle_Loop");

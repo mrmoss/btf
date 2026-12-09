@@ -26,6 +26,7 @@ impl Plugin for ShipPlugin {
             Update,
             (
                 fold_for_docking,
+                pool_docked.in_set(PoolSet).after(crate::player::PlayerSet).before(ShipSim),
                 integrate_ship.in_set(ShipSim),
                 far_interiors,
                 shell_visibility.after(ShipSim),
@@ -35,6 +36,53 @@ impl Plugin for ShipPlugin {
                 spinners,
             ),
         );
+    }
+}
+
+/// Docked ships' helms pushing what they're docked to (after every helm).
+#[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
+pub struct PoolSet;
+
+/// Ships docked together move as one: a docked ship's helm pushes and turns
+/// whatever it's docked to (the ship at the end of the chain), as much as
+/// its own thrusters and gyros can against the other's, along with anyone
+/// flying that one (each pushing whichever way they push).
+fn pool_docked(mut ships: Query<(Entity, &mut Ship, &Thrusters, &GlobalTransform)>, parents: Query<&ChildOf>, ports: Query<&crate::docking::DockingPort>) {
+    let mut push: Vec<(Entity, Vec3, Vec3, bool)> = Vec::new();
+    for (e, ship, spec, gt) in &ships {
+        if !ship.docked || (ship.thrust == Vec3::ZERO && ship.rot_cmd == Vec3::ZERO) {
+            continue;
+        }
+        // (Collar to collar only: not set down in a hangar or on a pad.)
+        if !parents.get(e).ok().and_then(|p| ports.get(p.parent()).ok()).is_some_and(|p| p.entry.is_some() && !p.landing) {
+            continue;
+        }
+        // Up the chain to a ship that isn't docked itself.
+        let mut at = e;
+        let mut root = None;
+        for _ in 0..8 {
+            let Ok(p) = parents.get(at) else { break };
+            at = p.parent();
+            if let Ok((r, s, ..)) = ships.get(at) {
+                if !s.docked {
+                    root = Some(r);
+                    break;
+                }
+            }
+        }
+        let Some(root) = root else { continue };
+        let Ok((_, _, rspec, rgt)) = ships.get(root) else { continue };
+        let rel = rgt.rotation().inverse() * gt.rotation();
+        let k = (spec.main / rspec.main.max(1e-3)).clamp(0.05, 1.0);
+        let kr = (spec.ang_accel / rspec.ang_accel.max(1e-3)).clamp(0.05, 1.0);
+        push.push((root, rel * ship.thrust * k, rel * ship.rot_cmd * kr, ship.dampers));
+    }
+    for (root, thrust, turn, dampers) in push {
+        if let Ok((_, mut s, ..)) = ships.get_mut(root) {
+            s.thrust = (s.thrust + thrust).clamp(Vec3::NEG_ONE, Vec3::ONE);
+            s.rot_cmd = (s.rot_cmd + turn).clamp(Vec3::NEG_ONE, Vec3::ONE);
+            s.dampers |= dampers;
+        }
     }
 }
 
@@ -358,6 +406,8 @@ pub struct Telescope {
     pub stretch: Vec<(Entity, Vec3, bool)>,
     /// Where the fixed tube ends (along the way out).
     pub fixed_end: f32,
+    /// Still running out or in (airlocks near it stay shut till it's done).
+    pub moving: bool,
 }
 
 #[derive(Component)]
@@ -974,7 +1024,7 @@ impl Builder<'_, '_, '_> {
             self.c.entity(e).insert(Visibility::Hidden);
             stretch.push((e, mid, along_x));
         }
-        self.spawn((Telescope { airlock: idx, out: o * travel, face, rect, parts, doors, t: 0.0, seeded: false, floor, start: p0, extra: 0.0, stretch, fixed_end }, Transform::default(), Visibility::default()));
+        self.spawn((Telescope { airlock: idx, out: o * travel, face, rect, parts, doors, t: 0.0, seeded: false, floor, start: p0, extra: 0.0, stretch, fixed_end, moving: false }, Transform::default(), Visibility::default()));
         face
     }
 

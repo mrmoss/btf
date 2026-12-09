@@ -29,7 +29,8 @@ impl Plugin for GearPlugin {
             ..default()
         })
             .add_systems(PostStartup, spawn_gear.after(crate::player::spawn_player))
-            .add_systems(Update, (attach_props, first_person_rig, gear_keys, pickup, use_gear, show_gear, fade_fx, gear_ui).chain().after(PlayerSet));
+            .add_systems(Update, (attach_props, first_person_rig, gear_keys, pickup, use_gear, show_gear, fade_fx, gear_ui).chain().after(PlayerSet))
+            .add_systems(Update, (their_props, show_their_gear).chain().after(PlayerSet));
     }
 }
 
@@ -75,6 +76,8 @@ pub struct Gear {
     pub near_loot: Option<&'static str>,
     pub cooldown: f32,
     pub scan_target: Option<Entity>,
+    /// The scanner's beam this frame (world: from, to), for the network.
+    pub scan_beam: Option<(Vec3, Vec3)>,
     pub scan_progress: f32,
     /// Title, body, seconds left on screen.
     pub result: Option<(String, String, f32)>,
@@ -113,7 +116,7 @@ struct ScanText;
 #[derive(Resource)]
 pub struct FxAssets {
     beam: Handle<Mesh>,
-    scan_mat: Handle<StandardMaterial>,
+    pub(crate) scan_mat: Handle<StandardMaterial>,
 }
 
 const RANGE: f32 = 40.0;
@@ -191,7 +194,7 @@ fn attach_props(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     ga: Option<Res<GearAssets>>,
-    props: Query<(), With<HandProp>>,
+    props: Query<(), (With<HandProp>, Without<TheirProp>)>,
     body: Query<(Entity, &ChildOf), With<crate::player::Body>>,
     children: Query<&Children>,
     names: Query<&Name>,
@@ -208,6 +211,70 @@ fn attach_props(
     for item in [Item::Pistol, Item::Scanner, Item::Carbine, Item::Relic] {
         let root = build_item(&mut commands, &mut meshes, &ga, body, item, Transform::default(), true);
         commands.entity(root).insert(crate::rig::HeldItem { owner: owner.parent(), player: true, grip: grip_point(item), fore: fore_point(item), butt: butt_point(item), view: false, relaxed: false });
+    }
+}
+
+/// Another player's gun or scanner (whose: their avatar).
+#[derive(Component)]
+pub struct TheirProp;
+
+/// Another player's lamp.
+#[derive(Component)]
+struct TheirLamp;
+
+/// Their props are in their hand (once their body has loaded).
+#[derive(Component)]
+struct Kitted(Entity);
+
+/// Other players get their kit in hand, as you have yours: every item, the
+/// one they hold shown; and a lamp on the shoulder.
+fn their_props(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    ga: Option<Res<GearAssets>>,
+    avatars: Query<(Entity, &Children, Option<&Kitted>), With<crate::player::Mimic>>,
+    children: Query<&Children>,
+    names: Query<&Name>,
+) {
+    let Some(ga) = ga else { return };
+    for (root, kids, kitted) in &avatars {
+        // (A body rebuilt: kit it again.)
+        if kitted.is_some_and(|k| kids.contains(&k.0)) {
+            continue;
+        }
+        let Some(body) = kids.iter().find(|b| crate::rig::right_hand(*b, &children, &names).is_some()) else { continue };
+        for item in [Item::Pistol, Item::Scanner, Item::Carbine, Item::Relic] {
+            let r = build_item(&mut commands, &mut meshes, &ga, body, item, Transform::default(), true);
+            commands.entity(r).insert((TheirProp, crate::rig::HeldItem { owner: root, player: true, grip: grip_point(item), fore: fore_point(item), butt: butt_point(item), view: false, relaxed: false }));
+        }
+        if kitted.is_none() {
+            commands.spawn((
+                TheirLamp,
+                SpotLight { intensity: 0.0, range: 30.0, outer_angle: 0.45, inner_angle: 0.25, shadows_enabled: false, ..default() },
+                Transform::from_xyz(0.15, 1.4, -0.1).with_rotation(Quat::from_rotation_x(-0.12)),
+                ChildOf(root),
+            ));
+        }
+        commands.entity(root).insert(Kitted(body));
+    }
+}
+
+/// What other players hold shows, as they hold it; their lamps shine.
+fn show_their_gear(
+    avatars: Query<&crate::player::Mimic>,
+    mut props: Query<(&HandProp, &crate::rig::HeldItem, &mut Visibility), With<TheirProp>>,
+    mut lamps: Query<(&ChildOf, &mut SpotLight), With<TheirLamp>>,
+) {
+    for (p, held, mut vis) in &mut props {
+        let show = avatars.get(held.owner).is_ok_and(|m| !m.piloting && !m.dead && m.item == p.0);
+        vis.set_if_neq(if show { Visibility::Inherited } else { Visibility::Hidden });
+    }
+    for (c, mut l) in &mut lamps {
+        let on = avatars.get(c.parent()).is_ok_and(|m| m.flashlight);
+        let want = if on { 2_500_000.0 } else { 0.0 };
+        if l.intensity != want {
+            l.intensity = want;
+        }
     }
 }
 
@@ -502,6 +569,7 @@ fn use_gear(
     mut sfx: ResMut<crate::audio::SfxQueue>,
 ) {
     let dt = time.delta_secs();
+    gear.scan_beam = None;
     gear.cooldown = (gear.cooldown - dt).max(0.0);
     gear.ready = (gear.ready - dt).max(0.0);
     // (Debug: BTF_READY holds the gun up.)
@@ -593,6 +661,7 @@ fn use_gear(
             gear.scan_progress += dt / 1.2;
             let flicker = 0.006 + 0.004 * (time.elapsed_secs() * 40.0).sin().abs();
             spawn_beam(&mut commands, &fx, &fx.scan_mat, muzzle, gt.translation(), flicker, 0.03);
+            gear.scan_beam = Some((muzzle, gt.translation()));
             if gear.scan_progress >= 1.0 {
                 gear.result = Some((s.title.clone(), s.body.clone(), 9.0));
                 gear.scan_progress = 0.0;
@@ -641,7 +710,7 @@ fn show_gear(
     controls: Res<Controls>,
     player: Single<&Player>,
     mut views: Query<(&Viewmodel, &mut Visibility), (Without<HandProp>, Without<crate::rig::FirstPersonRig>)>,
-    mut props: Query<(&HandProp, &mut Visibility), (Without<Viewmodel>, Without<crate::rig::FirstPersonRig>)>,
+    mut props: Query<(&HandProp, &mut Visibility), (Without<Viewmodel>, Without<crate::rig::FirstPersonRig>, Without<TheirProp>)>,
     mut fp_rig: Query<&mut Visibility, (With<crate::rig::FirstPersonRig>, Without<Viewmodel>, Without<HandProp>)>,
     mut light: Single<(&mut SpotLight, &mut Transform), (With<Flashlight>, Without<Viewmodel>, Without<HandProp>)>,
     player_gt: Single<&GlobalTransform, With<Player>>,

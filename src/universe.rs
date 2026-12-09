@@ -233,7 +233,7 @@ fn fly_traffic(
     law: Res<crate::law::Law>,
     you: Res<crate::law::PlayerVessel>,
     mut slices: ResMut<SliceQueue>,
-    mut q: Query<(Entity, &mut Traffic, &mut Transform, &mut Health, &mut Visibility, &Scannable)>,
+    mut q: Query<(Entity, &mut Traffic, &mut Transform, &mut Health, &mut Visibility, &Scannable), Without<crate::netsync::Puppet>>,
 ) {
     let dt = time.delta_secs();
     let (gtf, ghp, gg) = *globe;
@@ -862,7 +862,7 @@ fn traffic_guns(
     globe: Single<(&Transform, &Health, &Globe), Without<Traffic>>,
     law: Res<crate::law::Law>,
     you: Res<crate::law::PlayerVessel>,
-    mut q: Query<(Entity, &mut Traffic, &Transform, &Health)>,
+    mut q: Query<(Entity, &mut Traffic, &Transform, &Health), Without<crate::netsync::Puppet>>,
 ) {
     let Some(bullets) = bullets else { return };
     let (gtf, ghp, gg) = *globe;

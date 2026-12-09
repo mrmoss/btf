@@ -56,8 +56,16 @@ off), walking the decks or at a helm; a ship someone flies moves for
 everyone, with anyone aboard riding along, and docks and undocks for
 everyone at the same collar (its clamps and passage with it); their shots
 and beams come from that ship, and each shot stops where it hit in the
-shooter's game. A helm someone else is flying from shows HELM TAKEN. All
-players need the same version: a game ignores another version's traffic.
+shooter's game. A helm someone else is flying from shows HELM TAKEN. What
+each player does shows for the others: how they move, crouch and look, the
+item in their hand and its lamp, their shots (heard as well as seen) and
+scanner sweeps. A ship's turrets, beams and drones point the same way in
+every game, and its bolts glow the same colour. The host runs the crew,
+station folk and traffic, and the other games follow it. Damage is dealt by
+the game that owns the target, and ship hits land in every game. When you're
+hit the view shakes and the hull rings. Docked at a collar, either ship's
+helm can fire and steer, and the two move as one. All players need the same
+version: a game ignores another version's traffic.
 
 Click the window to capture the mouse, `Esc` to release it. `Esc` always
 puts away whatever's on top first (the outfitter, a shop, the explorer's

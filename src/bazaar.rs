@@ -443,7 +443,7 @@ pub(crate) fn spawn_bazaar(
 #[derive(Component)]
 pub(crate) struct Civilian;
 
-fn wander(time: Res<Time>, law: Res<crate::law::Law>, mut npcs: Query<(&mut Npc, &mut Transform, &crate::combat::Health)>) {
+fn wander(time: Res<Time>, law: Res<crate::law::Law>, mut npcs: Query<(&mut Npc, &mut Transform, &crate::combat::Health), Without<crate::netsync::Puppet>>) {
     let dt = time.delta_secs();
     let t = time.elapsed_secs();
     for (mut n, mut tf, hp) in &mut npcs {
