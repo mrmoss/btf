@@ -55,7 +55,7 @@ impl Plugin for ArmsPlugin {
             .add_systems(Update, drones.before(fire_control))
             .add_systems(Startup, setup)
             .add_systems(Update, (fire_control.after(PlayerSet).after(crate::ship::ShipSim), recover, shimmer, debug_turrets, flashes))
-            .add_systems(PostUpdate, (tracers, beams).before(bevy::transform::TransformSystems::Propagate))
+            .add_systems(PostUpdate, (tracers, dress_beams, beams).chain().before(bevy::transform::TransformSystems::Propagate))
             .add_systems(PostUpdate, defend.before(DamageSet))
             .add_systems(PostUpdate, target_mark.after(bevy::transform::TransformSystems::Propagate));
     }
@@ -1773,6 +1773,81 @@ fn beam_light(mats: &Assets<StandardMaterial>, m: &Handle<StandardMaterial>) -> 
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+/// A beam's own look: a tube (its own mesh, so each end can be drawn as
+/// wide as it needs) with a soft glow round it in the beam's colour.
+#[derive(Component)]
+struct BeamLook {
+    mesh: Handle<Mesh>,
+}
+
+const BEAM_SIDES: usize = 8;
+
+/// A tube from z = +0.5 (radius `r0`: the gun) to z = -0.5 (`r1`: the far end).
+fn beam_positions(r0: f32, r1: f32) -> Vec<[f32; 3]> {
+    let mut p = Vec::with_capacity(BEAM_SIDES * 2);
+    for (z, r) in [(0.5, r0), (-0.5, r1)] {
+        for i in 0..BEAM_SIDES {
+            let a = i as f32 / BEAM_SIDES as f32 * std::f32::consts::TAU;
+            p.push([a.cos() * r, a.sin() * r, z]);
+        }
+    }
+    p
+}
+
+fn beam_mesh() -> Mesh {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::mesh::{Indices, PrimitiveTopology};
+    let n = BEAM_SIDES as u32;
+    let mut idx = Vec::new();
+    for i in 0..n {
+        let j = (i + 1) % n;
+        idx.extend_from_slice(&[i, j, n + i, j, n + j, n + i]);
+    }
+    let normals: Vec<[f32; 3]> = (0..BEAM_SIDES * 2).map(|i| {
+        let a = (i % BEAM_SIDES) as f32 / BEAM_SIDES as f32 * std::f32::consts::TAU;
+        [a.cos(), a.sin(), 0.0]
+    }).collect();
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, beam_positions(1.0, 1.0))
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; BEAM_SIDES * 2])
+        .with_inserted_indices(Indices::U32(idx))
+}
+
+/// A new beam gets its tube and glow. Its colour stays its colour: the core
+/// is bright but not blown out to white, and the glow round it carries the hue.
+fn dress_beams(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    new: Query<(Entity, &MeshMaterial3d<StandardMaterial>), Added<Beam>>,
+) {
+    for (e, mat) in &new {
+        let c = materials.get(&mat.0).map(|m| m.emissive).unwrap_or(LinearRgba::rgb(10.0, 1.0, 1.0));
+        let peak = c.red.max(c.green).max(c.blue).max(1e-3);
+        let hue = LinearRgba::rgb(c.red / peak, c.green / peak, c.blue / peak);
+        let core = materials.add(StandardMaterial {
+            base_color: Color::BLACK,
+            emissive: LinearRgba::rgb(hue.red * 7.0 + 0.8, hue.green * 7.0 + 0.8, hue.blue * 7.0 + 0.8),
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        });
+        let glow = materials.add(StandardMaterial {
+            base_color: Color::LinearRgba(LinearRgba::new(hue.red, hue.green, hue.blue, 0.0)),
+            emissive: LinearRgba::rgb(hue.red * 0.9, hue.green * 0.9, hue.blue * 0.9),
+            alpha_mode: AlphaMode::Add,
+            unlit: true,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        });
+        let mesh = meshes.add(beam_mesh());
+        commands.entity(e).insert((Mesh3d(mesh.clone()), MeshMaterial3d(core), BeamLook { mesh: mesh.clone() }));
+        commands.spawn((Mesh3d(mesh), MeshMaterial3d(glow), Transform::from_scale(Vec3::new(3.5, 3.5, 1.0)), NotShadowCaster, ChildOf(e)));
+    }
+}
+
 fn beams(
     mut commands: Commands,
     time: Res<Time>,
@@ -1781,7 +1856,8 @@ fn beams(
     ships: Query<(&GlobalTransform, Option<&Arms>), With<Ship>>,
     colliders: Query<(&crate::physics::Collider, &GlobalTransform)>,
     spheres: Query<(&HitSphere, &GlobalTransform, Has<HullSphere>)>,
-    mut q: Query<(Entity, &mut Beam, &mut Transform, &MeshMaterial3d<StandardMaterial>)>,
+    mut q: Query<(Entity, &mut Beam, &mut Transform, &MeshMaterial3d<StandardMaterial>, Option<&BeamLook>)>,
+    mut meshes: ResMut<Assets<Mesh>>,
     mut tfs: Query<&mut Transform, Without<Beam>>,
     mut damage: ResMut<DamageQueue>,
     mut attacks: ResMut<crate::combat::Attacks>,
@@ -1790,7 +1866,7 @@ fn beams(
     let Some(aa) = aa else { return };
     let dt = time.delta_secs();
     let eye = camera.iter().next().map(|g| g.translation()).unwrap_or_default();
-    for (e, mut b, mut tf, mat) in &mut q {
+    for (e, mut b, mut tf, mat, look) in &mut q {
         b.t += dt;
         let Ok((sgt, arms)) = ships.get(b.ship) else {
             commands.entity(e).try_despawn();
@@ -1856,11 +1932,22 @@ fn beams(
         // Drawn no thinner than a couple of pixels where you are; it swells
         // on, and thins away at the end.
         let k = (b.t / 0.05).min(1.0) * ((b.life - b.t) / 0.12).min(1.0);
-        let near = from + dir * (eye - from).dot(dir).clamp(0.0, end);
-        let w = (0.09f32).max(near.distance(eye) * 0.0018) * k.max(0.05);
         tf.translation = lfrom + ldir * end * 0.5;
         tf.rotation = Transform::IDENTITY.looking_to(ldir, if ldir.y.abs() > 0.9 { Vec3::X } else { Vec3::Y }).rotation;
-        tf.scale = Vec3::new(w, w, end.max(0.01));
+        match look.and_then(|l| meshes.get_mut(&l.mesh)) {
+            Some(m) => {
+                // Each end at least a couple of pixels across where you are (so
+                // a beam running away from you doesn't thin to nothing).
+                let r = |p: Vec3| (0.045f32).max(p.distance(eye) * 0.0011) * k.max(0.05);
+                m.insert_attribute(Mesh::ATTRIBUTE_POSITION, beam_positions(r(from), r(from + dir * end)));
+                tf.scale = Vec3::new(1.0, 1.0, end.max(0.01));
+            }
+            None => {
+                let near = from + dir * (eye - from).dot(dir).clamp(0.0, end);
+                let w = (0.09f32).max(near.distance(eye) * 0.0018) * k.max(0.05);
+                tf.scale = Vec3::new(w, w, end.max(0.01));
+            }
+        }
         // A hot glow where it lands, pulsing.
         let hit = end < BEAM_RANGE - 1.0;
         let at = from + dir * end;
@@ -2128,11 +2215,12 @@ pub(crate) fn remote_beam(commands: &mut Commands, aa: &ArmsAssets, ship: Entity
 /// A shot another player fired: seen, harmless (their side deals the
 /// damage).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn remote_shot(commands: &mut Commands, aa: &ArmsAssets, bullets: &BulletAssets, from: Vec3, rel: Vec3, carrier: Vec3, scale: Vec3, streak: f32, race: Race, heavy: bool) {
+pub(crate) fn remote_shot(commands: &mut Commands, aa: &ArmsAssets, bullets: &BulletAssets, from: Vec3, rel: Vec3, carrier: Vec3, scale: Vec3, streak: f32, race: Race, heavy: bool, shooter: Option<Entity>) -> Entity {
     let speed = rel.length();
     let dir = rel.normalize_or(Vec3::NEG_Z);
-    let b = fire_carried(commands, bullets, None, from, rel, carrier, 0.0, None, heavy);
-    commands.entity(b).insert((MeshMaterial3d(aa.round[idx(race)].clone()), Transform::from_translation(from).looking_to(dir, if dir.y.abs() > 0.9 { Vec3::X } else { Vec3::Y }).with_scale(scale), Tracer(scale, streak, speed)));
+    let b = fire_carried(commands, bullets, None, from, rel, carrier, 0.0, shooter, heavy);
+    commands.entity(b).insert((MeshMaterial3d(aa.round[idx(race)].clone()), Transform::from_translation(from).looking_to(dir, if dir.y.abs() > 0.9 { Vec3::X } else { Vec3::Y }).with_scale(scale), Tracer(scale, streak, speed), crate::projectile::Ghost));
+    b
 }
 
 /// A race as a number, and back (for the network).

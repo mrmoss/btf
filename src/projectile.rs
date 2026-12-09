@@ -16,10 +16,26 @@ pub struct ProjectilePlugin;
 impl Plugin for ProjectilePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Gore>()
+            .init_resource::<NetHits>()
             .add_systems(Startup, setup)
             .add_systems(Update, (gore_test, fly_bullets, spray_gore, fall_droplets, age_splats, fade_flashes, fade_bursts).chain().after(crate::player::PlayerSet).after(crate::ship::ShipSim));
     }
 }
+
+/// Another player's shot, as we see it: it flies, but hits nothing here
+/// (their game says where it hit: see `remote_impact`).
+#[derive(Component)]
+pub struct Ghost;
+
+/// One of our shots the others see (multiplayer): its number, so we can
+/// tell them where it hit.
+#[derive(Component)]
+pub struct NetShot(pub u16);
+
+/// Where our numbered shots hit this frame: (number, world point, world
+/// normal), for the network to pass on.
+#[derive(Resource, Default)]
+pub struct NetHits(pub Vec<(u16, Vec3, Vec3)>);
 
 /// Things that bleed when hit.
 #[derive(Component)]
@@ -235,9 +251,9 @@ fn fly_bullets(
     time: Res<Time>,
     a: Option<Res<BulletAssets>>,
     mut damage: ResMut<DamageQueue>,
-    mut gore: ResMut<Gore>,
+    (mut gore, mut net_hits): (ResMut<Gore>, ResMut<NetHits>),
     mut sfx: ResMut<SfxQueue>,
-    mut bullets: Query<(Entity, &mut Bullet, &mut Transform, Option<&ChildOf>, Option<&Blast>, Option<&MeshMaterial3d<StandardMaterial>>)>,
+    mut bullets: Query<(Entity, &mut Bullet, &mut Transform, Option<&ChildOf>, Option<&Blast>, Option<&MeshMaterial3d<StandardMaterial>>, (Has<Ghost>, Option<&NetShot>))>,
     mut booms: ResMut<crate::ordnance::Explosions>,
     frames: Query<&GlobalTransform>,
     decks: Query<(Entity, &Deck, &GlobalTransform, Option<&ChildOf>)>,
@@ -250,7 +266,7 @@ fn fly_bullets(
 ) {
     let Some(a) = a else { return };
     let dt = time.delta_secs();
-    for (e, mut b, mut tf, parent, blast, mat) in &mut bullets {
+    for (e, mut b, mut tf, parent, blast, mat, (ghost, net)) in &mut bullets {
         b.life -= dt;
         if b.life <= 0.0 {
             commands.entity(e).despawn();
@@ -265,6 +281,11 @@ fn fly_bullets(
         let seg = w1 - w0;
         let seg_len = seg.length().max(1e-4);
         let dir = seg / seg_len;
+        // (Another player's shot: it flies on until their game says it hit.)
+        if ghost {
+            tf.translation = p1;
+            continue;
+        }
 
         // Creatures and other hit spheres.
         let mut hit: Option<(f32, Option<Entity>, Vec3)> = ray_spheres(w0, dir, seg_len, spheres.iter().filter(|s| parent.is_none() || !s.2).map(|s| (s.0, s.1)), b.shooter).map(|(o, t)| (t, Some(o), -dir));
@@ -316,6 +337,9 @@ fn fly_bullets(
             }
             Some((t, owner, n)) => {
                 let at = w0 + dir * t;
+                if let Some(NetShot(id)) = net {
+                    net_hits.0.push((*id, at, n));
+                }
                 commands.entity(e).despawn();
                 if let Some(Blast(r)) = blast {
                     booms.0.push((at, *r, b.damage, b.shooter));
@@ -437,6 +461,31 @@ fn age_splats(mut commands: Commands, time: Res<Time>, a: Option<Res<BulletAsset
             s.stage = stage;
             m.0 = if s.scorch { a.scorch_mats[stage].clone() } else { a.splat_mats[stage].clone() };
         }
+    }
+}
+
+/// Another player's shot hit here (world space, out in space): the flare
+/// and sparks it made in their game.
+pub fn remote_impact(commands: &mut Commands, a: &BulletAssets, at: Vec3, n: Vec3, heavy: bool, mat: Option<Handle<StandardMaterial>>) {
+    let m = mat.unwrap_or_else(|| a.spark.clone());
+    let size = if heavy { 3.2 } else { 1.8 };
+    commands.spawn((
+        Burst { t: 0.0, life: 0.35, size },
+        Mesh3d(a.drop.clone()),
+        MeshMaterial3d(m),
+        PointLight { color: Color::srgb(1.0, 0.85, 0.6), intensity: 6.0e5 * size, range: 25.0 * size, ..default() },
+        Transform::from_translation(at + n * 0.3).with_scale(Vec3::splat(size * 0.3)),
+        NotShadowCaster,
+    ));
+    for k in 0..10 {
+        let j = Vec3::new((k as f32 * 2.3).sin(), (k as f32 * 1.7).cos(), (k as f32 * 3.1).sin()) * 0.5;
+        commands.spawn((
+            Droplet { vel: (n + j) * 18.0, life: 0.4 },
+            Mesh3d(a.drop.clone()),
+            MeshMaterial3d(a.spark.clone()),
+            Transform::from_translation(at).with_scale(Vec3::splat(if heavy { 0.4 } else { 0.22 })),
+            NotShadowCaster,
+        ));
     }
 }
 

@@ -481,8 +481,16 @@ fn interact(
         }
     }
     if p.mode == Mode::Walking {
+        let taken = TAKEN_SEATS.lock().unwrap().clone();
         for c in &deck.chairs {
             let d = Vec2::new(tf.translation.x - c.x, tf.translation.z - c.z).length();
+            // (Someone else is flying from it: leave them to it.)
+            if taken.iter().any(|(de, at)| *de == deck_e && Vec2::new(at.x - c.x, at.z - c.z).length() < 0.8) {
+                if d < 1.5 {
+                    controls.near_hatch = Some("HELM TAKEN");
+                }
+                continue;
+            }
             if d < 1.5 {
                 controls.near_chair = Some(*c);
             }
@@ -1018,6 +1026,9 @@ fn camera_clear(deck: &Deck, p: Vec3) -> bool {
 
 /// Whether your helmet is on (for multiplayer: the others see it).
 pub static SUITED: std::sync::Mutex<bool> = std::sync::Mutex::new(true);
+
+/// Seats other players are sitting in (deck, spot in its frame): taken.
+pub static TAKEN_SEATS: std::sync::Mutex<Vec<(Entity, Vec3)>> = std::sync::Mutex::new(Vec::new());
 
 fn animate_body(
     controls: Res<Controls>,

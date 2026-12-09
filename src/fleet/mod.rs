@@ -929,6 +929,11 @@ fn trace(time: Res<Time>, mut last: Local<i32>, player: Query<(&Transform, &Chil
             keys.press(KeyCode::KeyW);
         } else if (10.5..10.7).contains(&t) {
             keys.release(KeyCode::KeyW);
+        } else if std::env::var_os("BTF_FLEET_REDOCK").is_some() && (14.0..14.1).contains(&t) {
+            // (BTF_FLEET_REDOCK: and G again at 14 s, to dock back.)
+            keys.press(KeyCode::KeyG);
+        } else if (14.1..14.3).contains(&t) {
+            keys.release(KeyCode::KeyG);
         }
     }
     let k = (time.elapsed_secs() / 2.0) as i32;
