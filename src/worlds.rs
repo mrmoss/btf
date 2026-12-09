@@ -506,7 +506,7 @@ impl WorldMats {
             bloom: materials.add(StandardMaterial { base_color: Color::srgb(0.9, 0.3, 0.6), emissive: LinearRgba::rgb(1.5, 0.3, 0.8), ..default() }),
             shard: meshes.add(shard()),
             disc: meshes.add(Cylinder::new(1.0, 0.1)),
-            ball: meshes.add(Sphere::new(1.0)),
+            ball: meshes.add(Sphere::new(1.0).mesh().ico(3).unwrap()),
             rocks: (0..5).map(|i| meshes.add(rock(500 + i, 0.9, 2))).collect(),
         }
     }

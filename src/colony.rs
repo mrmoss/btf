@@ -101,7 +101,7 @@ pub(crate) fn spawn_colony(
     b.mesh(Cuboid::new(0.62, 0.14, 0.6), &m.fabric, Transform::from_translation(seat + Vec3::Y * 0.52));
     b.mesh(Cuboid::new(0.62, 1.0, 0.14), &m.fabric, Transform::from_translation(seat + Vec3::new(0.0, 1.0, 0.3)));
     b.point_light(Vec3::new(0.0, 2.4, -13.5), Color::srgb(1.0, 0.3, 0.2), 40_000.0, 12.0, false);
-    let e = b.mesh(Sphere::new(0.08), &emergency, Transform::from_xyz(0.0, 2.6, -11.3));
+    let e = b.mesh(Sphere::new(0.08).mesh().ico(3).unwrap(), &emergency, Transform::from_xyz(0.0, 2.6, -11.3));
     b.c.entity(e).insert((NotShadowCaster, Blinker { period: 1.2, phase: 0.0, duty: 0.5 }));
 
     // Main cabin x[-3, 3] z[-11, 4], lock on the starboard side.
@@ -182,7 +182,7 @@ pub(crate) fn spawn_colony(
         let y = 0.6 + k as f32 * 0.35;
         b.mesh(Cuboid::new(0.06, 0.12, 2.6), &gouge, Transform::from_xyz(3.84, y, -7.0 + k as f32 * 0.25).with_rotation(Quat::from_rotation_x(0.5)));
     }
-    let e = b.mesh(Sphere::new(0.18), &m.red_light, Transform::from_xyz(0.0, 4.3, 12.0));
+    let e = b.mesh(Sphere::new(0.18).mesh().ico(3).unwrap(), &m.red_light, Transform::from_xyz(0.0, 4.3, 12.0));
     b.c.entity(e).insert((NotShadowCaster, Blinker { period: 2.2, phase: 0.0, duty: 0.15 }));
 
     let deck = std::mem::take(&mut b.deck);

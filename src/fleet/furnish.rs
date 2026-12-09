@@ -233,7 +233,7 @@ pub(crate) fn corridor(b: &mut Builder, env: &Env, cw: f32, za: f32, zb: f32, h:
                 }
                 if hash3(z as i32, za as i32, 1, 4) < 0.5 {
                     let s = if hash3(z as i32, 2, 1, 4) < 0.5 { -1.0 } else { 1.0 };
-                    let e = b.mesh(Sphere::new(0.12), &k.floor_glow, Transform::from_xyz(s * (cw - 0.12), 0.25, z + 0.5).with_scale(Vec3::new(1.0, 0.6, 1.4)));
+                    let e = b.mesh(Sphere::new(0.12).mesh().ico(3).unwrap(), &k.floor_glow, Transform::from_xyz(s * (cw - 0.12), 0.25, z + 0.5).with_scale(Vec3::new(1.0, 0.6, 1.4)));
                     glow(b, e);
                 }
                 z += 2.2;
@@ -466,7 +466,7 @@ fn console(b: &mut Builder, env: &Env, at: Vec3, yaw: f32, w: f32) {
         Race::Ixil | Race::Silent => {
             // A grown pedestal with a glowing node.
             bx(b, at, yaw, Vec3::new(0.0, 0.45, 0.0), Vec3::new(w * 0.6, 0.9, 0.5), &k.style.trim, true);
-            let e = b.mesh(Sphere::new(0.16), &k.screen, Transform::from_translation(at + Quat::from_rotation_y(yaw) * Vec3::new(0.0, 1.0, 0.1)));
+            let e = b.mesh(Sphere::new(0.16).mesh().ico(3).unwrap(), &k.screen, Transform::from_translation(at + Quat::from_rotation_y(yaw) * Vec3::new(0.0, 1.0, 0.1)));
             glow(b, e);
         }
         _ => {
@@ -488,7 +488,7 @@ fn desk(b: &mut Builder, env: &Env, at: Vec3, w: f32) {
     match k.race {
         Race::Ixil | Race::Silent => {
             bx(b, at, 0.0, Vec3::new(0.0, 0.3, 0.0), Vec3::new(w * 0.6, 0.6, 0.5), &k.style.trim, true);
-            let e = b.mesh(Sphere::new(0.14), &k.screen, Transform::from_translation(at + Vec3::new(0.0, 0.68, 0.1)));
+            let e = b.mesh(Sphere::new(0.14).mesh().ico(3).unwrap(), &k.screen, Transform::from_translation(at + Vec3::new(0.0, 0.68, 0.1)));
             glow(b, e);
         }
         _ => {
@@ -1135,7 +1135,7 @@ fn garden(b: &mut Builder, env: &Env, g: &Geo) {
             if k.race == Race::Tessari && j % 3 == 0 {
                 // Tall slender fronds with pale glowing tips.
                 b.mesh(Cylinder::new(0.03, s * 2.0), &k.plant, Transform::from_translation(q + Vec3::Y * s));
-                let e = b.mesh(Sphere::new(0.08), &k.floor_glow, Transform::from_translation(q + Vec3::Y * s * 2.0));
+                let e = b.mesh(Sphere::new(0.08).mesh().ico(3).unwrap(), &k.floor_glow, Transform::from_translation(q + Vec3::Y * s * 2.0));
                 glow(b, e);
             } else {
                 b.mesh(Sphere::new(0.25 * s).mesh().ico(1).unwrap(), &k.plant, Transform::from_translation(q + Vec3::Y * 0.2 * s).with_scale(Vec3::new(1.0, 1.3, 1.0)));
@@ -1201,7 +1201,7 @@ fn gunnery(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built) {
             }
         }
     }
-    let e = b.mesh(Sphere::new(0.08), &k.red, Transform::from_xyz(c.x, g.h - 0.2, c.y));
+    let e = b.mesh(Sphere::new(0.08).mesh().ico(3).unwrap(), &k.red, Transform::from_xyz(c.x, g.h - 0.2, c.y));
     b.c.entity(e).insert((NotShadowCaster, Blinker { period: 1.6, phase: c.y, duty: 0.5 }));
     post(out, g, Vec3::new(c.x - s * 0.8, 0.0, c.y + 1.4), face(Vec2::new(s, 0.0)), Role::Security);
 }
@@ -1323,7 +1323,7 @@ fn throne(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built) {
         for s in [-1.0f32, 1.0] {
             let p = Vec3::new(c.x + s * (g.w() * 0.32).max(2.0), 0.0, z);
             b.mesh(Cylinder::new(0.4, g.h).mesh().resolution(10).build(), &k.hull_dark, Transform::from_translation(p + Vec3::Y * g.h * 0.5).with_scale(Vec3::new(1.0, 1.0, 0.6)));
-            let e = b.mesh(Sphere::new(0.2), &k.floor_glow, Transform::from_translation(p + Vec3::Y * 2.0));
+            let e = b.mesh(Sphere::new(0.2).mesh().ico(3).unwrap(), &k.floor_glow, Transform::from_translation(p + Vec3::Y * 2.0));
             glow(b, e);
             b.deck.circles.push((p.xz(), 0.45));
         }
@@ -1373,7 +1373,7 @@ fn machine(b: &mut Builder, env: &Env, g: &Geo) {
     }
     b.mesh(Cylinder::new(r * 0.25, g.h), &k.hull_dark, Transform::from_translation(at + Vec3::Y * g.h * 0.5));
     b.deck.circles.push((c, r * 0.3));
-    let e = b.mesh(Sphere::new(r * 0.18), &k.floor_glow, Transform::from_translation(at + Vec3::Y * g.h * 0.5));
+    let e = b.mesh(Sphere::new(r * 0.18).mesh().ico(3).unwrap(), &k.floor_glow, Transform::from_translation(at + Vec3::Y * g.h * 0.5));
     glow(b, e);
     // Conduits like ribs down the walls.
     for wall in [Wall::X0, Wall::X1] {
@@ -1404,7 +1404,7 @@ fn airlock_room(b: &mut Builder, env: &Env, g: &Geo) {
         let x = o - g.side * (0.5 + i as f32 * 0.4);
         b.boxed(Vec3::new(x - 0.1, 0.0, c.y - 0.6), Vec3::new(x + 0.1, 0.012, c.y + 0.6), &k.hazard, 1.0);
     }
-    let e = b.mesh(Sphere::new(0.1), &k.red, Transform::from_xyz(o - g.side * 0.3, 2.5, c.y + 0.9));
+    let e = b.mesh(Sphere::new(0.1).mesh().ico(3).unwrap(), &k.red, Transform::from_xyz(o - g.side * 0.3, 2.5, c.y + 0.9));
     b.c.entity(e).insert((NotShadowCaster, Blinker { period: 1.2, phase: 0.0, duty: 0.5 }));
 }
 
@@ -1493,49 +1493,138 @@ fn hangar(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built, deck: bool) {
 
 /// A tree (or what grows for this race in its place), standing at `at`
 /// (the soil's surface), about `h` tall.
+/// How tall something standing at `p` (deck-local) and reaching `reach`
+/// either side may grow in a hall of height `g.h`: in a hall two decks or
+/// more tall, the catwalks across it at each deck above (and the girders
+/// under them) come lower, wherever it reaches under one.
+fn headroom(env: &Env, g: &Geo, p: Vec3, reach: f32) -> f32 {
+    let lv = &env.spec.levels[g.level];
+    let mut top = g.h;
+    for up in &env.spec.levels[g.level + 1..] {
+        let y = up.y - lv.y;
+        if y < g.h && (p.x - (up.x - lv.x)).abs() - reach < up.cw + 0.4 {
+            top = top.min(y - 0.9);
+        }
+    }
+    top
+}
+
+/// A limb from `a` to `b`, tapering.
+fn limb(b: &mut Builder, mat: &Handle<StandardMaterial>, from: Vec3, to: Vec3, r0: f32, r1: f32) {
+    let d = to - from;
+    let len = d.length().max(0.01);
+    b.mesh(ConicalFrustum { radius_bottom: r0, radius_top: r1, height: len }, mat, Transform::from_translation(from + d * 0.5).with_rotation(Quat::from_rotation_arc(Vec3::Y, d / len)));
+}
+
+/// A clump of leaves round `c`, radius `r`: a few overlapping lumps in the
+/// kit's three shades, darker below and inside, lighter on top.
+fn clump(b: &mut Builder, env: &Env, c: Vec3, r: f32, flat: f32, seed: u32, k: i32) {
+    let l = &env.kit.leaves;
+    let j = |n: i32| rnd(seed, k * 31 + n);
+    b.mesh(Sphere::new(r).mesh().ico(1).unwrap(), &l[0], Transform::from_translation(c - Vec3::Y * r * 0.15).with_scale(Vec3::new(1.0, flat, 1.0)));
+    for n in 0..4 {
+        let a = n as f32 * 1.57 + j(n) * 1.2;
+        let o = Vec3::new(a.cos(), 0.0, a.sin()) * r * 0.55 + Vec3::Y * r * flat * (0.15 + 0.2 * j(n + 9));
+        let rr = r * (0.5 + 0.2 * j(n + 4));
+        b.mesh(Sphere::new(rr).mesh().ico(1).unwrap(), &l[1], Transform::from_translation(c + o).with_scale(Vec3::new(1.0, flat, 1.0)));
+    }
+    b.mesh(Sphere::new(r * 0.55).mesh().ico(1).unwrap(), &l[2], Transform::from_translation(c + Vec3::new(j(20) - 0.5, 0.0, j(21) - 0.5) * r * 0.4 + Vec3::Y * r * flat * 0.55).with_scale(Vec3::new(1.0, flat, 1.0)));
+}
+
+/// A tree standing at `at`, no taller than `h` (all of it: the crown stays
+/// under that), in the race's own kind.
 fn tree(b: &mut Builder, env: &Env, at: Vec3, h: f32, seed: u32, i: i32) {
     let k = env.kit;
     let j = |n: i32| rnd(seed, i * 17 + n);
-    let h = h * (0.8 + 0.35 * j(0));
+    let h = h * (0.85 + 0.15 * j(0));
+    let turn = j(1) * TAU;
     match k.race {
         Race::Tessari => {
-            // Tall and slender, pale-barked, feathery crowns, pale glowing seed-heads.
-            b.mesh(Cylinder::new(0.09, h * 0.85), &k.style.trim, Transform::from_translation(at + Vec3::Y * h * 0.42));
-            for n in 0..5 {
-                let a = n as f32 * 1.26 + j(1) * TAU;
-                let d = Vec3::new(a.cos(), 0.0, a.sin());
-                let base = at + Vec3::Y * (h * (0.55 + 0.08 * n as f32));
-                b.mesh(Sphere::new(0.5).mesh().ico(1).unwrap(), &k.plant, Transform::from_translation(base + d * 0.45).with_scale(Vec3::new(0.7, 1.6, 0.7)));
+            // Cloud-pruned: a pale trunk rising in a slow S, and flat pads of
+            // silver-gold leaf held out level on short limbs, tier on tier,
+            // with seed-lanterns glowing under them.
+            let lean = Vec3::new(turn.cos(), 0.0, turn.sin()) * h * 0.06;
+            let mid = at + Vec3::Y * h * 0.45 + lean;
+            let top = at + Vec3::Y * h * 0.85 - lean * 0.5;
+            limb(b, &k.bark, at, mid, 0.13, 0.09);
+            limb(b, &k.bark, mid, top, 0.09, 0.05);
+            let tiers = 4;
+            for t in 0..tiers {
+                let f = t as f32 / (tiers - 1) as f32;
+                let y = h * (0.4 + 0.45 * f);
+                let a = turn + t as f32 * 2.3;
+                let reach = h * 0.22 * (1.0 - 0.55 * f);
+                let base = at + Vec3::Y * y + lean * (1.0 - f);
+                let pad = base + Vec3::new(a.cos(), 0.0, a.sin()) * reach;
+                limb(b, &k.bark, base, pad + Vec3::Y * 0.05, 0.05, 0.03);
+                let r = (h * 0.16 * (1.0 - 0.4 * f)).clamp(0.45, 1.3);
+                // (A cloud of leaf, not a disc: lumps, domed on top.)
+                clump(b, env, pad + Vec3::Y * r * 0.1, r, 0.5, seed, i * 10 + t);
+                let e = b.mesh(Sphere::new(0.07).mesh().ico(3).unwrap(), &k.floor_glow, Transform::from_translation(pad - Vec3::Y * r * 0.3));
+                glow(b, e);
             }
-            let e = b.mesh(Sphere::new(0.1), &k.floor_glow, Transform::from_translation(at + Vec3::Y * (h + 0.1)));
-            glow(b, e);
+            let r = (h * 0.1).clamp(0.35, 0.8);
+            clump(b, env, top + Vec3::Y * r * 0.3, r, 0.55, seed, i * 10 + 8);
         }
         Race::Vorr => {
-            // Squat, thick-trunked, a broad flat crown: a hot world's shade tree.
-            b.mesh(Cylinder::new(0.28, h * 0.5), &k.soil, Transform::from_translation(at + Vec3::Y * h * 0.25));
-            let crown = (h * 0.4).clamp(1.2, 2.4);
-            b.mesh(Sphere::new(1.0).mesh().ico(2).unwrap(), &k.plant, Transform::from_translation(at + Vec3::Y * h * 0.58).with_scale(Vec3::new(crown, crown * 0.3, crown)));
+            // An umbrella of rust-red leaf on a forked trunk: a dry world's
+            // shade tree.
+            let fork = at + Vec3::Y * h * 0.45;
+            limb(b, &k.bark, at, fork, 0.3, 0.2);
+            let crown = (h * 0.42).clamp(1.3, 2.6);
+            let cy = h - crown * 0.22;
+            for n in 0..3 {
+                let a = turn + n as f32 * TAU / 3.0;
+                let end = at + Vec3::new(a.cos() * crown * 0.5, cy - 0.15, a.sin() * crown * 0.5);
+                limb(b, &k.bark, fork, end, 0.16, 0.08);
+            }
+            b.mesh(Sphere::new(1.0).mesh().ico(2).unwrap(), &k.leaves[0], Transform::from_translation(at + Vec3::Y * cy).with_scale(Vec3::new(crown, crown * 0.18, crown)));
+            for n in 0..5 {
+                let a = turn + n as f32 * 1.3;
+                let o = Vec3::new(a.cos(), 0.0, a.sin()) * crown * 0.45;
+                b.mesh(Sphere::new(1.0).mesh().ico(1).unwrap(), &k.leaves[1 + n as usize % 2], Transform::from_translation(at + Vec3::Y * (cy + crown * 0.08) + o).with_scale(Vec3::new(crown * 0.5, crown * 0.12, crown * 0.5)));
+            }
         }
         Race::Ixil | Race::Silent => {
             // Fungal stalks under softly glowing caps.
             for n in 0..3 {
-                let a = n as f32 * 2.1 + j(2) * TAU;
+                let a = n as f32 * 2.1 + turn;
                 let p = at + Vec3::new(a.cos(), 0.0, a.sin()) * if n == 0 { 0.0 } else { 0.45 };
-                let hh = h * if n == 0 { 1.0 } else { 0.55 };
+                let cap = if n == 0 { 1.2 } else { 0.7 };
+                let hh = (h - 0.2 * cap) * if n == 0 { 1.0 } else { 0.55 };
                 b.mesh(Cylinder::new(0.07, hh), &k.style.trim, Transform::from_translation(p + Vec3::Y * hh * 0.5));
-                let e = b.mesh(Sphere::new(0.5).mesh().ico(2).unwrap(), &k.floor_glow, Transform::from_translation(p + Vec3::Y * hh).with_scale(Vec3::new(1.0, 0.35, 1.0) * if n == 0 { 1.2 } else { 0.7 }));
+                let e = b.mesh(Sphere::new(0.5).mesh().ico(2).unwrap(), &k.floor_glow, Transform::from_translation(p + Vec3::Y * hh).with_scale(Vec3::new(1.0, 0.35, 1.0) * cap));
                 glow(b, e);
             }
         }
-        _ => {
-            // A trunk and a round, leafy crown.
-            b.mesh(Cylinder::new(0.14, h * 0.6), &k.soil, Transform::from_translation(at + Vec3::Y * h * 0.3));
-            let crown = (h * 0.28).clamp(0.9, 1.8);
-            for n in 0..5 {
-                let a = n as f32 * 1.3 + j(3) * TAU;
-                let p = at + Vec3::Y * (h * 0.66 + 0.12 * n as f32 * crown) + Vec3::new(a.cos(), 0.0, a.sin()) * if n == 0 { 0.0 } else { crown * 0.6 };
-                b.mesh(Sphere::new(crown * (1.0 - 0.12 * n as f32)).mesh().ico(2).unwrap(), &k.plant, Transform::from_translation(p).with_scale(Vec3::new(1.0, 0.8, 1.0)));
+        Race::Oruun => {
+            // A spire of stacked violet whorls, narrowing as it climbs.
+            limb(b, &k.bark, at, at + Vec3::Y * h * 0.95, 0.14, 0.04);
+            let n = 5;
+            for t in 0..n {
+                let f = t as f32 / n as f32;
+                let r = (h * 0.2 * (1.0 - 0.75 * f)).max(0.25);
+                let y = h * (0.28 + 0.6 * f);
+                b.mesh(Cone { radius: r, height: r * 1.1 }, &k.leaves[t as usize % 3], Transform::from_translation(at + Vec3::Y * y).with_rotation(Quat::from_rotation_y(turn + t as f32)));
             }
+        }
+        _ => {
+            // A broadleaf: a tapering trunk forking into four or five limbs,
+            // each ending in a clump of leaves, one more crowning the top.
+            let crown = (h * 0.3).clamp(0.9, 2.0);
+            let fork = at + Vec3::Y * (h - crown * 1.9).max(h * 0.35);
+            limb(b, &k.bark, at, fork, 0.17, 0.11);
+            let n = 4 + (j(2) > 0.5) as i32;
+            for m in 0..n {
+                let a = turn + m as f32 * TAU / n as f32 + j(3 + m) * 0.5;
+                let out = Vec3::new(a.cos(), 0.0, a.sin()) * crown * (0.65 + 0.2 * j(10 + m));
+                let end = fork + out + Vec3::Y * crown * (0.6 + 0.35 * j(20 + m));
+                limb(b, &k.bark, fork, end, 0.08, 0.035);
+                clump(b, env, end + Vec3::Y * crown * 0.15, crown * (0.5 + 0.12 * j(30 + m)), 0.8, seed, i * 10 + m);
+            }
+            let top = at + Vec3::Y * (h - crown * 0.55);
+            limb(b, &k.bark, fork, top - Vec3::Y * crown * 0.3, 0.09, 0.04);
+            clump(b, env, top, crown * 0.6, 0.85, seed, i * 10 + 9);
         }
     }
 }
@@ -1633,7 +1722,18 @@ fn promenade(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built) {
     let middle = g.w() >= 11.0;
     for i in 0..n {
         let z = g.z0 + 3.0 + (i as f32 + 0.5) * pitch;
-        let p = Vec3::new(c.x, 0.0, z);
+        let mut p = Vec3::new(c.x, 0.0, z);
+        // (Under a low catwalk, the planters stand out from under it, one
+        // side then the other, where the trees can grow.)
+        if headroom(env, g, p, 2.2) < 4.5 && g.w() >= 15.0 {
+            let lv = &env.spec.levels[g.level];
+            let cw = env.spec.levels[g.level + 1..].iter().map(|u| u.cw).fold(0.0, f32::max);
+            let off = (cw + 2.9).min(g.w() * 0.5 - 4.0);
+            if off > cw + 2.2 {
+                p.x = c.x + if i % 2 == 0 { off } else { -off };
+            }
+            let _ = lv;
+        }
         if !g.clear(p.xz(), 2.2) {
             continue;
         }
@@ -1641,13 +1741,15 @@ fn promenade(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built) {
             // A planter with a tree, benches either side facing the shops.
             b.solid(p + Vec3::new(-0.9, 0.0, -1.8), p + Vec3::new(0.9, 0.5, 1.8), &k.style.trim, 1.0);
             b.boxed(p + Vec3::new(-0.8, 0.5, -1.7), p + Vec3::new(0.8, 0.56, 1.7), &k.soil, 1.0);
-            tree(b, env, p + Vec3::Y * 0.56, (g.h - 1.8).clamp(2.6, 6.5), g.seed, i);
+            let room = headroom(env, g, p, 2.2) - 0.56 - 0.2;
+            tree(b, env, p + Vec3::Y * 0.56, (g.h - 1.8).clamp(2.6, 6.5).min(room), g.seed, i);
             for s in [-1.0f32, 1.0] {
                 bench(b, env, g, out, p + Vec3::new(s * 1.25, 0.0, 0.0), Vec2::new(s, 0.0), i * 2 + (s > 0.0) as i32);
             }
         }
         if i + 1 < n {
-            lamp_post(b, env, Vec3::new(c.x, 0.0, z + pitch * 0.5), g.h - 1.0, true);
+            let at = Vec3::new(c.x, 0.0, z + pitch * 0.5);
+            lamp_post(b, env, at, (g.h - 1.0).min(headroom(env, g, at, 0.5) - 0.3), true);
         }
         // People out walking: in the aisles.
         for s in [-1.0f32, 1.0] {
@@ -1705,7 +1807,7 @@ fn park(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built) {
         if (p.x - c.x).abs() < path + 1.0 {
             continue;
         }
-        tree(b, env, p, (g.h - 1.2).clamp(3.0, 8.0), g.seed, 600 + t);
+        tree(b, env, p, (g.h - 1.2).clamp(3.0, 8.0).min(headroom(env, g, p, 2.2) - 0.2), g.seed, 600 + t);
         b.deck.circles.push((p.xz(), 0.45));
         t += 1;
     }
@@ -1729,7 +1831,8 @@ fn park(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built) {
                 bench(b, env, g, out, p, Vec2::new(-s, 0.0), 700 + i * 2 + (s > 0.0) as i32);
             }
         }
-        lamp_post(b, env, Vec3::new(c.x + path + 0.35, 0.0, z + 3.0), g.h - 1.0, i % 2 == 0);
+        let at = Vec3::new(c.x + path + 0.35, 0.0, z + 3.0);
+        lamp_post(b, env, at, (g.h - 1.0).min(headroom(env, g, at, 0.5) - 0.3), i % 2 == 0);
         if rnd(g.seed, 720 + i) < 0.6 {
             post(out, g, Vec3::new(c.x + (rnd(g.seed, 730 + i) - 0.5) * path, 0.0, z + 1.5), rnd(g.seed, 740 + i) * TAU, Role::Resident);
         }

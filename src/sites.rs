@@ -283,7 +283,7 @@ fn glass_city(s: &mut Site, materials: &mut Assets<StandardMaterial>) {
     }
     let mast = camp + v2(5.0, -8.0);
     s.on(Cylinder::new(0.12, 9.0), &dark, mast, 4.5, Quat::IDENTITY, Vec3::ONE);
-    let beacon = s.on(Sphere::new(0.35), &lamp, mast, 9.2, Quat::IDENTITY, Vec3::ONE);
+    let beacon = s.on(Sphere::new(0.35).mesh().ico(3).unwrap(), &lamp, mast, 9.2, Quat::IDENTITY, Vec3::ONE);
     s.c.entity(beacon).insert((NotShadowCaster, crate::ship::Blinker { period: 2.0, phase: 0.0, duty: 0.2 }));
     s.light(camp, 4.0, Color::srgb(1.0, 0.7, 0.4), 6.0e5, 30.0);
     s.note(camp, 1.5, "EXPEDITION CAMP", "Survey team KESTREL, six souls. The last log: 'The city's lights came on at 03:10. All of them. We're going in to look.' The camp's heaters are still running.", 6.0);
@@ -326,7 +326,7 @@ fn iron_colossus(s: &mut Site, materials: &mut Assets<StandardMaterial>) {
     s.put(Torus::new(17.5, 19.5), &dark, Transform::from_translation(body - Vec3::Y * 1.0 * k).with_scale(Vec3::splat(k)));
     for i in 0..16 {
         let a = i as f32 / 16.0 * std::f32::consts::TAU;
-        let e = s.put(Sphere::new(0.9 * k), &port, Transform::from_translation(body + Vec3::new(a.cos() * 18.2, 1.5, a.sin() * 18.2) * k));
+        let e = s.put(Sphere::new(0.9 * k).mesh().ico(3).unwrap(), &port, Transform::from_translation(body + Vec3::new(a.cos() * 18.2, 1.5, a.sin() * 18.2) * k));
         s.c.entity(e).insert(NotShadowCaster);
     }
     // The projector: an arm with a lens, aimed at the horizon.
@@ -350,8 +350,8 @@ fn iron_colossus(s: &mut Site, materials: &mut Assets<StandardMaterial>) {
             // Hydraulic rams alongside.
             s.put(Cylinder::new(r * 0.35, len * 0.8), &copper, Transform::from_translation((from + to) * 0.5 + out.cross(Vec3::Y) * r * 1.2).with_rotation(Quat::from_rotation_arc(Vec3::Y, (to - from).normalize())));
         }
-        s.put(Sphere::new(3.6 * k), &dark, Transform::from_translation(knee));
-        s.put(Sphere::new(3.2 * k), &dark, Transform::from_translation(hip));
+        s.put(Sphere::new(3.6 * k).mesh().ico(3).unwrap(), &dark, Transform::from_translation(knee));
+        s.put(Sphere::new(3.2 * k).mesh().ico(3).unwrap(), &dark, Transform::from_translation(hip));
         s.put(Cylinder::new(5.0 * k, 2.0 * k), &iron, Transform::from_translation(foot - Vec3::Y * 1.0 * k));
         if lifted == 0.0 {
             s.solid(foot_xz, 5.5 * k);
@@ -459,7 +459,7 @@ fn sky_harbour(s: &mut Site, materials: &mut Assets<StandardMaterial>) {
     for k in 0..20 {
         let a = k as f32 / 20.0 * std::f32::consts::TAU;
         let q = tilt * Vec3::new(a.cos() * 24.0, 0.0, a.sin() * 24.0);
-        let e = s.on(Sphere::new(0.6), &lights, u + q.xz(), 4.0 + q.y, Quat::IDENTITY, Vec3::ONE);
+        let e = s.on(Sphere::new(0.6).mesh().ico(3).unwrap(), &lights, u + q.xz(), 4.0 + q.y, Quat::IDENTITY, Vec3::ONE);
         s.c.entity(e).insert(NotShadowCaster);
     }
     s.on(crate::meshes::rock(777, 0.15, 3), &sand, u + v2(-14.0, -12.0), -2.0, Quat::IDENTITY, Vec3::new(26.0, 7.0, 18.0));

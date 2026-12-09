@@ -109,7 +109,23 @@ pub fn build_mips(mut events: MessageReader<AssetEvent<Image>>, mut images: ResM
         }
         let srgb = d.format == TextureFormat::Rgba8UnormSrgb;
         let len = base.len();
-        let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move { mip_chain(base, w, h, srgb) });
+        // Nothing bigger than 2048 across (1024 on a built-in GPU; BTF_TEX_MAX
+        // to change): the
+        // 4096 and 8192 textures some models bring cost four and sixteen
+        // times the memory for detail you'd need your nose on the wall to
+        // see, and memory is what a built-in GPU runs short of first.
+        let cap = std::env::var("BTF_TEX_MAX").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(crate::settings::TEX_CAP.load(std::sync::atomic::Ordering::Relaxed)).max(64);
+        let task = bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+            let (data, levels) = mip_chain(base, w, h, srgb);
+            let (mut off, mut lw, mut lh, mut k) = (0usize, w, h, 0u32);
+            while (lw > cap || lh > cap) && k + 1 < levels {
+                off += (lw * lh * 4) as usize;
+                lw = (lw / 2).max(1);
+                lh = (lh / 2).max(1);
+                k += 1;
+            }
+            (if k == 0 { data } else { data[off..].to_vec() }, levels - k)
+        });
         jobs.0.push((id, len, task));
     }
     // Finished chains go onto their images.
@@ -125,6 +141,11 @@ pub fn build_mips(mut events: MessageReader<AssetEvent<Image>>, mut images: ResM
         if img.data.as_ref().is_none_or(|d| d.len() != len) || img.texture_descriptor.mip_level_count > 1 {
             continue;
         }
+        // (Fewer levels than a full chain: the top ones were dropped.)
+        let full = 32 - img.width().max(img.height()).leading_zeros();
+        let shift = full.saturating_sub(levels);
+        img.texture_descriptor.size.width = (img.width() >> shift).max(1);
+        img.texture_descriptor.size.height = (img.height() >> shift).max(1);
         img.data = Some(data);
         img.texture_descriptor.mip_level_count = levels;
         let mut d = match &img.sampler {

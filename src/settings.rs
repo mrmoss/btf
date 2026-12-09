@@ -37,6 +37,7 @@ impl Plugin for SettingsPlugin {
         app.insert_resource(Settings::load())
             .init_resource::<Menu>()
             .add_systems(Startup, (gpu_defaults, spawn_menu))
+            .add_systems(Update, clear_start)
             .add_systems(
                 Update,
                 (
@@ -133,8 +134,23 @@ fn gpu_defaults(adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
     info!("GPU: {} ({:?}, {:?}) driver {} {}", a.name, a.device_type, a.backend, a.driver, a.driver_info);
     let intel = a.vendor == 0x8086 || a.name.to_lowercase().contains("intel");
     let integrated = format!("{:?}", a.device_type) == "IntegratedGpu";
+    GPU_NAME.get_or_init(|| format!("{} ({:?}, {:?}) driver {} {}", a.name, a.device_type, a.backend, a.driver, a.driver_info));
+    if safe_mode() {
+        warn!("GPU: SAFE MODE (BTF_SAFE, or the last start crashed): basic features, no MSAA, no shadows. See {}", crash_log().map(|p| p.display().to_string()).unwrap_or_default());
+    }
+    // On an Optimus laptop the NVIDIA card is there but we got the built-in
+    // one: its driver didn't start (most often after a driver update, until
+    // a reboot), or it's switched off.
+    if integrated && std::path::Path::new("/proc/driver/nvidia/version").exists() {
+        warn!("GPU: running on built-in graphics, but an NVIDIA driver is loaded. Its Vulkan driver didn't start: if the NVIDIA driver was updated, reboot (nvidia-smi saying \"Driver/library version mismatch\" means exactly that). Then BTF_GPU=nvidia picks it.");
+    }
     let first = !test_run() && std::env::var_os("BTF_SETTINGS").is_none() && config_path().is_some_and(|p| !p.exists());
     let forced = std::env::var("BTF_LOWSPEC").is_ok_and(|v| v != "0");
+    // A built-in GPU shares the machine's memory: textures no bigger than
+    // 1024 across there (2048 elsewhere).
+    if forced || integrated || safe_mode() {
+        TEX_CAP.store(1024, std::sync::atomic::Ordering::Relaxed);
+    }
     if forced || (first && (intel || integrated)) {
         info!("GPU: lighter defaults (FXAA, medium shadows, 75% render scale): change them in ESC > settings");
         settings.aa = Aa::Fxaa;
@@ -142,6 +158,61 @@ fn gpu_defaults(adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
         settings.render_scale = settings.render_scale.min(75);
     }
 }
+
+/// Left in the config folder while the game starts up, removed once it has
+/// been running a while: if it's still there at the next start, that start
+/// crashed (a driver that won't take what we asked of it) and this one
+/// goes in safe mode.
+fn start_marker() -> Option<PathBuf> {
+    config_path().map(|p| p.with_file_name("starting"))
+}
+
+/// Where a crash's message is written.
+pub fn crash_log() -> Option<PathBuf> {
+    config_path().map(|p| p.with_file_name("crash.log"))
+}
+
+/// Safe mode: plain WebGPU features and limits (not all the adapter offers),
+/// no MSAA, no shadows. BTF_SAFE=1 asks for it; it's also chosen by itself
+/// after a start that crashed.
+pub fn safe_mode() -> bool {
+    static SAFE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SAFE.get_or_init(|| {
+        if let Ok(v) = std::env::var("BTF_SAFE") {
+            return v != "0";
+        }
+        !test_run() && start_marker().is_some_and(|p| p.exists())
+    })
+}
+
+/// Marks the start (see `start_marker`).
+pub fn mark_start() {
+    if test_run() {
+        return;
+    }
+    if let Some(p) = start_marker() {
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(p, "");
+    }
+}
+
+/// Clears the start marker once the game has been up for a while.
+fn clear_start(time: Res<Time>, mut done: Local<bool>) {
+    if !*done && time.elapsed_secs() > 20.0 {
+        *done = true;
+        if let Some(p) = start_marker() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// The largest texture kept, across (see `detail::build_mips`).
+pub static TEX_CAP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(2048);
+
+/// The GPU in use, for the crash log.
+pub static GPU_NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// A test or screenshot run: fixed defaults, nothing saved.
 fn test_run() -> bool {
@@ -190,6 +261,11 @@ impl Settings {
         }
         if let Ok(p) = std::env::var("BTF_PACE") {
             s.pacing = matches!(p.as_str(), "1" | "30");
+        }
+        if safe_mode() {
+            s.aa = Aa::Fxaa;
+            s.shadows = Shadows::Off;
+            s.render_scale = s.render_scale.min(75);
         }
         // (BTF_SCALE=<percent>: a render scale for test runs.)
         if let Some(v) = std::env::var("BTF_SCALE").ok().and_then(|v| v.parse::<u32>().ok()) {
@@ -309,13 +385,30 @@ fn sync_external(mut settings: ResMut<Settings>, window: Single<&Window>, pace: 
     *seen = Some(now);
 }
 
+/// The present mode for vsync on or off (BTF_PRESENT=fifo, relaxed,
+/// mailbox or immediate to force one).
+pub fn present_mode(vsync: bool) -> PresentMode {
+    match std::env::var("BTF_PRESENT").as_deref() {
+        Ok("fifo") => PresentMode::Fifo,
+        Ok("relaxed") => PresentMode::FifoRelaxed,
+        Ok("mailbox") => PresentMode::Mailbox,
+        Ok("immediate") => PresentMode::Immediate,
+        // (Vsync by Mailbox, not FIFO: with FIFO, Mesa's Intel driver under
+        // X11 fell to one frame a second whenever a frame ran long, where
+        // Mailbox held twelve. Without Mailbox, Bevy falls back to
+        // Immediate, then FIFO.)
+        _ if vsync => PresentMode::Mailbox,
+        _ => PresentMode::AutoNoVsync,
+    }
+}
+
 fn apply_window(settings: Res<Settings>, mut window: Single<&mut Window>, monitors: Query<&Monitor, With<PrimaryMonitor>>, mut last: Local<Option<Settings>>) {
     if !settings.is_changed() {
         return;
     }
     let prev = last.replace(settings.clone());
     let first = prev.is_none();
-    let present = if settings.vsync { PresentMode::AutoVsync } else { PresentMode::AutoNoVsync };
+    let present = present_mode(settings.vsync);
     if window.present_mode != present {
         window.present_mode = present;
     }

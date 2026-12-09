@@ -150,7 +150,7 @@ fn spawn_derelict(
             Transform::from_xyz(52.0 + k as f32 * 5.3, 2.0, 0.0).with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)),
         );
     }
-    let beacon = part(&mut commands, meshes.add(Sphere::new(1.2)), &mats.red_light, Transform::from_xyz(84.0, 7.0, 0.0));
+    let beacon = part(&mut commands, meshes.add(Sphere::new(1.2).mesh().ico(3).unwrap()), &mats.red_light, Transform::from_xyz(84.0, 7.0, 0.0));
     commands.entity(beacon).insert((NotShadowCaster, crate::ship::Blinker { period: 2.0, phase: 0.0, duty: 0.25 }));
     // A survey beacon bright enough to find the breach from a long way off.
     commands.spawn((

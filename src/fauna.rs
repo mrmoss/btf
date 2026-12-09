@@ -191,7 +191,7 @@ fn spawn_herd(commands: &mut Commands, meshes: &mut Assets<Mesh>, fa: &FaunaAsse
             let neck = spline(&[v3(0.0, 1.6, -1.2), v3(0.0, 1.9, -1.9), v3(0.0, 1.5, -2.6), v3(0.0, 1.2, -3.0)], 3);
             commands.spawn((Mesh3d(meshes.add(tube(&neck, &profile(&[Vec2::splat(0.3), Vec2::splat(0.22), Vec2::splat(0.25), Vec2::splat(0.12)], neck.len()), 10))), MeshMaterial3d(hide.clone()), Transform::default(), ChildOf(root)));
             for s in [-1.0f32, 1.0] {
-                commands.spawn((Mesh3d(meshes.add(Sphere::new(0.06))), MeshMaterial3d(eye.clone()), Transform::from_xyz(s * 0.16, 1.55, -2.6), ChildOf(root)));
+                commands.spawn((Mesh3d(meshes.add(Sphere::new(0.06).mesh().ico(3).unwrap())), MeshMaterial3d(eye.clone()), Transform::from_xyz(s * 0.16, 1.55, -2.6), ChildOf(root)));
                 for (i, z) in [-0.9f32, 0.0, 0.9].into_iter().enumerate() {
                     let leg = commands
                         .spawn((
@@ -272,7 +272,7 @@ fn spawn_glider(commands: &mut Commands, meshes: &mut Assets<Mesh>, fa: &FaunaAs
             let spar = spline(&[Vec3::ZERO, Vec3::new(s * 2.5, 0.2, -0.3), Vec3::new(s * 4.6, 0.0, 0.6)], 4);
             commands.spawn((Mesh3d(meshes.add(tube(&spar, &profile(&[Vec2::new(1.6, 0.06), Vec2::new(1.1, 0.05), Vec2::new(0.1, 0.02)], spar.len()), 8))), MeshMaterial3d(wing.clone()), Transform::default(), NotShadowCaster, ChildOf(w)));
             for j in 0..3 {
-                commands.spawn((Mesh3d(meshes.add(Sphere::new(0.12))), MeshMaterial3d(glow.clone()), Transform::from_xyz(s * (1.4 + j as f32 * 1.0), -0.06, 0.1), NotShadowCaster, ChildOf(w)));
+                commands.spawn((Mesh3d(meshes.add(Sphere::new(0.12).mesh().ico(3).unwrap())), MeshMaterial3d(glow.clone()), Transform::from_xyz(s * (1.4 + j as f32 * 1.0), -0.06, 0.1), NotShadowCaster, ChildOf(w)));
             }
             wings[i] = w;
         }

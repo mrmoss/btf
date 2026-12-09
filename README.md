@@ -32,6 +32,14 @@ On Intel graphics (Arc or built-in) and other integrated GPUs the game starts
 with lighter settings the first time (FXAA, medium shadows, 75% render scale;
 ESC > settings to change them). `BTF_LOWSPEC=1` asks for them on any GPU, and
 `BTF_BACKEND=vulkan|gl|dx12` picks the graphics API if a driver misbehaves.
+`BTF_GPU=nvidia` (or any part of a GPU's name: `arc`, `radeon`) picks that GPU,
+for laptops with two. The GPU in use is printed at startup.
+
+If the game crashes, the details go to `~/.config/btf/crash.log`, and the next
+start runs in safe mode (basic GPU features, no MSAA, no shadows); `BTF_SAFE=1`
+asks for safe mode any time. Textures are kept to 2048 px (1024 on built-in
+GPUs); `BTF_TEX_MAX=<px>` changes that. `BTF_PRESENT=fifo|relaxed|mailbox|immediate`
+forces a present mode (vsync uses mailbox).
 The GPU in use is printed in the log at startup.
 
 Click the window to capture the mouse, `Esc` to release it. `Esc` always

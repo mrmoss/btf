@@ -363,7 +363,9 @@ impl<'k> Ext<'k> {
             let (p, n) = body.surface(wide.z, std::f32::consts::FRAC_PI_2);
             let ph = (self.seed % 100) as f32 * 0.03;
             self.beacons.push((p + n * 0.5, (size * 0.025).clamp(0.15, 0.45), true, ph));
-            let (p, n) = body.surface(wide.z, -std::f32::consts::FRAC_PI_2);
+            // (The strobe under her goes well aft: the keel forward of
+            // midships is where the fixed guns and launchers fire along.)
+            let (p, n) = body.surface(z0 + (z1 - z0) * 0.72, -std::f32::consts::FRAC_PI_2);
             self.beacons.push((p + n * 0.5, (size * 0.02).clamp(0.12, 0.35), false, ph + 0.5));
             // Floods either side of each docking collar, lighting its ring
             // for whoever's coming in.
@@ -410,9 +412,12 @@ impl<'k> Ext<'k> {
             // Landing lights: wide, forward and down, either side of the chin.
             let zl = z0 + (z1 - z0) * 0.12;
             if let Some(kl) = body.at(zl) {
+                let _ = kl;
                 for s in [-1.0f32, 1.0] {
-                    let p = Vec3::new(body.cx + s * kl.rx * 0.45, kl.cy - kl.ry * 0.8, zl);
-                    let (p, n) = body.surface(zl, (p.y - kl.cy).atan2(s * kl.rx * 0.45));
+                    // (Out on the cheeks, a radian off the keel: the fixed
+                    // guns sit half a radian off it just aft, and fire
+                    // straight forward past here.)
+                    let (p, n) = body.surface(zl, -std::f32::consts::FRAC_PI_2 + s * 1.0);
                     let p = p + n * 0.2;
                     self.flood(cx, p, p + Vec3::new(s * 12.0, -30.0, -60.0), reach * reach * 120.0, reach * 0.5, 0.65, true, false);
                 }

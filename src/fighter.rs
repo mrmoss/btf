@@ -271,7 +271,7 @@ fn spawn_fighter(
     // Dorsal spine with the comms fin; a beacon.
     b.mesh(Cuboid::new(0.4, 0.3, 4.0), &paint.dark, Transform::from_xyz(0.0, CY + 1.6, 1.2));
     b.mesh(Cuboid::new(0.1, 0.9, 1.4), &paint.accent, Transform::from_xyz(0.0, CY + 2.1, 3.4).with_rotation(Quat::from_rotation_x(-0.4)));
-    let e = b.mesh(Sphere::new(0.1), &m.red_light, Transform::from_xyz(0.0, CY + 2.6, 3.9));
+    let e = b.mesh(Sphere::new(0.1).mesh().ico(3).unwrap(), &m.red_light, Transform::from_xyz(0.0, CY + 2.6, 3.9));
     b.c.entity(e).insert((NotShadowCaster, crate::ship::Blinker { period: 1.2, phase: 0.3, duty: 0.2 }));
     // Engine bells.
     for s in [-1.0f32, 1.0] {

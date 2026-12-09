@@ -1327,7 +1327,7 @@ fn build_interior(b: &mut Builder, m: &Mats, materials: &mut Assets<StandardMate
     b.solid(Vec3::new(1.6, 0.0, 12.2), Vec3::new(2.9, 1.6, 12.9), &m.wall_dark, 1.0);
     b.screen(Vec3::new(2.25, 1.2, 12.19), Vec2::new(0.9, 0.5), &m.amber_screen, Quat::IDENTITY);
     // Rotating warning beacon above the aft door.
-    let e = b.mesh(Sphere::new(0.07), &m.red_light, Transform::from_xyz(0.0, 2.45, 9.15));
+    let e = b.mesh(Sphere::new(0.07).mesh().ico(3).unwrap(), &m.red_light, Transform::from_xyz(0.0, 2.45, 9.15));
     b.c.entity(e).insert((NotShadowCaster, Blinker { period: 1.4, phase: 0.0, duty: 0.4 }));
     let e = b.point_light(Vec3::new(0.0, 2.35, 9.3), Color::srgb(1.0, 0.1, 0.05), 2_500.0, 5.0, false);
     b.c.entity(e).insert(Blinker { period: 1.4, phase: 0.0, duty: 0.4 });
@@ -1422,7 +1422,7 @@ fn build_exterior(b: &mut Builder, m: &Mats, p: &crate::shipgen::Paint, material
         shellm(b, loft(&keys, sx * 3.0, CY, 3.5, 32, None, 1.0, 2.5), &p.dark, Transform::default());
         // Their nav lights, out at the tips: red to port, green to starboard.
         let nav = if sx < 0.0 { &m.red_light } else { &m.green_light };
-        let e = b.mesh(Sphere::new(0.14), nav, Transform::from_xyz(sx * 5.2, CY, -5.6));
+        let e = b.mesh(Sphere::new(0.14).mesh().ico(3).unwrap(), nav, Transform::from_xyz(sx * 5.2, CY, -5.6));
         b.c.entity(e).insert((NotShadowCaster, Blinker { period: 1.8, phase: 0.0, duty: 0.15 }));
         // Armour strakes along them.
         for y in [0.4f32, 2.4] {
@@ -1502,7 +1502,7 @@ fn build_exterior(b: &mut Builder, m: &Mats, p: &crate::shipgen::Paint, material
     // Comms mast and dish over engineering; a beacon.
     b.mesh(Cylinder::new(0.08, 1.8), &p.dark, Transform::from_xyz(0.6, CY + 2.4 + 0.9, 11.6));
     b.mesh(Sphere::new(0.55).mesh().uv(16, 8).scaled_by(Vec3::new(1.0, 0.3, 1.0)), &m.trim, Transform::from_xyz(0.6, CY + 2.4 + 1.9, 11.6).with_rotation(Quat::from_rotation_x(0.5)));
-    let e = b.mesh(Sphere::new(0.15), &m.red_light, Transform::from_xyz(-0.6, CY + 2.5, 12.2));
+    let e = b.mesh(Sphere::new(0.15).mesh().ico(3).unwrap(), &m.red_light, Transform::from_xyz(-0.6, CY + 2.5, 12.2));
     b.c.entity(e).insert((NotShadowCaster, Blinker { period: 2.5, phase: 0.5, duty: 0.1 }));
     // Radiators aft, on struts, angled up a little.
     for sx in [-1.0f32, 1.0] {

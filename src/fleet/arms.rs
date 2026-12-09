@@ -1765,6 +1765,13 @@ pub struct Beam {
 const BEAM_RANGE: f32 = 2400.0;
 const BEAM_BITE: (f32, f32) = (0.275, 11.0);
 
+/// The colour a beam casts where it lands: its own (a red laser lights red).
+fn beam_light(mats: &Assets<StandardMaterial>, m: &Handle<StandardMaterial>) -> Color {
+    let Some(e) = mats.get(m).map(|m| m.emissive) else { return Color::WHITE };
+    let top = e.red.max(e.green).max(e.blue).max(1e-3);
+    Color::linear_rgb(e.red / top, e.green / top, e.blue / top)
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn beams(
     mut commands: Commands,
@@ -1778,6 +1785,7 @@ fn beams(
     mut tfs: Query<&mut Transform, Without<Beam>>,
     mut damage: ResMut<DamageQueue>,
     mut attacks: ResMut<crate::combat::Attacks>,
+    mats: Res<Assets<StandardMaterial>>,
 ) {
     let Some(aa) = aa else { return };
     let dt = time.delta_secs();
@@ -1861,7 +1869,7 @@ fn beams(
         match (b.spot, hit) {
             (None, true) => {
                 let s = commands
-                    .spawn((Mesh3d(aa.ball.clone()), MeshMaterial3d(mat.0.clone()), Transform::from_translation(lat).with_scale(Vec3::splat(size)), NotShadowCaster, PointLight { color: Color::srgb(0.4, 1.0, 0.5), intensity: 1.5e6, range: 50.0, ..default() }, ChildOf(b.ship)))
+                    .spawn((Mesh3d(aa.ball.clone()), MeshMaterial3d(mat.0.clone()), Transform::from_translation(lat).with_scale(Vec3::splat(size)), NotShadowCaster, PointLight { color: beam_light(&mats, &mat.0), intensity: 1.5e6, range: 50.0, ..default() }, ChildOf(b.ship)))
                     .id();
                 b.spot = Some(s);
             }

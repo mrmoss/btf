@@ -78,6 +78,9 @@ pub(crate) struct Kit {
     pub reactor: Handle<StandardMaterial>,
     pub plant: Handle<StandardMaterial>,
     pub soil: Handle<StandardMaterial>,
+    /// Trees: three shades of foliage (dark, mid, light) and bark.
+    pub leaves: [Handle<StandardMaterial>; 3],
+    pub bark: Handle<StandardMaterial>,
     pub water: Handle<StandardMaterial>,
     pub glass: Handle<StandardMaterial>,
     /// Hull glass: the outer pane of a window, flush in the skin; tinted,
@@ -257,6 +260,9 @@ pub(crate) fn load(assets: &AssetServer, materials: &mut Assets<StandardMaterial
     let white = glow(materials, LinearRgba::rgb(10.0, 10.0, 11.0));
     let plant = plain(materials, Color::srgb(0.17, 0.38, 0.12), 0.0, 0.8);
     let soil = plain(materials, Color::srgb(0.12, 0.08, 0.05), 0.0, 1.0);
+    let leaf = |materials: &mut Assets<StandardMaterial>, c: [(f32, f32, f32); 3], glow: f32| {
+        c.map(|(r, g, b)| materials.add(StandardMaterial { base_color: Color::srgb(r, g, b), perceptual_roughness: 0.85, emissive: LinearRgba::rgb(r, g, b) * glow, diffuse_transmission: 0.3, ..default() }))
+    };
 
     let human = Kit {
         race: Race::Human,
@@ -283,6 +289,8 @@ pub(crate) fn load(assets: &AssetServer, materials: &mut Assets<StandardMaterial
         reactor: glow(materials, LinearRgba::rgb(1.5, 4.0, 9.0)),
         plant: plant.clone(),
         soil: soil.clone(),
+        leaves: leaf(materials, [(0.07, 0.2, 0.05), (0.13, 0.32, 0.08), (0.28, 0.45, 0.12)], 0.0),
+        bark: plain(materials, Color::srgb(0.22, 0.16, 0.1), 0.0, 0.95),
         water: glass(materials, Color::srgba(0.1, 0.25, 0.35, 0.5), LinearRgba::rgb(0.05, 0.2, 0.3)),
         glass: mats.glass.clone(),
         hull_glass: hull_glass(materials, Color::srgba(0.1, 0.14, 0.18, 0.3)),
@@ -322,6 +330,8 @@ pub(crate) fn load(assets: &AssetServer, materials: &mut Assets<StandardMaterial
         reactor: glow(materials, LinearRgba::rgb(2.0, 9.0, 8.0)),
         plant: plain(materials, Color::srgb(0.2, 0.45, 0.3), 0.0, 0.7),
         soil: plain(materials, Color::srgb(0.3, 0.25, 0.2), 0.0, 1.0),
+        leaves: leaf(materials, [(0.45, 0.52, 0.48), (0.66, 0.72, 0.62), (0.9, 0.86, 0.66)], 0.05),
+        bark: plain(materials, Color::srgb(0.85, 0.83, 0.78), 0.0, 0.5),
         water: glass(materials, Color::srgba(0.2, 0.6, 0.6, 0.45), LinearRgba::rgb(0.1, 0.8, 0.8)),
         glass: glass(materials, Color::srgba(0.7, 0.95, 1.0, 0.15), LinearRgba::rgb(0.0, 0.05, 0.06)),
         hull_glass: hull_glass(materials, Color::srgba(0.3, 0.32, 0.22, 0.3)),
@@ -361,6 +371,8 @@ pub(crate) fn load(assets: &AssetServer, materials: &mut Assets<StandardMaterial
         reactor: glow(materials, LinearRgba::rgb(9.0, 3.0, 0.6)),
         plant: plant.clone(),
         soil: soil.clone(),
+        leaves: leaf(materials, [(0.25, 0.12, 0.04), (0.45, 0.22, 0.06), (0.62, 0.38, 0.1)], 0.0),
+        bark: plain(materials, Color::srgb(0.12, 0.09, 0.07), 0.0, 1.0),
         water: glass(materials, Color::srgba(0.3, 0.1, 0.05, 0.6), LinearRgba::rgb(0.3, 0.05, 0.0)),
         glass: mats.glass.clone(),
         hull_glass: hull_glass(materials, Color::srgba(0.16, 0.08, 0.05, 0.3)),
@@ -409,6 +421,8 @@ pub(crate) fn load(assets: &AssetServer, materials: &mut Assets<StandardMaterial
         reactor: glow(materials, LinearRgba::rgb(1.0, 14.0, 3.0)),
         plant: organic(materials, Color::srgb(0.3, 0.45, 0.2), 0.0, 0.5, LinearRgba::rgb(0.0, 0.1, 0.02)),
         soil: plain(materials, Color::srgb(0.08, 0.06, 0.08), 0.0, 1.0),
+        leaves: leaf(materials, [(0.05, 0.2, 0.12), (0.1, 0.35, 0.2), (0.2, 0.6, 0.35)], 0.15),
+        bark: plain(materials, Color::srgb(0.08, 0.07, 0.09), 0.0, 0.6),
         water: glass(materials, Color::srgba(0.3, 0.8, 0.4, 0.35), LinearRgba::rgb(0.05, 0.6, 0.15)),
         glass: glass(materials, Color::srgba(0.6, 0.85, 0.5, 0.3), LinearRgba::rgb(0.02, 0.3, 0.08)),
         hull_glass: hull_glass(materials, Color::srgba(0.06, 0.16, 0.07, 0.3)),
@@ -451,6 +465,8 @@ pub(crate) fn load(assets: &AssetServer, materials: &mut Assets<StandardMaterial
         reactor: glow(materials, LinearRgba::rgb(8.0, 5.0, 1.5)),
         plant: plant.clone(),
         soil: soil.clone(),
+        leaves: leaf(materials, [(0.15, 0.1, 0.25), (0.3, 0.2, 0.42), (0.55, 0.4, 0.62)], 0.05),
+        bark: plain(materials, Color::srgb(0.2, 0.17, 0.16), 0.0, 0.9),
         water: glass(materials, Color::srgba(0.15, 0.25, 0.3, 0.5), LinearRgba::rgb(0.05, 0.15, 0.2)),
         glass: mats.glass.clone(),
         hull_glass: hull_glass(materials, Color::srgba(0.18, 0.13, 0.08, 0.3)),
@@ -501,6 +517,8 @@ pub(crate) fn load(assets: &AssetServer, materials: &mut Assets<StandardMaterial
         reactor: glow(materials, LinearRgba::rgb(0.3, 2.0, 1.8)),
         plant: plant.clone(),
         soil: soil.clone(),
+        leaves: leaf(materials, [(0.1, 0.18, 0.15), (0.2, 0.3, 0.25), (0.35, 0.45, 0.38)], 0.0),
+        bark: plain(materials, Color::srgb(0.2, 0.2, 0.18), 0.0, 1.0),
         water: glass(materials, Color::srgba(0.1, 0.3, 0.3, 0.5), LinearRgba::rgb(0.02, 0.15, 0.14)),
         glass: glass(materials, Color::srgba(0.4, 0.6, 0.55, 0.2), LinearRgba::rgb(0.0, 0.08, 0.07)),
         hull_glass: hull_glass(materials, Color::srgba(0.06, 0.14, 0.13, 0.3)),
@@ -550,6 +568,8 @@ pub(crate) fn load(assets: &AssetServer, materials: &mut Assets<StandardMaterial
         reactor: glow(materials, LinearRgba::rgb(1.0, 14.0, 3.0)),
         plant: plant.clone(),
         soil: soil.clone(),
+        leaves: leaf(materials, [(0.06, 0.15, 0.12), (0.12, 0.28, 0.22), (0.25, 0.5, 0.4)], 0.1),
+        bark: plain(materials, Color::srgb(0.1, 0.1, 0.1), 0.0, 0.7),
         water: glass(materials, Color::srgba(0.3, 0.9, 0.45, 0.3), LinearRgba::rgb(0.1, 0.9, 0.25)),
         glass: glass(materials, Color::srgba(0.3, 0.9, 0.45, 0.25), LinearRgba::rgb(0.1, 0.9, 0.25)),
         hull_glass: hull_glass(materials, Color::srgba(0.04, 0.16, 0.07, 0.3)),

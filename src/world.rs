@@ -27,7 +27,8 @@ impl Plugin for WorldPlugin {
                 Startup,
                 (setup_sky, spawn_planet, spawn_asteroids, spawn_dust),
             )
-            .add_systems(Update, dust.after(crate::ship::ShipSim));
+            .add_systems(Update, dust.after(crate::ship::ShipSim))
+            .add_systems(PostUpdate, sun_reach);
     }
 }
 
@@ -37,7 +38,30 @@ pub struct Sun;
 
 /// The sun's shadow cascades: `n` of them over the nearest 400 m.
 pub fn sun_cascades(n: usize) -> CascadeShadowConfig {
-    CascadeShadowConfigBuilder { num_cascades: n, minimum_distance: 0.05, first_cascade_far_bound: 10.0, maximum_distance: 400.0, ..default() }.build()
+    sun_cascades_to(n, 400.0)
+}
+
+fn sun_cascades_to(n: usize, reach: f32) -> CascadeShadowConfig {
+    CascadeShadowConfigBuilder { num_cascades: n, minimum_distance: 0.05, first_cascade_far_bound: 10.0_f32.min(reach * 0.25), maximum_distance: reach, ..default() }.build()
+}
+
+/// On foot aboard a ship the sun only reaches you through the windows near
+/// you: its shadows reach 60 m, not 400 (every hull within reach is drawn
+/// again into the shadow maps each frame, and inside a big station that's
+/// the whole station: two thirds of the frame on a built-in GPU).
+fn sun_reach(
+    player: Query<(&crate::player::Player, &ChildOf)>,
+    decks: Query<(), With<crate::ship::Deck>>,
+    mut sun: Query<(Entity, &CascadeShadowConfig), With<Sun>>,
+    mut commands: Commands,
+) {
+    let inside = player.iter().next().is_some_and(|(p, c)| p.mode == crate::player::Mode::Walking && decks.contains(c.parent()));
+    let reach = if inside { 60.0 } else { 400.0 };
+    for (e, cfg) in &mut sun {
+        if cfg.bounds.last().is_some_and(|b| (b - reach).abs() > 1.0) {
+            commands.entity(e).insert(sun_cascades_to(cfg.bounds.len(), reach));
+        }
+    }
 }
 
 #[derive(Resource)]

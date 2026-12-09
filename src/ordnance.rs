@@ -125,7 +125,7 @@ fn setup(
     // Freighter chin cannons: two stubby turrets under the nose.
     for x in [-2.4f32, 2.4] {
         let f = *freighter;
-        commands.spawn((Mesh3d(meshes.add(Sphere::new(0.7))), MeshMaterial3d(dark.clone()), Transform::from_xyz(x, -1.6, -12.5), ChildOf(f)));
+        commands.spawn((Mesh3d(meshes.add(Sphere::new(0.7).mesh().ico(3).unwrap())), MeshMaterial3d(dark.clone()), Transform::from_xyz(x, -1.6, -12.5), ChildOf(f)));
         commands.spawn((
             Mesh3d(meshes.add(Cylinder::new(0.14, 2.6))),
             MeshMaterial3d(trim.clone()),

@@ -176,7 +176,7 @@ pub fn add_style(b: &mut Builder, p: &Paint, seed: u32, style: HullStyle, beam: 
                 }
             }
             for s in [-1.0f32, 1.0] {
-                b.mesh(Sphere::new(beam * 0.3 + 0.5), &p.accent, Transform::from_xyz(s * beam * 0.5, -1.4, mid).with_scale(v(1.0, 0.6, 1.0)));
+                b.mesh(Sphere::new(beam * 0.3 + 0.5).mesh().ico(3).unwrap(), &p.accent, Transform::from_xyz(s * beam * 0.5, -1.4, mid).with_scale(v(1.0, 0.6, 1.0)));
             }
             b.boxed(v(-beam * 1.1, -1.4, tail - len * 0.15), v(beam * 1.1, top + 1.0, tail), &p.dark, 3.0);
         }
@@ -222,7 +222,7 @@ pub fn add_style(b: &mut Builder, p: &Paint, seed: u32, style: HullStyle, beam: 
             let tz = mid + len * 0.22;
             b.boxed(v(-beam * 0.3, top, tz - len * 0.08), v(beam * 0.3, th, tz + len * 0.05), &p.hull, 3.0);
             b.mesh(Cylinder::new(0.15, len * 0.12 + 2.0), &p.dark, Transform::from_xyz(0.0, th + len * 0.06 + 1.0, tz));
-            let lit = b.mesh(Sphere::new(0.4), &p.lights, Transform::from_xyz(0.0, th + len * 0.12 + 2.0, tz));
+            let lit = b.mesh(Sphere::new(0.4).mesh().ico(3).unwrap(), &p.lights, Transform::from_xyz(0.0, th + len * 0.12 + 2.0, tz));
             b.c.entity(lit).insert(NotShadowCaster);
             for k in 0..3 {
                 let rz = mid + len * 0.15 + k as f32 * len * 0.08;
@@ -262,7 +262,7 @@ pub fn add_style(b: &mut Builder, p: &Paint, seed: u32, style: HullStyle, beam: 
     }
     // Running lights at the widest points.
     for s in [-1.0f32, 1.0] {
-        let lit = b.mesh(Sphere::new(0.3), &p.lights, Transform::from_xyz(s * (beam + 0.2), top * 0.5, mid));
+        let lit = b.mesh(Sphere::new(0.3).mesh().ico(3).unwrap(), &p.lights, Transform::from_xyz(s * (beam + 0.2), top * 0.5, mid));
         b.c.entity(lit).insert(NotShadowCaster);
     }
 }

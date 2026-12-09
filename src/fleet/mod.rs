@@ -48,7 +48,8 @@ pub struct FleetPlugin;
 impl Plugin for FleetPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((arms::ArmsPlugin, cockpit::CockpitPlugin, canopy::CanopyPlugin)).add_systems(Startup, spawn_fleet.after(crate::ship::spawn_ship).after(crate::station::spawn_station))
-            .add_systems(PostStartup, interiors_unshadowed)
+            .add_systems(PostStartup, ((interiors_unshadowed, merge_interiors).chain(), occlusion))
+            .add_systems(PostUpdate, late_unshadowed)
             .add_systems(Update, (cull, debug_board, debug_dock, dump_plans, trace, ancient::watch, lamps, bow_feed, ops_feed, jet::pad_blocks))
             .add_systems(PostUpdate, debug_view.before(bevy::transform::TransformSystems::Propagate));
     }
@@ -452,6 +453,94 @@ fn interiors_unshadowed(mut commands: Commands, levels: Query<Entity, With<Fleet
             }
         }
     }
+}
+
+/// Anyone and anything that comes aboard later (crews, their clothes, what
+/// they carry) is kept out of the sun's shadow maps too, like the rest of
+/// the interior. (Hundreds of skinned people, drawn again for every
+/// shadow cascade, were most of the frame.)
+fn late_unshadowed(mut commands: Commands, new: Query<(Entity, &ChildOf), (Added<Mesh3d>, Without<NotShadowCaster>)>, parents: Query<&ChildOf>, levels: Query<(), With<FleetLevel>>) {
+    for (e, c) in &new {
+        if std::iter::once(c.parent()).chain(parents.iter_ancestors(c.parent())).any(|a| levels.contains(a)) {
+            commands.entity(e).insert(NotShadowCaster);
+        }
+    }
+}
+
+/// GPU occlusion culling on your eye: what's behind a wall (the rest of a
+/// station, the ships outside its hull) isn't drawn. Not in safe mode, nor
+/// with BTF_NO_OCCLUSION=1.
+fn occlusion(mut commands: Commands, cams: Query<Entity, With<crate::player::PlayerCamera>>) {
+    if crate::settings::safe_mode() || std::env::var_os("BTF_NO_OCCLUSION").is_some() {
+        return;
+    }
+    for c in &cams {
+        commands.entity(c).insert((bevy::core_pipeline::prepass::DepthPrepass, bevy::render::experimental::occlusion_culling::OcclusionCulling));
+    }
+}
+
+/// The plain fittings inside (just a mesh, a material and a place: nothing
+/// that moves, lights, opens or answers) are merged, per level, per
+/// material, per 20 m block, into one mesh each: a station's thousands of
+/// draws become a few hundred. (BTF_NO_MERGE=1 leaves them be.)
+fn merge_interiors(world: &mut World) {
+    use bevy::ecs::component::ComponentId;
+    use bevy::mesh::PrimitiveTopology;
+    if std::env::var_os("BTF_NO_MERGE").is_some() {
+        return;
+    }
+    let levels: Vec<Entity> = world.query_filtered::<Entity, With<FleetLevel>>().iter(world).collect();
+    let Some(&l0) = levels.first() else { return };
+    // What a plain mesh carries (Bevy's own parts, found from a probe):
+    // anything more marks something with a job of its own.
+    let probe = world.spawn((Mesh3d::default(), MeshMaterial3d::<StandardMaterial>::default(), Transform::default(), NotShadowCaster, ChildOf(l0))).id();
+    let plain: std::collections::HashSet<ComponentId> = world.entity(probe).archetype().components().iter().copied().collect();
+    world.entity_mut(probe).despawn();
+    type Group = (Handle<StandardMaterial>, Vec<(Entity, Handle<Mesh>, Transform)>);
+    let mut groups: std::collections::HashMap<(Entity, AssetId<StandardMaterial>, IVec3), Group> = Default::default();
+    for &l in &levels {
+        let Some(kids) = world.get::<Children>(l) else { continue };
+        let kids: Vec<Entity> = kids.iter().collect();
+        for k in kids {
+            let e = world.entity(k);
+            if !e.archetype().components().iter().all(|c| plain.contains(c)) || e.get::<Visibility>() == Some(&Visibility::Hidden) {
+                continue;
+            }
+            let (Some(m), Some(mat), Some(t)) = (e.get::<Mesh3d>(), e.get::<MeshMaterial3d<StandardMaterial>>(), e.get::<Transform>()) else { continue };
+            let cell = (t.translation / 20.0).floor().as_ivec3();
+            groups.entry((l, mat.0.id(), cell)).or_insert_with(|| (mat.0.clone(), Vec::new())).1.push((k, m.0.clone(), *t));
+        }
+    }
+    let ok = [Mesh::ATTRIBUTE_POSITION.id, Mesh::ATTRIBUTE_NORMAL.id, Mesh::ATTRIBUTE_UV_0.id, Mesh::ATTRIBUTE_TANGENT.id];
+    let (mut before, mut after) = (0, 0);
+    world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
+        for ((l, _, _), (mat, items)) in groups {
+            if items.len() < 2 {
+                continue;
+            }
+            let mut b = batch::Batch::default();
+            let mut used = Vec::new();
+            for (e, h, t) in &items {
+                let Some(m) = meshes.get(h) else { continue };
+                if m.primitive_topology() != PrimitiveTopology::TriangleList || m.attributes().any(|(a, _)| !ok.contains(&a.id)) {
+                    continue;
+                }
+                b.add(m, t);
+                used.push(*e);
+            }
+            if used.len() < 2 {
+                continue;
+            }
+            let Some(merged) = b.build() else { continue };
+            world.spawn((Mesh3d(meshes.add(merged)), MeshMaterial3d(mat), Transform::default(), NotShadowCaster, ChildOf(l)));
+            before += used.len();
+            after += 1;
+            for e in used {
+                world.entity_mut(e).despawn();
+            }
+        }
+    });
+    info!("interiors: {before} fittings merged into {after} meshes");
 }
 
 /// Far from a ship, its interior is switched off (and its meshes put aside),

@@ -44,6 +44,7 @@ impl Plugin for DebugPlugin {
             app.add_systems(PostUpdate, clean_ui);
         }
         app.add_systems(PostUpdate, (dump_skins, dump_models, dump_cam, dump_traffic, dump_counts, dump_fps, dump_jitter, dump_frames, dump_mesh_owners, dump_dirty, dump_stand, dump_shiprest, dump_cross, dump_airlock, dump_deck, dock_test, dock_vis).after(bevy::camera::visibility::VisibilitySystems::CheckVisibility));
+        app.add_systems(PostUpdate, dump_mem);
         app.add_systems(PostUpdate, dock_cam.after(bevy::transform::TransformSystems::Propagate).before(bevy::camera::visibility::VisibilitySystems::CheckVisibility));
     }
 }
@@ -648,10 +649,12 @@ pub fn dump_counts(
     colliders: Query<(&crate::physics::Collider, Has<ChildOf>)>,
     spots: Query<&SpotLight>,
     rigs: Query<(), With<crate::rig::RigModel>>,
+    mut done: Local<bool>,
 ) {
-    if std::env::var_os("BTF_DUMP_COUNTS").is_none() || (time.elapsed_secs() - 10.0).abs() > 0.02 {
+    if std::env::var_os("BTF_DUMP_COUNTS").is_none() || *done || time.elapsed_secs() < 14.0 {
         return;
     }
+    *done = true;
     let vis = meshes.iter().filter(|v| v.get()).count();
     let svis = skinned.iter().filter(|v| v.get()).count();
     let shadow_pts = points.iter().filter(|p| p.shadows_enabled).count();
@@ -665,18 +668,69 @@ pub fn dump_counts(
     );
 }
 
-/// BTF_DUMP_FPS: average frames per second between 20 s and 30 s.
-pub fn dump_fps(time: Res<Time>, mut n: Local<u32>, mut done: Local<bool>) {
-    if std::env::var_os("BTF_DUMP_FPS").is_none() || *done {
+/// BTF_DUMP_MEM: what the mesh and image assets weigh.
+pub fn dump_mem(time: Res<Time>, mut done: Local<bool>, meshes: Res<Assets<Mesh>>, images: Res<Assets<Image>>, users: Query<(Entity, &Mesh3d)>, parents: Query<&ChildOf>, names: Query<&Name>, casters: Query<(), With<bevy::light::NotShadowCaster>>) {
+    if std::env::var_os("BTF_DUMP_MEM").is_none() || *done || time.elapsed_secs() < 14.0 {
         return;
     }
-    let t = time.elapsed_secs();
-    if t > 20.0 {
-        *n += 1;
+    *done = true;
+    let (mut n, mut verts, mut idx, mut big) = (0usize, 0usize, 0usize, Vec::new());
+    for (id, m) in meshes.iter() {
+        n += 1;
+        let v = m.count_vertices();
+        let i = m.indices().map(|i| i.len()).unwrap_or(0);
+        verts += v;
+        idx += i;
+        big.push((v, id));
     }
-    if t > 30.0 {
-        *done = true;
-        println!("FPS {:.1}", *n as f32 / (t - 20.0));
+    big.sort_by(|a, b| b.0.cmp(&a.0));
+    for (v, id) in big.iter().take(12) {
+        for (e, m) in &users {
+            if m.0.id() == *id {
+                let path: Vec<String> = std::iter::once(e).chain(parents.iter_ancestors(e)).filter_map(|x| names.get(x).ok().map(|n| n.as_str().to_string())).collect();
+                println!("BIGMESH {v} verts {e:?} shadow={} {:?}", !casters.contains(e), path);
+            }
+        }
+    }
+    let (mut ni, mut bytes) = (0usize, 0usize);
+    let mut ims = Vec::new();
+    for (id, im) in images.iter() {
+        ni += 1;
+        let b = im.data.as_ref().map(|d| d.len()).unwrap_or(0);
+        bytes += b;
+        ims.push((b >> 20, im.width(), im.height(), im.texture_descriptor.size.depth_or_array_layers, im.texture_descriptor.mip_level_count, format!("{:?}", im.texture_descriptor.format), id));
+    }
+    ims.sort_by(|a, b| b.0.cmp(&a.0));
+    for i in ims.iter().take(25) {
+        println!("IMG {} MB {}x{} layers {} mips {} {} {:?}", i.0, i.1, i.2, i.3, i.4, i.5, i.6);
+    }
+    let mut hist = std::collections::BTreeMap::new();
+    for (v, _) in &big {
+        *hist.entry(*v).or_insert(0usize) += 1;
+    }
+    let mut common: Vec<_> = hist.into_iter().collect();
+    common.sort_by(|a, b| (b.0 * b.1).cmp(&(a.0 * a.1)));
+    println!("MEM meshes {n} verts {verts} indices {idx}; images {ni} bytes {} MB; biggest {:?}; heaviest vertex counts (verts x meshes) {:?}", bytes >> 20, &big.iter().take(5).map(|x| x.0).collect::<Vec<_>>(), &common[..common.len().min(8)]);
+}
+
+/// BTF_DUMP_FPS: average frames per second between 20 s and 30 s.
+pub fn dump_fps(time: Res<Time<Real>>, mut n: Local<u32>, mut from: Local<f32>) {
+    if std::env::var_os("BTF_DUMP_FPS").is_none() {
+        return;
+    }
+    // (Wall-clock: game time is capped per frame, and stalls when it's slow.)
+    let t = time.elapsed_secs();
+    if t < 25.0 {
+        return;
+    }
+    if *from == 0.0 {
+        *from = t;
+    }
+    *n += 1;
+    if t - *from > 10.0 {
+        println!("FPS {:.1}", *n as f32 / (t - *from));
+        *n = 0;
+        *from = t;
     }
 }
 

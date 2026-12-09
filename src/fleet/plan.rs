@@ -134,6 +134,7 @@ impl Room {
     }
 }
 
+#[derive(Clone)]
 pub enum Seg {
     Spine(Vec<Room>, Vec<Room>),
     Hall(Room),
@@ -142,6 +143,7 @@ pub enum Seg {
     Solid,
 }
 
+#[derive(Clone)]
 pub struct Level {
     /// Floor height in ship space, ceiling height, where it starts (bow).
     pub y: f32,
@@ -216,6 +218,7 @@ impl Level {
     }
 }
 
+#[derive(Clone)]
 pub struct Spec {
     pub name: &'static str,
     pub title: &'static str,
@@ -595,6 +598,17 @@ fn passage_door(kit: &Kit, a: f32, b: f32) -> crate::ship::Opening {
 }
 
 pub(crate) fn build(cx: &mut Ctx, kit: &Kit, spec: &Spec, at: Transform, poi: Color) -> Built {
+    // A level's rooms stop short of the next deck up (where they lie under
+    // it): their ceilings, 0.15 thick, mustn't come up through its floor.
+    let mut capped = spec.clone();
+    for li in 0..capped.levels.len() {
+        let (y, x) = (spec.levels[li].y, spec.levels[li].x);
+        let gap = spec.levels.iter().filter(|o| o.y > y + 0.5 && (o.x - x).abs() < 1.0).map(|o| o.y - y).fold(f32::INFINITY, f32::min);
+        if capped.levels[li].h > gap - 0.16 {
+            capped.levels[li].h = gap - 0.16;
+        }
+    }
+    let spec = &capped;
     let (lo, hi) = spec.hull.bounds();
     let len = hi.z - lo.z;
     let root = cx
