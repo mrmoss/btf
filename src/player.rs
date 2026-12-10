@@ -29,7 +29,7 @@ impl Plugin for PlayerPlugin {
             .add_systems(PostStartup, spawn_player)
             .add_systems(
                 Update,
-                (cursor_grab, change_body, interact, walk, helm, feel_hits, camera_rig, shake_camera, animate_body)
+                (cursor_grab, change_body, interact, debug_spin, walk, helm, feel_hits, camera_rig, shake_camera, animate_body)
                     .chain()
                     .in_set(PlayerSet)
                     .before(crate::ship::ShipSim),
@@ -118,7 +118,7 @@ pub const EYE_SEATED: f32 = 1.22;
 const RADIUS: f32 = 0.3;
 const WALK_SPEED: f32 = 2.1;
 const RUN_SPEED: f32 = 5.0;
-const LOOK_SENS: f32 = 0.0022;
+pub(crate) const LOOK_SENS: f32 = 0.0022;
 /// Mouse pixels to move the aim cursor from centre to the edge of its ring.
 const AIM_PIXELS: f32 = 380.0;
 pub const AIM_DEADZONE: f32 = 0.06;
@@ -563,6 +563,14 @@ fn interact(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Testing: BTF_SPIN=<pixels> moves the mouse that far sideways every frame
+/// (turning as you walk, with BTF_LIVE_WALK).
+fn debug_spin(mut mouse: ResMut<AccumulatedMouseMotion>, mut controls: ResMut<Controls>) {
+    let Some(px) = std::env::var("BTF_SPIN").ok().and_then(|v| v.parse::<f32>().ok()) else { return };
+    controls.grabbed = true;
+    mouse.delta.x += px;
+}
+
 fn walk(
     mut commands: Commands,
     time: Res<Time>,
@@ -573,8 +581,12 @@ fn walk(
     decks: Query<(Entity, &Deck, &GlobalTransform)>,
     parents: Query<&ChildOf, Without<Player>>,
     mut player: Single<(Entity, &mut Player, &mut Transform, &ChildOf, &crate::combat::Health)>,
+    cells: Query<(), With<crate::moon::PatchCell>>,
 ) {
     let (player_e, ref mut p, ref mut tf, parent, hp) = *player;
+    if std::env::var_os("BTF_WALKLOG").is_some() && keys.pressed(KeyCode::KeyW) && (p.mode != Mode::Walking || !hp.alive() || controls.scripted || controls.customize) {
+        eprintln!("WALKSTATE mode {:?} alive {} scripted {} customize {}", p.mode, hp.alive(), controls.scripted, controls.customize);
+    }
     if p.mode != Mode::Walking || !hp.alive() {
         return;
     }
@@ -671,11 +683,17 @@ fn walk(
     let old = Vec2::new(tf.translation.x, tf.translation.z);
     let feet = p.hop;
     let mut pos = resolve_collisions(old + Vec2::new(wish.x, wish.z) * dt, deck, feet);
+    if std::env::var_os("BTF_WALKLOG").is_some() && wish.length() > 0.1 && (pos - old).length() < wish.length() * dt * 0.2 {
+        eprintln!("WALKBLOCK collision at {old}");
+    }
     // Out on a world: no walking straight up a cliff (anything steeper than
     // one in one). Down is always fine.
     if deck.ground.is_some() && p.roll < 0.0 {
         let run = (pos - old).length();
         if run > 1.0e-4 && deck.ground_y(pos) - deck.ground_y(old) > run {
+            if std::env::var_os("BTF_WALKLOG").is_some() {
+                eprintln!("WALKBLOCK slope rise {:.3} run {:.3} at {old}", deck.ground_y(pos) - deck.ground_y(old), run);
+            }
             pos = old;
         }
     }
@@ -706,7 +724,14 @@ fn walk(
         let q2 = resolve_collisions(q.xz(), other, feet);
         let back = to_here.transform_point3(other_gt.transform_point(Vec3::new(q2.x, q.y, q2.y)));
         pos = back.xz();
-        if other.on_floor(q2) && !deck.airlocks.iter().any(|a| a.rect.contains(pos)) {
+        // Ground to ground: the cells of a world overlap at their edges, and
+        // crossing from one to the next is `moon::extend_ground`'s job alone
+        // (handing you over here as well bounced you between the two every
+        // frame, twisting your heading). Only a set piece's own ground (the
+        // jungle moon's landing site) takes you from a cell.
+        let ground_pair = deck.ground.is_some() && other.ground.is_some();
+        let may_board = !ground_pair || (cells.contains(deck_e) && !cells.contains(other_e));
+        if may_board && other.on_floor(q2) && !deck.airlocks.iter().any(|a| a.rect.contains(pos)) {
             aboard = Some(other_e);
         }
     }
@@ -749,6 +774,9 @@ fn walk(
         return;
     }
     // Nowhere to stand: stay put (but still follow the ground and any jump).
+    if std::env::var_os("BTF_WALKLOG").is_some() {
+        eprintln!("WALKBLOCK nowhere to stand at {pos} (deck floors {:?})", deck.floors.first());
+    }
     let here = tf.translation.xz();
     place(tf, deck, here, p.hop);
 }

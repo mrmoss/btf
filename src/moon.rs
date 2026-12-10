@@ -327,7 +327,7 @@ fn extend_ground(
     p.body_yaw = (-body.x).atan2(-body.z);
     p.yaw = yaw;
     tf.translation = to_new.transform_point3(tf.translation);
-    tf.rotation = Quat::IDENTITY;
+    tf.rotation = Quat::from_rotation_y(yaw);
     commands.entity(pe).insert(ChildOf(patch));
 }
 

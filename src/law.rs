@@ -66,6 +66,8 @@ pub struct Guard {
     revive: f32,
     /// Has you in its sights (for animation).
     pub aiming: bool,
+    /// Where it stood last frame (a host's guard here: is it walking?).
+    last: Vec2,
 }
 
 /// Walk-cycle state for NPCs that move themselves (read by the bazaar animator).
@@ -206,7 +208,7 @@ const POSTS: [Vec2; 7] = [
 fn spawn_guards(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, deck: Single<Entity, With<StationDeck>>) {
     for (k, post) in POSTS.into_iter().enumerate() {
         let g = spawn_person(&mut commands, &mut meshes, &mut materials, *deck, Species::Guard, Vec3::new(post.x, 0.0, post.y), k as f32 * 1.3, 900 + k as i32);
-        commands.entity(g).insert((Guard { post, cool: 0.0, revive: 0.0, aiming: false }, Gait::default()));
+        commands.entity(g).insert((Guard { post, cool: 0.0, revive: 0.0, aiming: false, last: post }, Gait::default()));
     }
 }
 
@@ -283,7 +285,7 @@ fn guards(
     mut sfx: ResMut<crate::audio::SfxQueue>,
     station: Single<(Entity, &Deck, &GlobalTransform), With<StationDeck>>,
     player: Single<(&Transform, &ChildOf, &Health), (With<Player>, Without<Guard>)>,
-    mut guards: Query<(Entity, &mut Guard, &mut Gait, &mut Transform, &mut Health), Without<Player>>,
+    mut guards: Query<(Entity, &mut Guard, &mut Gait, &mut Transform, &mut Health, Has<crate::netsync::Puppet>), Without<Player>>,
     mut civilians: Query<(&mut Health, &mut Transform), (With<Civilian>, Without<Guard>, Without<Player>)>,
 ) {
     let dt = time.delta_secs().min(0.05);
@@ -291,8 +293,19 @@ fn guards(
     let (ptf, pdeck, php) = *player;
     let hunting = law.station > 0.0 && pdeck.parent() == deck_e && php.alive();
     let target = ptf.translation.xz();
-    for (ge, mut g, mut gait, mut tf, mut hp) in &mut guards {
+    for (ge, mut g, mut gait, mut tf, mut hp, puppet) in &mut guards {
         g.cool -= dt;
+        // (In a joined game the host's guards do as the host's game says:
+        // where they go, whom they aim at and shoot, when they fall. Here
+        // they only walk the way they're moving.)
+        if puppet {
+            let me = tf.translation.xz();
+            let moving = hp.alive() && me.distance(g.last) > 0.2 * dt;
+            g.last = me;
+            gait.amount += ((if moving { 1.0 } else { 0.0 }) - gait.amount) * (dt * 8.0).min(1.0);
+            gait.phase += 1.4 * dt * 2.4 * gait.amount;
+            continue;
+        }
         if !hp.alive() {
             gait.amount = 0.0;
             if law.station <= 0.0 {

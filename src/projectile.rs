@@ -17,13 +17,14 @@ impl Plugin for ProjectilePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Gore>()
             .init_resource::<NetHits>()
+            .init_resource::<Impacts>()
             .add_systems(Startup, setup)
-            .add_systems(Update, (gore_test, fly_bullets, spray_gore, fall_droplets, age_splats, fade_flashes, fade_bursts).chain().after(crate::player::PlayerSet).after(crate::ship::ShipSim));
+            .add_systems(Update, (gore_test, fly_bullets, show_impacts, spray_gore, fall_droplets, age_splats, fade_flashes, fade_bursts).chain().after(crate::player::PlayerSet).after(crate::ship::ShipSim));
     }
 }
 
 /// Another player's shot, as we see it: it flies, but hits nothing here
-/// (their game says where it hit: see `remote_impact`).
+/// (their game says where it hit, and that's shown: see `Impacts`).
 #[derive(Component)]
 pub struct Ghost;
 
@@ -41,6 +42,35 @@ pub struct NetHits(pub Vec<(u16, Vec3, Vec3, bool)>);
 #[derive(Component)]
 pub struct Bleeds;
 
+/// A ghost that has run into something here: hidden and still, kept a
+/// moment so the shooter's word of where it really hit still finds it.
+#[derive(Component)]
+pub struct Spent;
+
+/// What a shot did where it hit: the sparks, scorch, flare, blood and
+/// sound. Every game shows a hit the same way, from here: the shooter's
+/// own hits and the hits other players' games tell of.
+pub struct Impact {
+    /// World point and surface normal, and the way the shot was going.
+    pub at: Vec3,
+    pub n: Vec3,
+    pub dir: Vec3,
+    pub heavy: bool,
+    pub damage: f32,
+    /// The shot's own colour (for the flare out in space).
+    pub mat: Option<Handle<StandardMaterial>>,
+    /// The deck it was flying on (None: out in the open).
+    pub deck: Option<Entity>,
+    pub blast: bool,
+    /// Struck flesh: the blood lands on this deck.
+    pub flesh: Option<Option<Entity>>,
+    /// Out in space: what it struck (only heard aboard that).
+    pub hull: Option<Entity>,
+}
+
+#[derive(Resource, Default)]
+pub struct Impacts(pub Vec<Impact>);
+
 #[derive(Component)]
 pub struct Bullet {
     /// Velocity in the parent frame (a deck) or world frame.
@@ -50,6 +80,12 @@ pub struct Bullet {
     pub shooter: Option<Entity>,
     pub heavy: bool,
 }
+
+/// Where a shot left the muzzle (its parent's frame): what the other
+/// players' games are told, so their copy comes out of the gun too (by the
+/// time it's told of, it has already flown a frame).
+#[derive(Component, Clone, Copy)]
+pub struct ShotFrom(pub Vec3);
 
 #[derive(Component)]
 struct Droplet {
@@ -61,8 +97,10 @@ struct Droplet {
 #[derive(Component)]
 struct DropSize(f32);
 
+/// A muzzle flash: time left, the carrier's velocity, frames drawn (it's
+/// drawn at least twice, however slow the game is running).
 #[derive(Component)]
-struct Flash(f32, Vec3);
+struct Flash(f32, Vec3, u8);
 
 /// A hit's flare out in space: swells fast, fades, and is drawn no smaller
 /// than a few pixels however far off.
@@ -71,6 +109,8 @@ struct Burst {
     t: f32,
     life: f32,
     size: f32,
+    /// Frames drawn (a short one is still drawn twice, however slow).
+    frames: u8,
 }
 
 /// A mark left on a floor or wall: blood, or a scorch. It darkens and fades
@@ -217,6 +257,7 @@ pub fn fire_carried(
     let w = if heavy { 0.12 } else { 0.025 };
     let mut e = commands.spawn((
         Bullet { vel, life: if heavy { 6.0 } else { 1.5 }, damage, shooter, heavy },
+        ShotFrom(from),
         Mesh3d(a.tracer.clone()),
         MeshMaterial3d(if heavy { a.heavy_mat.clone() } else { a.tracer_mat.clone() }),
         Transform::from_translation(from).looking_to(dir, if dir.y.abs() > 0.9 { Vec3::X } else { Vec3::Y }).with_scale(Vec3::new(w, w, len)),
@@ -226,13 +267,14 @@ pub fn fire_carried(
         e.insert(ChildOf(p));
     }
     let bullet = e.id();
-    // Muzzle flash: a brief hot sphere and light.
+    // Muzzle flash: a brief hot sphere and light, big and bright enough to
+    // see on someone else's gun across a room (and lasting a few frames).
     let mut f = commands.spawn((
-        Flash(0.05, carrier),
+        Flash(0.07, carrier, 0),
         Mesh3d(a.drop.clone()),
         MeshMaterial3d(a.flash_mat.clone()),
-        PointLight { color: Color::srgb(1.0, 0.7, 0.35), intensity: if heavy { 400_000.0 } else { 20_000.0 }, range: if heavy { 40.0 } else { 6.0 }, ..default() },
-        Transform::from_translation(from).with_scale(Vec3::splat(if heavy { 0.6 } else { 0.07 })),
+        PointLight { color: Color::srgb(1.0, 0.7, 0.35), intensity: if heavy { 400_000.0 } else { 90_000.0 }, range: if heavy { 40.0 } else { 9.0 }, ..default() },
+        Transform::from_translation(from).with_scale(Vec3::splat(if heavy { 0.6 } else { 0.13 })),
         NotShadowCaster,
     ));
     if let Some(p) = parent {
@@ -251,9 +293,8 @@ fn fly_bullets(
     time: Res<Time>,
     a: Option<Res<BulletAssets>>,
     mut damage: ResMut<DamageQueue>,
-    (mut gore, mut net_hits): (ResMut<Gore>, ResMut<NetHits>),
-    mut sfx: ResMut<SfxQueue>,
-    mut bullets: Query<(Entity, &mut Bullet, &mut Transform, Option<&ChildOf>, Option<&Blast>, Option<&MeshMaterial3d<StandardMaterial>>, (Has<Ghost>, Option<&NetShot>))>,
+    (mut impacts, mut net_hits): (ResMut<Impacts>, ResMut<NetHits>),
+    mut bullets: Query<(Entity, &mut Bullet, &mut Transform, Option<&ChildOf>, Option<&Blast>, Option<&MeshMaterial3d<StandardMaterial>>, (Has<Ghost>, Option<&NetShot>, Has<Spent>))>,
     mut booms: ResMut<crate::ordnance::Explosions>,
     frames: Query<&GlobalTransform>,
     decks: Query<(Entity, &Deck, &GlobalTransform, Option<&ChildOf>)>,
@@ -262,14 +303,18 @@ fn fly_bullets(
     bleeders: Query<(), With<Bleeds>>,
     parents: Query<&ChildOf, Without<Bullet>>,
     colliders: Query<(&Collider, &GlobalTransform)>,
-    mut splats: Query<(Entity, &mut Splat)>,
 ) {
-    let Some(a) = a else { return };
+    if a.is_none() {
+        return;
+    }
     let dt = time.delta_secs();
-    for (e, mut b, mut tf, parent, blast, mat, (ghost, net)) in &mut bullets {
+    for (e, mut b, mut tf, parent, blast, mat, (ghost, net, spent)) in &mut bullets {
         b.life -= dt;
         if b.life <= 0.0 {
             commands.entity(e).despawn();
+            continue;
+        }
+        if spent {
             continue;
         }
         let frame = parent.and_then(|p| frames.get(p.parent()).ok().copied()).unwrap_or(GlobalTransform::IDENTITY);
@@ -281,9 +326,9 @@ fn fly_bullets(
         let seg = w1 - w0;
         let seg_len = seg.length().max(1e-4);
         let dir = seg / seg_len;
-        // (Another player's shot strikes what it meets here too, but only
-        // for the look of it: sparks, scorch, blood and sound. Their game
-        // deals the damage, and says where it really hit.)
+        // (Another player's shot stops at what it meets here, but shows
+        // nothing: their game says what it really hit, and that's what's
+        // shown, in every game alike.)
 
         // Creatures and other hit spheres.
         let mut hit: Option<(f32, Option<Entity>, Vec3)> = ray_spheres(w0, dir, seg_len, spheres.iter().filter(|s| parent.is_none() || !s.2).map(|s| (s.0, s.1)), b.shooter).map(|(o, t)| (t, Some(o), -dir));
@@ -329,79 +374,120 @@ fn fly_bullets(
             }
         }
 
-        match hit {
-            None => {
-                tf.translation = p1;
+        let Some((t, owner, n)) = hit else {
+            tf.translation = p1;
+            continue;
+        };
+        let at = w0 + dir * t;
+        if ghost {
+            // (Debug: BTF_GHOSTLOG tells where others' shots stop here.)
+            if std::env::var_os("BTF_GHOSTLOG").is_some() {
+                eprintln!("GHOST stopped at {at:.1?} owner {owner:?} struck {struck:?} deck {deck_e:?} flown {:.2}s", if b.heavy { 6.0 } else { 1.5 } - b.life);
             }
-            Some((t, owner, n)) => {
-                let at = w0 + dir * t;
-                // (Debug: BTF_GHOSTLOG tells where others' shots end here.)
-                if ghost && std::env::var_os("BTF_GHOSTLOG").is_some() {
-                    eprintln!("GHOST hit at {at:.1?} owner {owner:?} struck {struck:?} deck {deck_e:?} flown {:.2}s", if b.heavy { 6.0 } else { 1.5 } - b.life);
-                }
-                let bleeds = owner.is_some_and(|o| bleeders.contains(o));
-                if let Some(NetShot(id)) = net {
-                    net_hits.0.push((*id, at, n, bleeds));
-                }
-                commands.entity(e).despawn();
-                if let Some(Blast(r)) = blast {
-                    // (A ghost's burst is only a fireball: power 0.)
-                    booms.0.push((at, *r, if ghost { 0.0 } else { b.damage }, b.shooter));
-                }
-                if let Some(o) = owner.filter(|_| !ghost) {
-                    damage.0.push((o, b.damage));
-                    if let Some(s) = b.shooter {
-                        attacks.0.push((o, s, b.damage));
-                    }
-                }
-                if bleeds {
-                    // Land the blood on the deck the creature stands on.
-                    let floor = owner.and_then(|o| parents.get(o).ok()).map(|p| p.parent());
-                    gore.0.push((at, -dir * 0.6 + Vec3::Y * 0.5, if b.heavy { 26 } else { 10 }, floor));
-                    sfx.play(Sfx::Flesh, at, 1.0);
-                } else {
-                    if deck_e.is_some() {
-                        sfx.play(Sfx::Metal, at, if b.heavy { 1.6 } else { 0.7 });
-                    } else if let Some(o) = owner.or(struck) {
-                        // Out in space, a hit is only heard aboard what it hit.
-                        sfx.play_on(Sfx::Hull, at, if b.heavy { 1.8 } else { 0.6 }, o);
-                    }
-                    // Out in space, a hit flares where it lands, in the shot's
-                    // own colour, big enough to see from far off (shells
-                    // burst on their own).
-                    let open = deck_e.is_none();
-                    if open && blast.is_none() {
-                        let m = mat.map(|m| m.0.clone()).unwrap_or_else(|| a.spark.clone());
-                        let size = if b.heavy { 3.2 } else { 1.8 } * (b.damage / 6.0).clamp(0.7, 1.6);
-                        commands.spawn((
-                            Burst { t: 0.0, life: 0.35, size },
-                            Mesh3d(a.drop.clone()),
-                            MeshMaterial3d(m),
-                            PointLight { color: Color::srgb(1.0, 0.85, 0.6), intensity: 6.0e5 * size, range: 25.0 * size, ..default() },
-                            Transform::from_translation(at + n * 0.3).with_scale(Vec3::splat(size * 0.3)),
-                            NotShadowCaster,
-                        ));
-                    }
-                    // Sparks.
-                    for k in 0..if open { 10 } else { 6 } {
-                        let j = Vec3::new((k as f32 * 2.3).sin(), (k as f32 * 1.7).cos(), (k as f32 * 3.1).sin()) * 0.5;
-                        commands.spawn((
-                            Droplet { vel: (n + j) * if open { 18.0 } else { 6.0 }, life: if open { 0.4 } else { 0.25 } },
-                            Mesh3d(a.drop.clone()),
-                            MeshMaterial3d(a.spark.clone()),
-                            Transform::from_translation(at).with_scale(Vec3::splat(if open { if b.heavy { 0.4 } else { 0.22 } } else if b.heavy { 0.15 } else { 0.02 })),
-                            NotShadowCaster,
-                        ));
-                    }
-                    if let (Some(d), false) = (deck_e, b.heavy) {
-                        // Scorch mark on the wall.
-                        let local = frame.affine().inverse();
-                        let lp = local.transform_point3(at);
-                        let ln = local.transform_vector3(n).normalize_or(Vec3::Y);
-                        spawn_splat(&mut commands, &a, &mut splats, d, lp + ln * 0.01, ln, 0.05, true);
-                    }
-                }
+            tf.translation = frame.affine().inverse().transform_point3(at);
+            b.life = b.life.min(1.0);
+            commands.entity(e).insert((Spent, Visibility::Hidden));
+            continue;
+        }
+        let bleeds = owner.is_some_and(|o| bleeders.contains(o));
+        if let Some(NetShot(id)) = net {
+            if std::env::var_os("BTF_GHOSTLOG").is_some() {
+                eprintln!("OWN hit {id} at {at:.1?} owner {owner:?} bleeds {bleeds} struck {struck:?}");
             }
+            net_hits.0.push((*id, at, n, bleeds));
+        }
+        commands.entity(e).despawn();
+        if let Some(Blast(r)) = blast {
+            booms.0.push((at, *r, b.damage, b.shooter));
+        }
+        if let Some(o) = owner {
+            damage.0.push((o, b.damage));
+            if let Some(s) = b.shooter {
+                attacks.0.push((o, s, b.damage));
+            }
+        }
+        // (Blood lands on the deck the creature stands on.)
+        let floor = owner.and_then(|o| parents.get(o).ok()).map(|p| p.parent());
+        impacts.0.push(Impact {
+            at,
+            n,
+            dir,
+            heavy: b.heavy,
+            damage: b.damage,
+            mat: mat.map(|m| m.0.clone()),
+            deck: deck_e,
+            blast: blast.is_some(),
+            flesh: bleeds.then_some(floor),
+            hull: owner.or(struck),
+        });
+    }
+}
+
+/// Shows every hit (ours, and the ones other players' games tell of) the
+/// same way: blood on flesh; otherwise sparks, a spark of light and the
+/// ring of metal, a scorch on the wall, and out in space a flare in the
+/// shot's colour.
+fn show_impacts(
+    mut commands: Commands,
+    a: Option<Res<BulletAssets>>,
+    mut impacts: ResMut<Impacts>,
+    mut gore: ResMut<Gore>,
+    mut sfx: ResMut<SfxQueue>,
+    frames: Query<&GlobalTransform>,
+    mut splats: Query<(Entity, &mut Splat)>,
+) {
+    let Some(a) = a else {
+        impacts.0.clear();
+        return;
+    };
+    for i in impacts.0.drain(..) {
+        if let Some(floor) = i.flesh {
+            gore.0.push((i.at, -i.dir * 0.6 + Vec3::Y * 0.5, if i.heavy { 26 } else { 10 }, floor));
+            sfx.play(Sfx::Flesh, i.at, 1.0);
+            continue;
+        }
+        let open = i.deck.is_none();
+        if !open {
+            sfx.play(Sfx::Metal, i.at, if i.heavy { 1.6 } else { 0.7 });
+        } else if let Some(o) = i.hull {
+            // Out in space, a hit is only heard aboard what it hit.
+            sfx.play_on(Sfx::Hull, i.at, if i.heavy { 1.8 } else { 0.6 }, o);
+        }
+        if i.blast {
+            // (Shells burst on their own.)
+            continue;
+        }
+        // Out in space a hit flares where it lands, in the shot's own
+        // colour, big enough to see from far off; aboard, a quick spark of
+        // light off the wall.
+        let size = if open { (if i.heavy { 3.2 } else { 1.8 }) * (i.damage / 6.0).clamp(0.7, 1.6) } else if i.heavy { 0.5 } else { 0.12 };
+        let m = if open { i.mat.clone().unwrap_or_else(|| a.spark.clone()) } else { a.spark.clone() };
+        commands.spawn((
+            Burst { t: 0.0, life: if open { 0.35 } else { 0.09 }, size, frames: 0 },
+            Mesh3d(a.drop.clone()),
+            MeshMaterial3d(m),
+            PointLight { color: Color::srgb(1.0, 0.85, 0.6), intensity: 6.0e5 * size, range: if open { 25.0 * size } else { 5.0 }, ..default() },
+            Transform::from_translation(i.at + i.n * if open { 0.3 } else { 0.05 }).with_scale(Vec3::splat(size * 0.3)),
+            NotShadowCaster,
+        ));
+        // Sparks.
+        for k in 0..if open { 10 } else { 8 } {
+            let j = Vec3::new((k as f32 * 2.3).sin(), (k as f32 * 1.7).cos(), (k as f32 * 3.1).sin()) * 0.5;
+            commands.spawn((
+                Droplet { vel: (i.n + j) * if open { 18.0 } else { 6.0 }, life: if open { 0.4 } else { 0.3 } },
+                Mesh3d(a.drop.clone()),
+                MeshMaterial3d(a.spark.clone()),
+                Transform::from_translation(i.at).with_scale(Vec3::splat(if open { if i.heavy { 0.4 } else { 0.22 } } else if i.heavy { 0.15 } else { 0.035 })),
+                NotShadowCaster,
+            ));
+        }
+        if let (Some(d), false) = (i.deck, i.heavy) {
+            // Scorch mark on the wall.
+            let Ok(frame) = frames.get(d) else { continue };
+            let local = frame.affine().inverse();
+            let lp = local.transform_point3(i.at);
+            let ln = local.transform_vector3(i.n).normalize_or(Vec3::Y);
+            spawn_splat(&mut commands, &a, &mut splats, d, lp + ln * 0.01, ln, 0.05, true);
         }
     }
 }
@@ -464,46 +550,6 @@ fn age_splats(mut commands: Commands, time: Res<Time>, a: Option<Res<BulletAsset
             s.stage = stage;
             m.0 = if s.scorch { a.scorch_mats[stage].clone() } else { a.splat_mats[stage].clone() };
         }
-    }
-}
-
-/// Another player's shot hit here (world space, out in space): the flare
-/// and sparks it made in their game.
-pub fn remote_impact(commands: &mut Commands, a: &BulletAssets, at: Vec3, n: Vec3, heavy: bool, mat: Option<Handle<StandardMaterial>>, indoors: bool, sfx: &mut SfxQueue) {
-    if indoors {
-        // (Aboard: a few small sparks and the ring of metal, as here.)
-        sfx.play(Sfx::Metal, at, if heavy { 1.6 } else { 0.7 });
-        for k in 0..6 {
-            let j = Vec3::new((k as f32 * 2.3).sin(), (k as f32 * 1.7).cos(), (k as f32 * 3.1).sin()) * 0.5;
-            commands.spawn((
-                Droplet { vel: (n + j) * 6.0, life: 0.25 },
-                Mesh3d(a.drop.clone()),
-                MeshMaterial3d(a.spark.clone()),
-                Transform::from_translation(at).with_scale(Vec3::splat(if heavy { 0.15 } else { 0.02 })),
-                NotShadowCaster,
-            ));
-        }
-        return;
-    }
-    let m = mat.unwrap_or_else(|| a.spark.clone());
-    let size = if heavy { 3.2 } else { 1.8 };
-    commands.spawn((
-        Burst { t: 0.0, life: 0.35, size },
-        Mesh3d(a.drop.clone()),
-        MeshMaterial3d(m),
-        PointLight { color: Color::srgb(1.0, 0.85, 0.6), intensity: 6.0e5 * size, range: 25.0 * size, ..default() },
-        Transform::from_translation(at + n * 0.3).with_scale(Vec3::splat(size * 0.3)),
-        NotShadowCaster,
-    ));
-    for k in 0..10 {
-        let j = Vec3::new((k as f32 * 2.3).sin(), (k as f32 * 1.7).cos(), (k as f32 * 3.1).sin()) * 0.5;
-        commands.spawn((
-            Droplet { vel: (n + j) * 18.0, life: 0.4 },
-            Mesh3d(a.drop.clone()),
-            MeshMaterial3d(a.spark.clone()),
-            Transform::from_translation(at).with_scale(Vec3::splat(if heavy { 0.4 } else { 0.22 })),
-            NotShadowCaster,
-        ));
     }
 }
 
@@ -584,7 +630,8 @@ fn fade_flashes(mut commands: Commands, time: Res<Time>, mut q: Query<(Entity, &
     for (e, mut f, mut tf) in &mut q {
         tf.translation += f.1 * time.delta_secs();
         f.0 -= time.delta_secs();
-        if f.0 <= 0.0 {
+        f.2 = f.2.saturating_add(1);
+        if f.0 <= 0.0 && f.2 > 2 {
             commands.entity(e).despawn();
         }
     }
@@ -594,7 +641,8 @@ fn fade_bursts(mut commands: Commands, time: Res<Time>, camera: Query<&GlobalTra
     let eye = camera.iter().next().map(|g| g.translation());
     for (e, mut b, mut tf, mut light) in &mut q {
         b.t += time.delta_secs();
-        let k = b.t / b.life;
+        b.frames = b.frames.saturating_add(1);
+        let k = (b.t / b.life).min(if b.frames > 2 { f32::MAX } else { 0.9 });
         if k >= 1.0 {
             commands.entity(e).despawn();
             continue;

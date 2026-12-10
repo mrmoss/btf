@@ -43,7 +43,7 @@ impl Plugin for DebugPlugin {
         if std::env::var_os("BTF_CLEAN").is_some() {
             app.add_systems(PostUpdate, clean_ui);
         }
-        app.add_systems(PostUpdate, (dump_skins, dump_models, dump_cam, dump_traffic, dump_counts, dump_fps, dump_jitter, dump_frames, dump_mesh_owners, dump_dirty, dump_stand, dump_shiprest, dump_cross, dump_airlock, dump_deck, dock_test, dock_vis).after(bevy::camera::visibility::VisibilitySystems::CheckVisibility));
+        app.add_systems(PostUpdate, (dump_skins, dump_models, dump_cam, dump_traffic, dump_counts, dump_fps, dump_jitter, dump_frames, dump_mesh_owners, dump_dirty, dump_stand, dump_shiprest, dump_cross, walk_log, dump_airlock, dump_deck, dock_test, dock_vis).after(bevy::camera::visibility::VisibilitySystems::CheckVisibility));
         app.add_systems(PostUpdate, dump_mem);
         app.add_systems(PostUpdate, dock_cam.after(bevy::transform::TransformSystems::Propagate).before(bevy::camera::visibility::VisibilitySystems::CheckVisibility));
     }
@@ -973,6 +973,54 @@ pub fn dump_cross(
         }
     }
     *last = Some(now);
+}
+
+/// BTF_WALKLOG: every frame you're on foot, anything odd about how you
+/// moved (in the universe's frame): a step much longer than walking could
+/// make, a heading change the mouse didn't make, a change of patch; and
+/// every half second a summary line.
+#[allow(clippy::type_complexity)]
+pub fn walk_log(
+    time: Res<Time>,
+    origin: Res<crate::origin::Origin>,
+    mouse: Res<bevy::input::mouse::AccumulatedMouseMotion>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut last: Local<Option<(Entity, Vec3, Vec3, f32)>>,
+    mut next: Local<f32>,
+    player: Query<(&ChildOf, &GlobalTransform, &crate::player::Player)>,
+    names: Query<&Name>,
+) {
+    if std::env::var_os("BTF_WALKLOG").is_none() {
+        return;
+    }
+    let Some((parent, gt, p)) = player.iter().next() else { return };
+    let pos = gt.translation() + origin.0;
+    let fwd = gt.forward().as_vec3();
+    let deck = parent.parent();
+    let t = time.elapsed_secs();
+    let dt = time.delta_secs();
+    if let Some((e, lp, lf, _)) = *last {
+        let step = pos.distance(lp);
+        let turn = lf.angle_between(fwd).to_degrees();
+        let mouse_turn = (mouse.delta.x.abs() * crate::player::LOOK_SENS).to_degrees();
+        let name = names.get(deck).map(|n| n.as_str().to_string()).unwrap_or_default();
+        if e != deck || step > 12.0 * dt + 0.05 || turn > mouse_turn + 2.0 {
+            println!(
+                "WALKODD t {t:.2} deck {e:?}->{deck:?} {name} step {step:.3} (dt {dt:.3}) turn {turn:.2} deg mouse {mouse_turn:.2} yaw {:.3} W {}",
+                p.yaw,
+                keys.pressed(KeyCode::KeyW)
+            );
+        }
+        if t >= *next {
+            *next = t + 0.5;
+            let mv = pos - lp;
+            let up = gt.up().as_vec3();
+            let mvh = (mv - up * mv.dot(up)).normalize_or_zero();
+            let fh = (fwd - up * fwd.dot(up)).normalize_or_zero();
+            println!("WALK t {t:.2} {name} yaw {:.3} move-vs-facing {:.1} deg speed {:.2} m/s", p.yaw, mvh.angle_between(fh).to_degrees(), step / dt.max(1e-4));
+        }
+    }
+    *last = Some((deck, pos, fwd, t));
 }
 
 /// BTF_DUMP_AIRLOCK: your ship's airlocks (open or shut) and how high its

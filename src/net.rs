@@ -34,7 +34,7 @@ use crate::{
 
 pub const PORT: u16 = 47800;
 const MAGIC: [u8; 3] = *b"BTF";
-const VERSION: u8 = 6;
+const VERSION: u8 = 7;
 /// Sends a second.
 const RATE: f32 = 20.0;
 /// Seconds of silence before a player is taken as gone.
@@ -751,6 +751,11 @@ fn place_beside_host(
     }
     let Some((rm, parent, rtf)) = remotes.iter().find(|(r, ..)| r.id == 0) else { return };
     net.placed = true;
+    // (Testing: a joiner given its own start on the station keeps it.)
+    if std::env::var_os("BTF_STATION_AT").is_some() {
+        eprintln!("JOIN keeping BTF_STATION_AT start");
+        return;
+    }
     if rm.anchor.0 == 0 {
         return;
     }

@@ -761,17 +761,22 @@ fn lineup(
 /// concourse there, e.g. among the stalls at -17,200,0.)
 fn debug_station_at(
     mut commands: Commands,
-    mut done: Local<u32>,
+    time: Res<Time>,
     deck: Query<Entity, With<crate::station::StationDeck>>,
-    mut player: Single<(Entity, &mut Transform, &mut crate::player::Player), Without<crate::station::StationDeck>>,
+    mut player: Single<(Entity, &mut Transform, &mut crate::player::Player, &ChildOf), Without<crate::station::StationDeck>>,
 ) {
     let Some(v) = std::env::var("BTF_STATION_AT").ok().map(|v| v.split(',').filter_map(|x| x.trim().parse::<f32>().ok()).collect::<Vec<_>>()) else { return };
-    *done += 1;
-    if *done != 5 || v.len() < 2 {
+    // (For the first 25 s: anything that starts you elsewhere as the game
+    // comes up is overruled.)
+    if v.len() < 2 || time.elapsed_secs() > 25.0 {
         return;
     }
     let Ok(d) = deck.single() else { return };
-    let (pe, ref mut tf, ref mut p) = *player;
+    let (pe, ref mut tf, ref mut p, parent) = *player;
+    if parent.parent() == d && p.mode == crate::player::Mode::Walking {
+        return;
+    }
+    eprintln!("STATION_AT placing you at {v:?}");
     p.mode = crate::player::Mode::Walking;
     tf.translation = Vec3::new(v[0], 0.0, v[1]);
     p.yaw = v.get(2).copied().unwrap_or(0.0);

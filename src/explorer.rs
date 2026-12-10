@@ -857,7 +857,8 @@ fn script(time: Res<Time>, mut controls: ResMut<Controls>, mut menu: ResMut<crat
             mouse.press(MouseButton::Left);
         } else {
             keys.press(k);
-            held.push((k, t + if k == KeyCode::KeyW { 3.0 } else { 0.05 }));
+            // (A click is held a few frames, so a slow test game still sees it.)
+            held.push((k, t + if k == KeyCode::KeyW { 3.0 } else if k == KeyCode::ScrollLock { 0.15 } else { 0.05 }));
         }
         *done += 1;
     }
