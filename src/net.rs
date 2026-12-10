@@ -34,7 +34,7 @@ use crate::{
 
 pub const PORT: u16 = 47800;
 const MAGIC: [u8; 3] = *b"BTF";
-const VERSION: u8 = 5;
+const VERSION: u8 = 6;
 /// Sends a second.
 const RATE: f32 = 20.0;
 /// Seconds of silence before a player is taken as gone.
@@ -101,8 +101,9 @@ pub fn prepare() {
                 p = Prepared { role: Role::Client, sock: Some(sock), me, host: Some(host), status: p.status };
             }
             Err(e) => {
+                // (Not a game on its own instead: joining was what was asked.)
                 eprintln!("could not join {addr}: {e}");
-                p.status = format!("COULD NOT JOIN {addr}: {e}");
+                std::process::exit(1);
             }
         }
     } else if let Some(port) = host {
@@ -131,14 +132,28 @@ fn handshake(addr: &str) -> Result<(UdpSocket, SocketAddr, u32, u8, bool), Strin
     let sock = UdpSocket::bind(("0.0.0.0", 0)).map_err(|e| e.to_string())?;
     sock.set_read_timeout(Some(Duration::from_millis(400))).map_err(|e| e.to_string())?;
     let hello = W::new(K_HELLO).0;
-    // (Long enough for a host that is still building its universe.)
-    let until = Instant::now() + Duration::from_secs(20);
+    // Waits for the host as long as it takes: it may not be started yet, or
+    // still building its universe. (BTF_JOIN_WAIT=<s>: give up after that.)
+    let start = Instant::now();
+    let limit = std::env::var("BTF_JOIN_WAIT").ok().and_then(|v| v.parse::<u64>().ok()).map(Duration::from_secs);
+    let mut said = Instant::now() - Duration::from_secs(60);
     let mut buf = [0u8; 1500];
-    while Instant::now() < until {
-        sock.send_to(&hello, host).map_err(|e| e.to_string())?;
+    while limit.is_none_or(|l| start.elapsed() < l) {
+        if said.elapsed() >= Duration::from_secs(5) {
+            said = Instant::now();
+            eprintln!("waiting for the host at {host} ({} s so far; Ctrl+C to stop)", start.elapsed().as_secs());
+        }
+        // (A send can fail while the host's machine isn't up: try again.)
+        if sock.send_to(&hello, host).is_err() {
+            std::thread::sleep(Duration::from_millis(400));
+            continue;
+        }
         if let Ok((n, from)) = sock.recv_from(&mut buf) {
             if from != host {
                 continue;
+            }
+            if n >= 4 && buf[..3] == MAGIC && buf[3] != VERSION {
+                return Err(format!("the host runs another version of BTF (protocol {} here, {} there): pull and build both", VERSION, buf[3]));
             }
             let Some((K_WELCOME, mut r)) = R::open(&buf[..n]) else { continue };
             let (Some(seed), Some(me), Some(explore)) = (r.u32(), r.u8(), r.u8()) else { continue };
@@ -415,6 +430,13 @@ fn receive(
     }
     let mut made: Vec<u8> = Vec::new();
     for (i, (bytes, from)) in packets.into_iter().enumerate() {
+        // (A game of another version asking in: told so, so it can say.)
+        if net.role == Role::Host && bytes.len() >= 5 && bytes[..3] == MAGIC && bytes[3] != VERSION && bytes[4] == K_HELLO {
+            if let Some(s) = &net.sock {
+                let _ = s.send_to(&W::new(K_WELCOME).0, from);
+            }
+            continue;
+        }
         let Some((kind, mut r)) = R::open(&bytes) else { continue };
         if kind == K_STATE && bytes.get(5).is_some_and(|id| newest.get(id) != Some(&i)) {
             continue;
@@ -822,11 +844,11 @@ fn send(
         return;
     }
     // Where our shots hit (so the others' copies stop there too).
-    for (id, at, n) in hits.0.drain(..) {
+    for (id, at, n, flesh) in hits.0.drain(..) {
         if std::env::var_os("BTF_NETLOG").is_some() {
             info!("net: our shot {id} hit at {at}");
         }
-        net.send_all(&W::new(K_HIT).u8(net.me).u16(id).v3(at + origin.0).v3(n).0, None);
+        net.send_all(&W::new(K_HIT).u8(net.me).u16(id).v3(at + origin.0).v3(n).u8(flesh as u8).0, None);
     }
     let Ok((p, parent, pgt, ptf)) = player.single() else { return };
     let deck = parent.parent();

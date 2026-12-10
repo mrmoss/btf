@@ -158,6 +158,7 @@ fn parse_args() {
 
 fn main() {
     parse_args();
+    planet::terrain_maps();
     if cfg!(not(feature = "explorer")) && net::explore_requested() {
         eprintln!("--explore needs the ship explorer: cargo run --release --features explorer -- --explore");
     }

@@ -28,7 +28,7 @@ impl Plugin for BazaarPlugin {
         app.init_resource::<ShopUi>()
             .add_systems(Startup, spawn_bazaar.after(crate::station::spawn_station))
             .add_systems(Update, (wander, animate_npcs, trade, shop_panel).chain().after(PlayerSet))
-            .add_systems(Update, lineup)
+            .add_systems(Update, (lineup, debug_station_at))
             .add_systems(PostUpdate, people_collide.before(bevy::transform::TransformSystems::Propagate));
     }
 }
@@ -755,4 +755,26 @@ fn lineup(
         let who = spawn_person(&mut commands, &mut meshes, &mut materials, parent.parent(), sp, at, p.body_yaw, 4242 + i as i32);
         commands.entity(who).insert(crate::customize::StudioGuest);
     }
+}
+
+/// (Debug: BTF_STATION_AT=x,z,yaw starts you on foot on the station's
+/// concourse there, e.g. among the stalls at -17,200,0.)
+fn debug_station_at(
+    mut commands: Commands,
+    mut done: Local<u32>,
+    deck: Query<Entity, With<crate::station::StationDeck>>,
+    mut player: Single<(Entity, &mut Transform, &mut crate::player::Player), Without<crate::station::StationDeck>>,
+) {
+    let Some(v) = std::env::var("BTF_STATION_AT").ok().map(|v| v.split(',').filter_map(|x| x.trim().parse::<f32>().ok()).collect::<Vec<_>>()) else { return };
+    *done += 1;
+    if *done != 5 || v.len() < 2 {
+        return;
+    }
+    let Ok(d) = deck.single() else { return };
+    let (pe, ref mut tf, ref mut p) = *player;
+    p.mode = crate::player::Mode::Walking;
+    tf.translation = Vec3::new(v[0], 0.0, v[1]);
+    p.yaw = v.get(2).copied().unwrap_or(0.0);
+    p.body_yaw = p.yaw;
+    commands.entity(pe).insert(ChildOf(d));
 }

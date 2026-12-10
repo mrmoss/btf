@@ -41,7 +41,7 @@ pub struct Grazer {
 }
 
 #[derive(Component)]
-struct Skitterer {
+pub(crate) struct Skitterer {
     heading: f32,
     speed: f32,
     phase: f32,
@@ -49,7 +49,7 @@ struct Skitterer {
 }
 
 #[derive(Component)]
-struct Glider {
+pub(crate) struct Glider {
     center: Vec2,
     radius: f32,
     height: f32,
@@ -128,13 +128,16 @@ fn populate_patches(
     dinos: Option<Res<crate::trex::DinoAssets>>,
     snakes: Option<Res<crate::snake::SnakeAssets>>,
     // (Not under the worlds' set pieces: they have their own creatures.)
-    patches: Query<(Entity, &GlobalTransform), (With<crate::moon::SurfacePatch>, Without<Populated>, Without<crate::sites::SiteCell>)>,
+    patches: Query<(Entity, &crate::moon::PatchCell, &crate::ship::Deck), (With<crate::moon::SurfacePatch>, Without<Populated>, Without<crate::sites::SiteCell>)>,
 ) {
     let Some(fa) = fa else { return };
-    for (deck, gt) in &patches {
+    for (deck, cell, dk) in &patches {
         commands.entity(deck).insert(Populated);
-        let p = gt.translation();
-        let seed = (p.x * 0.01) as i32 ^ ((p.y * 0.01) as i32).wrapping_mul(31) ^ ((p.z * 0.01) as i32).wrapping_mul(977);
+        // (From the cell and world, not where it sits on screen: the same
+        // creatures in every player's game.)
+        let world = dk.ground.as_ref().map_or(0, |g| g.world) as i64;
+        let k = cell.key ^ (world << 40);
+        let seed = (k ^ (k >> 32)) as i32;
         let r = |k: i32| hash3(seed, k, 3, 71);
         // Keep clear of the middle, where you (or your ship) arrived.
         let away = |k: i32, d: f32| {

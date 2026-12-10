@@ -35,7 +35,7 @@ pub struct NetShot(pub u16);
 /// Where our numbered shots hit this frame: (number, world point, world
 /// normal), for the network to pass on.
 #[derive(Resource, Default)]
-pub struct NetHits(pub Vec<(u16, Vec3, Vec3)>);
+pub struct NetHits(pub Vec<(u16, Vec3, Vec3, bool)>);
 
 /// Things that bleed when hit.
 #[derive(Component)]
@@ -335,15 +335,19 @@ fn fly_bullets(
             }
             Some((t, owner, n)) => {
                 let at = w0 + dir * t;
+                // (Debug: BTF_GHOSTLOG tells where others' shots end here.)
+                if ghost && std::env::var_os("BTF_GHOSTLOG").is_some() {
+                    eprintln!("GHOST hit at {at:.1?} owner {owner:?} struck {struck:?} deck {deck_e:?} flown {:.2}s", if b.heavy { 6.0 } else { 1.5 } - b.life);
+                }
+                let bleeds = owner.is_some_and(|o| bleeders.contains(o));
                 if let Some(NetShot(id)) = net {
-                    net_hits.0.push((*id, at, n));
+                    net_hits.0.push((*id, at, n, bleeds));
                 }
                 commands.entity(e).despawn();
                 if let Some(Blast(r)) = blast {
                     // (A ghost's burst is only a fireball: power 0.)
                     booms.0.push((at, *r, if ghost { 0.0 } else { b.damage }, b.shooter));
                 }
-                let bleeds = owner.is_some_and(|o| bleeders.contains(o));
                 if let Some(o) = owner.filter(|_| !ghost) {
                     damage.0.push((o, b.damage));
                     if let Some(s) = b.shooter {

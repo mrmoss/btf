@@ -390,6 +390,7 @@ fn hear_fx(
     vessels: Query<(Entity, &Vessel)>,
     (kids, decks, gts): (Query<&Children>, Query<(), With<Deck>>, Query<&GlobalTransform>),
     movers: Res<Movers>,
+    (floors, is_ship, parents): (Query<(Entity, &Deck, &GlobalTransform)>, Query<(), With<Ship>>, Query<&ChildOf>),
 ) {
     let (Some(bullets), Some(fx)) = (bullets, fx) else { return };
     let place = |h: u32, di: u8| -> Option<Option<Entity>> {
@@ -415,9 +416,34 @@ fn hear_fx(
                     let Some(deck) = place(h, di) else { continue };
                     (deck, None)
                 };
-                let at = if deck.is_none() { pos - origin.0 } else { pos };
+                let mut at = if deck.is_none() { pos - origin.0 } else { pos };
+                let mut vel = vel;
+                // (Fired on foot somewhere that isn't a ship: the station,
+                // a world's ground, a wreck. It flies on that deck here, so
+                // it meets the same walls, ground and people.)
+                let deck = match deck {
+                    None if item != 5 => {
+                        let found = floors.iter().find(|(d, dk, g)| {
+                            if crate::player::vessel_of(*d, &is_ship, &parents).is_some() {
+                                return false;
+                            }
+                            let l = g.affine().inverse().transform_point3(at);
+                            dk.ceiling_at(l.xz()).is_some_and(|c| l.y > dk.ground_y(l.xz()) - 0.5 && l.y < c + 0.5)
+                        });
+                        found.map(|(d, _, g)| {
+                            let inv = g.affine().inverse();
+                            at = inv.transform_point3(at);
+                            vel = inv.transform_vector3(vel);
+                            d
+                        })
+                    }
+                    d => d,
+                };
                 let relic = item == 4;
                 let e = crate::projectile::fire(&mut commands, &bullets, deck, at, vel, 0.0, shooter, relic);
+                if std::env::var_os("BTF_GHOSTLOG").is_some() {
+                    eprintln!("GHOST fired by {pid} item {item} ship {h:08x} deck {deck:?} at {at:.1?}");
+                }
                 commands.entity(e).insert((crate::projectile::Ghost, RemoteShot(pid, sid)));
                 let world = match deck {
                     Some(d) => gts.get(d).map(|g| g.transform_point(at)).unwrap_or(at),
@@ -485,8 +511,24 @@ fn key_movers(
     mut commands: Commands,
     net: Res<Net>,
     mut movers: ResMut<Movers>,
-    new: Query<(Entity, &Transform, Option<&ChildOf>, Has<crate::wander::Walker>, Has<crate::universe::Traffic>), Or<(Added<crate::wander::Walker>, Added<crate::universe::Traffic>, Added<crate::bazaar::Npc>)>>,
+    new: Query<
+        (Entity, &Transform, Option<&ChildOf>, Has<crate::wander::Walker>, Has<crate::universe::Traffic>),
+        Or<(
+            Added<crate::wander::Walker>,
+            Added<crate::universe::Traffic>,
+            Added<crate::bazaar::Npc>,
+            // (Creatures too: the host's game says where they go and when
+            // they die.)
+            Added<crate::fauna::Grazer>,
+            Added<crate::fauna::Skitterer>,
+            Added<crate::fauna::Glider>,
+            Added<crate::critters::Critter>,
+            Added<crate::trex::Dino>,
+            Added<crate::snake::Snake>,
+        )>,
+    >,
     names: Query<&Name>,
+    cells: Query<&crate::moon::PatchCell>,
 ) {
     if net.role == Role::Single {
         return;
@@ -497,6 +539,10 @@ fn key_movers(
         let mut h = fnv(2166136261, &[kind]);
         if let Some(n) = parent.and_then(|p| names.get(p.parent()).ok()) {
             h = fnv(h, n.as_str().as_bytes());
+        }
+        // (On a world's ground: which stretch of it.)
+        if let Some(c) = parent.and_then(|p| cells.get(p.parent()).ok()) {
+            h = fnv(h, &c.key.to_le_bytes());
         }
         if let Ok(n) = names.get(e) {
             h = fnv(h, n.as_str().as_bytes());
@@ -569,9 +615,23 @@ fn tell_movers(
 }
 
 /// (Client) where the host says its movers are.
-fn hear_movers(inbox: Res<Inbox>, net: Res<Net>, movers: Res<Movers>, mut q: Query<(&mut Puppet, Option<&Health>, &mut Visibility)>, mut damage: ResMut<DamageQueue>) {
+#[allow(clippy::type_complexity)]
+fn hear_movers(
+    inbox: Res<Inbox>,
+    net: Res<Net>,
+    movers: Res<Movers>,
+    mut q: Query<(&mut Puppet, Option<&Health>, &mut Visibility)>,
+    mut incoming: ResMut<Incoming>,
+    (time, mut tally): (Res<Time>, Local<(u32, u32, f32)>),
+) {
     if net.role != Role::Client {
         return;
+    }
+    // (Debug: BTF_NETLOG counts the host's movers known and unknown here.)
+    if std::env::var_os("BTF_NETLOG").is_some() && time.elapsed_secs() > tally.2 {
+        tally.2 = time.elapsed_secs() + 5.0;
+        info!("net: movers heard {} known, {} unknown; {} here", tally.0, tally.1, movers.0.len());
+        *tally = (0, 0, tally.2);
     }
     for (kind, bytes) in &inbox.0 {
         if *kind != K_MOVERS {
@@ -581,13 +641,19 @@ fn hear_movers(inbox: Res<Inbox>, net: Res<Net>, movers: Res<Movers>, mut q: Que
         let Some(n) = r.u16() else { continue };
         for _ in 0..n {
             let (Some(k), Some(flags), Some(pos), Some(rot)) = (r.u32(), r.u8(), r.v3(), r.q()) else { break };
-            let Some(&e) = movers.0.get(&k) else { continue };
+            let Some(&e) = movers.0.get(&k) else {
+                tally.1 += 1;
+                continue;
+            };
+            tally.0 += 1;
             let Ok((mut p, hp, mut vis)) = q.get_mut(e) else { continue };
             p.at = pos;
             p.rot = rot;
             p.heard = true;
+            // (Dead in the host's game: dead here. Dealt straight here; a
+            // puppet's own hurts go to the host, this mustn't.)
             if flags & 1 != 0 && hp.is_some_and(|h| h.alive()) {
-                damage.0.push((e, 1.0e6));
+                incoming.0.push((e, 1.0e6));
             }
             if p.world {
                 vis.set_if_neq(if flags & 2 != 0 { Visibility::Hidden } else { Visibility::Inherited });
@@ -648,7 +714,7 @@ fn pass_damage(
     mut queue: ResMut<DamageQueue>,
     mut incoming: ResMut<Incoming>,
     keys: Query<&NetKey>,
-    puppets: Query<(), With<Puppet>>,
+    puppets: Query<&Puppet>,
     drones: Query<&PuppetDrone>,
     vessels: Query<&Vessel, With<Ship>>,
 ) {
@@ -668,7 +734,7 @@ fn pass_damage(
     for (e, amount) in sums {
         let victim = if let Ok(d) = drones.get(e) {
             Some((Victim::Drone(d.pid, d.ship, d.id), false))
-        } else if puppets.contains(e) {
+        } else if puppets.get(e).is_ok_and(|p| p.heard) {
             keys.get(e).ok().map(|k| (Victim::Mover(k.0), false))
         } else if let Ok(v) = vessels.get(e) {
             Some((Victim::Ship(name_hash(v.name)), true))
@@ -759,9 +825,10 @@ fn hear_hits(
     origin: Res<crate::origin::Origin>,
     (bullets, oa): (Option<Res<crate::projectile::BulletAssets>>, Option<Res<crate::ordnance::OrdnanceAssets>>),
     mut sfx: ResMut<crate::audio::SfxQueue>,
-    mut booms: ResMut<crate::ordnance::Explosions>,
+    (mut booms, mut gore): (ResMut<crate::ordnance::Explosions>, ResMut<crate::projectile::Gore>),
     shots: Query<(Entity, &RemoteShot, &crate::projectile::Bullet, &MeshMaterial3d<StandardMaterial>, Option<&ChildOf>, Option<&crate::projectile::Blast>)>,
     vessels: Query<(Entity, &Vessel, &GlobalTransform)>,
+    vessels_gt: Query<&GlobalTransform>,
 ) {
     let ship = |h: u32| vessels.iter().find(|(_, v, _)| name_hash(v.name) == h).map(|(e, _, g)| (e, *g));
     for (kind, bytes) in &inbox.0 {
@@ -772,6 +839,8 @@ fn hear_hits(
                 if pid == net.me {
                     continue;
                 }
+                // (Whether it struck flesh: the blood is shown here too.)
+                let flesh = r.u8() == Some(1);
                 let at = at - origin.0;
                 for (e, rs, b, m, deck, blast) in &shots {
                     if rs.0 != pid || rs.1 != sid {
@@ -780,6 +849,11 @@ fn hear_hits(
                     commands.entity(e).try_despawn();
                     if let Some(blast) = blast {
                         booms.0.push((at, blast.0, 0.0, b.shooter));
+                    } else if flesh {
+                        let dir = b.vel.normalize_or(Vec3::Z);
+                        let dir = deck.and_then(|d| vessels_gt.get(d.parent()).ok()).map_or(dir, |g| g.affine().transform_vector3(dir).normalize_or(dir));
+                        gore.0.push((at, -dir * 0.6 + Vec3::Y * 0.5, if b.heavy { 26 } else { 10 }, deck.map(|d| d.parent())));
+                        sfx.play(crate::audio::Sfx::Flesh, at, 1.0);
                     } else if let Some(a) = &bullets {
                         crate::projectile::remote_impact(&mut commands, a, at, n, b.heavy, Some(m.0.clone()), deck.is_some(), &mut sfx);
                     }

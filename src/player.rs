@@ -671,6 +671,14 @@ fn walk(
     let old = Vec2::new(tf.translation.x, tf.translation.z);
     let feet = p.hop;
     let mut pos = resolve_collisions(old + Vec2::new(wish.x, wish.z) * dt, deck, feet);
+    // Out on a world: no walking straight up a cliff (anything steeper than
+    // one in one). Down is always fine.
+    if deck.ground.is_some() && p.roll < 0.0 {
+        let run = (pos - old).length();
+        if run > 1.0e-4 && deck.ground_y(pos) - deck.ground_y(old) > run {
+            pos = old;
+        }
+    }
     // Ships parked on (or beside) this deck are solid too: collide with their
     // walls in their own frame, and step aboard once you're on their floor.
     let here_parent = parents.get(deck_e).ok().map(|c| c.parent());
@@ -691,7 +699,7 @@ fn walk(
         let to_other = other_gt.affine().inverse();
         let q = to_other.transform_point3(deck_gt.transform_point(Vec3::new(pos.x, deck.ground_y(pos), pos.y)));
         // (Up to 3 m from open ground: a landed ship's door is a step up.)
-        let reach = if deck.ground.is_some() || other.ground.is_some() { 3.0 } else { 1.5 };
+        let reach = if deck.ground.is_some() || other.ground.is_some() { crate::docking::GROUND_STEP } else { 1.5 };
         if (q.y - other.ground_y(q.xz())).abs() > reach {
             continue;
         }
@@ -722,7 +730,7 @@ fn walk(
     for (other_e, other, other_gt) in order {
         let local = other_gt.affine().inverse().transform_point3(world);
         // (Down onto open ground from a landed ship's door: up to 3 m.)
-        let reach = if other.ground.is_some() || deck.ground.is_some() { 3.0 } else { 1.0 };
+        let reach = if other.ground.is_some() || deck.ground.is_some() { crate::docking::GROUND_STEP } else { 1.0 };
         if (local.y - other.ground_y(local.xz())).abs() < reach && other.on_floor(local.xz()) {
             // Keep facing the same way in the world.
             let rel = other_gt.rotation().inverse() * deck_gt.rotation();

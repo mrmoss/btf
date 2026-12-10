@@ -348,6 +348,7 @@ fn ops_feed(
     mut cams: Query<(Entity, &OpsCam, &mut Camera, Option<&ChildOf>)>,
     time: Res<Time>,
     mut shot: Local<bool>,
+    (frames, colliders): (Query<&GlobalTransform>, Query<(&crate::physics::Collider, &GlobalTransform)>),
 ) {
     let Some(fa) = fa else { return };
     if cams.is_empty() {
@@ -386,7 +387,19 @@ fn ops_feed(
         c.is_active = point.is_some();
         if let Some((v, eyes)) = point {
             if on.map(|o| o.parent()) != Some(v) {
-                let (at, look, up) = eyes.0[*i];
+                let (mut at, look, up) = eyes.0[*i];
+                // (Out along its line until it's clear of everything solid:
+                // a ship parked off the station, a tower of its own. Inside
+                // one, the camera saw only that ship's inner walls.)
+                if let Ok(g) = frames.get(v) {
+                    for _ in 0..80 {
+                        let p = g.transform_point(at);
+                        if !colliders.iter().any(|(c, cg)| crate::physics::penetrate_world(c, cg, p, 4.0).is_some()) {
+                            break;
+                        }
+                        at += look * 10.0;
+                    }
+                }
                 commands.entity(e).insert((ChildOf(v), Transform::from_translation(at).looking_to(look, up)));
             }
         }

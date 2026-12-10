@@ -120,13 +120,23 @@ fn dress_patches(
             let mut pos = Vec::new();
             let mut col = Vec::new();
             let mut uv = Vec::new();
+            let mut uvb = Vec::new();
             for j in 0..=N {
                 for i in 0..=N {
                     let f = Vec2::new(i as f32, j as f32) / N as f32;
                     let d = crate::moon::face_dir(cell.face, lo + (hi - lo) * f);
                     let q = ground.from_planet.transform_point3(d * crate::planet::surface_radius_on(world, d));
-                    let c = if world == 0 { (crate::planet::biome_color(d, crate::planet::height(d)) * 1.6).min(Vec3::ONE) } else { ground_color(world, d, height(world, d)) };
                     pos.push(q.to_array());
+                    if world == 0 {
+                        // (The jungle moon's ground shader: its make-up, and
+                        // where it is on the moon.)
+                        let (a, b, w) = crate::planet::ground_vertex(d, crate::planet::surface_radius_on(world, d));
+                        uv.push(a);
+                        uvb.push(b);
+                        col.push(w);
+                        continue;
+                    }
+                    let c = ground_color(world, d, height(world, d));
                     col.push([c.x, c.y, c.z, 1.0]);
                     // Texture coordinates from the planet position (seamless).
                     let p = d * crate::planet::surface_radius_on(world, d);
@@ -152,11 +162,16 @@ fn dress_patches(
             let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
             m.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
             m.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+            if !uvb.is_empty() {
+                m.insert_attribute(Mesh::ATTRIBUTE_UV_1, uvb);
+            }
             m.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
             m.insert_indices(Indices::U32(idx));
             m.compute_smooth_normals();
-            let mat = if world == 0 { globe.as_ref().map(|g| g.ground.clone()).unwrap_or(wm.ground.clone()) } else { wm.ground.clone() };
-            commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(mat), Transform::default(), ChildOf(e)));
+            match (world, globe.as_ref()) {
+                (0, Some(g)) => commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(g.terrain.clone()), Transform::default(), ChildOf(e))),
+                _ => commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(wm.ground.clone()), Transform::default(), ChildOf(e))),
+            };
         }
         // The worlds' set pieces are solid where they stand.
         if let Some(rect) = deck.floors.first().copied() {
@@ -478,8 +493,9 @@ struct WorldMats {
 
 impl WorldMats {
     fn new(materials: &mut Assets<StandardMaterial>, meshes: &mut Assets<Mesh>) -> Self {
+        // (Matte ground: no grey sheen of sky off it at a low angle.)
+        let ground = materials.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 1.0, reflectance: 0.0, ..default() });
         let mut m = |c: Color, rough: f32, metal: f32| materials.add(StandardMaterial { base_color: c, perceptual_roughness: rough, metallic: metal, ..default() });
-        let ground = m(Color::WHITE, 0.9, 0.0);
         let ice_rock = m(Color::srgb(0.55, 0.62, 0.7), 0.4, 0.0);
         let basalt = m(Color::srgb(0.1, 0.09, 0.09), 0.8, 0.1);
         let sandstone = m(Color::srgb(0.6, 0.38, 0.24), 0.95, 0.0);
@@ -673,19 +689,31 @@ fn debug_cave(mut commands: Commands, mut done: Local<bool>, caverns: Query<(Ent
 fn debug_hover(
     mut done: Local<u32>,
     surfaces: Query<(&GlobalTransform, &crate::moon::Surface)>,
-    mut ship: Query<(&mut crate::ship::Ship, &mut Transform), With<crate::ship::PlayerShip>>,
-    mut player: Single<(&mut crate::player::Player, &mut Transform), Without<crate::ship::PlayerShip>>,
+    mut ship: Query<(Entity, &mut crate::ship::Ship, &mut Transform, Has<crate::ship::PlayerShip>), Without<crate::player::Player>>,
+    mut player: Single<(&mut crate::player::Player, &mut Transform, &ChildOf), Without<crate::ship::Ship>>,
     mut controls: ResMut<crate::player::Controls>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     sites: Res<crate::sites::SitePlaces>,
+    parents: Query<&ChildOf>,
 ) {
     let Some(w) = std::env::var("BTF_HOVER").ok().and_then(|v| v.parse::<u8>().ok()) else { return };
+    // (BTF_HOVER_SHIP=1: whatever ship you're flying, once you fly one.)
+    let any = std::env::var_os("BTF_HOVER_SHIP").is_some();
+    let flying = {
+        let d = player.2.parent();
+        let up = parents.get(d).map(|p| p.parent()).ok();
+        ship.iter().find(|s| s.0 == d || Some(s.0) == up).map(|s| s.0).filter(|_| player.0.mode == crate::player::Mode::Piloting)
+    };
+    if any && flying.is_none() && *done < 5 {
+        return;
+    }
     *done += 1;
     if *done < 5 {
         return;
     }
     let Some((gt, s)) = surfaces.iter().find(|(_, s)| s.world == w) else { return };
-    let Ok((mut sh, mut tf)) = ship.single_mut() else { return };
+    let pick = if any { flying } else { ship.iter().find(|s| s.3).map(|s| s.0) };
+    let Some(Ok((_, mut sh, mut tf, _))) = pick.map(|e| ship.get_mut(e)) else { return };
     // (BTF_HOVER_DIR=x,y,z: over that point of the world instead.)
     let n = near_site(&sites, w).unwrap_or_else(|| std::env::var("BTF_HOVER_DIR").ok().map(|v| v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|n| n.len() == 3).map(|n| Vec3::new(n[0], n[1], n[2])).unwrap_or(Vec3::new(0.3, 1.0, 0.2)).normalize());
     let ground = crate::planet::surface_radius_on(w, n).max(s.radius);
@@ -700,8 +728,8 @@ fn debug_hover(
         }
         return;
     }
-    if *done == 5 {
-        let (ref mut p, ref mut ptf) = *player;
+    if *done == 5 && !any {
+        let (ref mut p, ref mut ptf, _) = *player;
         p.mode = crate::player::Mode::Piloting;
         ptf.translation = p.seat;
         controls.external = true;

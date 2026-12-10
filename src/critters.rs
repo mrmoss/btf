@@ -52,7 +52,7 @@ fn load(mut commands: Commands, assets: Res<AssetServer>) {
 }
 
 #[derive(Component)]
-struct Critter {
+pub(crate) struct Critter {
     kind: Kind,
     heading: f32,
     speed: f32,

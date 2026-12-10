@@ -19,7 +19,7 @@ impl Plugin for DockingPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DockInfo>().add_systems(
             Update,
-            (fit_collars, dock_control.after(PlayerSet), launch_run, dock_motion, telescopes, airlock_links)
+            (fit_collars, dock_control.after(PlayerSet), launch_run, dock_motion, telescopes, airlock_links, lock_report)
                 .chain()
                 .before(ShipSim),
         );
@@ -506,6 +506,10 @@ fn dock_motion(mut commands: Commands, time: Res<Time>, mut q: Query<(Entity, &m
     }
 }
 
+/// How far up a landed ship's door can be and still open onto the ground
+/// (you step, or drop, down).
+pub const GROUND_STEP: f32 = 4.5;
+
 /// An airlock opens when there is another deck's floor just outside it.
 fn airlock_links(mut decks: Query<(Entity, &mut Deck, &GlobalTransform)>, moving: Query<(), With<DockingMotion>>, parents: Query<&ChildOf>, scopes: Query<(&crate::ship::Telescope, &ChildOf)>, frames: Query<&GlobalTransform, Without<Deck>>) {
     // Collar sleeves still running out (or in), anywhere: (where, world).
@@ -535,16 +539,20 @@ fn airlock_links(mut decks: Query<(Entity, &mut Deck, &GlobalTransform)>, moving
                     }
                     let local = inv.transform_point3(world);
                     // On open ground, the ground under the door is the floor
-                    // (a landed ship's door can be a couple of metres up: you
-                    // step down).
+                    // (a landed ship's door can be a few metres up: you step
+                    // down).
                     let (floor, reach) = match ground {
-                        Some(g) => (g.height(local.xz()), 3.0),
+                        Some(g) => (g.height(local.xz()), GROUND_STEP),
                         None => (0.0, 1.2),
                     };
                     (local.y - floor).abs() < reach && floors.iter().any(|r| r.contains(local.xz()))
                 });
             if deck.airlocks[i].open != open {
                 deck.airlocks[i].open = open;
+                // (Debug: BTF_LOCKLOG reports airlocks opening and closing.)
+                if std::env::var_os("BTF_LOCKLOG").is_some() {
+                    eprintln!("LOCK {e:?} #{i} {} at {world:.1?} local {:.1?} (settling {settling}, sleeves {sleeves})", if open { "OPEN" } else { "shut" }, deck.airlocks[i].center);
+                }
             }
         }
     }
@@ -601,7 +609,11 @@ pub(crate) fn telescopes(
             let there = frames.get(hl.parent()).ok().zip(host.entry).map(|(g, (e, o))| g.transform_point(e + o * host.extra));
             mated = matches!((here, there), (Ok(a), Some(b)) if a.distance(b) < host.theirs + 4.0);
         }
-        let want = mine.is_some_and(|(port, _)| {
+        // Set down on a world's ground (or a pad): nothing to meet, so it
+        // stays drawn in, and the door opens onto the ground.
+        let craft = if flown.contains(level) { Some(level) } else { ship };
+        let landed = craft.filter(|c| flown.get(*c).is_ok_and(|f| f.docked)).and_then(|c| up.get(c).ok()).and_then(|p| ports.get(p.parent()).ok()).is_some_and(|(p, _)| p.landing);
+        let want = !landed && mine.is_some_and(|(port, _)| {
             if port.occupant.is_some() {
                 return true;
             }
@@ -669,5 +681,60 @@ pub(crate) fn telescopes(
                 *f = Rect::from_corners(Vec2::new(s.start.x, s.start.z), Vec2::new(end.x, end.z));
             }
         }
+    }
+}
+
+/// (Debug: BTF_LOCKLOG also reports, every 3 s, the airlocks of the deck
+/// you're on and the ground under each.)
+#[allow(clippy::type_complexity)]
+fn lock_report(
+    time: Res<Time>,
+    mut next: Local<f32>,
+    mut player: Query<(&ChildOf, &mut Transform, &mut crate::player::Player)>,
+    decks: Query<(Entity, &Deck, &GlobalTransform)>,
+    parents: Query<&ChildOf>,
+    (mut keys, mut walked, mut controls): (ResMut<ButtonInput<KeyCode>>, Local<bool>, ResMut<crate::player::Controls>),
+) {
+    if std::env::var_os("BTF_LOCKLOG").is_none() {
+        return;
+    }
+    let Ok((c, mut ptf, mut p)) = player.single_mut() else { return };
+    // (BTF_LOCKWALK=1: once on foot by an open airlock, walk out of it.)
+    let after = std::env::var("BTF_LOCKWALK").ok().and_then(|v| v.parse::<f32>().ok());
+    if after.is_some_and(|a| time.elapsed_secs() > a) && p.mode == crate::player::Mode::Walking {
+        if !*walked {
+            if let Some(a) = decks.get(c.parent()).ok().and_then(|(_, d, _)| d.airlocks.iter().find(|a| a.open).cloned()) {
+                *walked = true;
+                ptf.translation = a.center - a.outward * 2.5;
+                p.yaw = (-a.outward.x).atan2(-a.outward.z);
+                p.body_yaw = p.yaw;
+            }
+        } else {
+            controls.grabbed = true;
+            keys.press(KeyCode::KeyW);
+        }
+    }
+    if time.elapsed_secs() < *next {
+        return;
+    }
+    *next = time.elapsed_secs() + 3.0;
+    eprintln!("LOCKREPORT player on {:?} at {:.1?} mode {:?}", c.parent(), ptf.translation, p.mode);
+    // (Every deck of the ship you're on.)
+    let ship = parents.get(c.parent()).map(|p| p.parent()).unwrap_or(c.parent());
+    for (e, deck, gt) in decks.iter().filter(|(d, ..)| *d == c.parent() || parents.get(*d).is_ok_and(|p| p.parent() == ship)) {
+    for (i, a) in deck.airlocks.iter().enumerate() {
+        let world = gt.transform_point(a.center + a.outward * 0.6);
+        let mut what = Vec::new();
+        for (o, d, ogt) in &decks {
+            if o == e || d.ground.is_none() {
+                continue;
+            }
+            let l = ogt.affine().inverse().transform_point3(world);
+            if d.floors.iter().any(|r| r.contains(l.xz())) {
+                what.push(format!("{o:?} up {:.2}", l.y - d.ground_y(l.xz())));
+            }
+        }
+        eprintln!("LOCKREPORT deck {e:?} (parent {:?}) #{i} open {} centre {:.1?} out {:.1?}: ground {:?}", parents.get(e).map(|p| p.parent()).ok(), a.open, a.center, a.outward, what);
+    }
     }
 }

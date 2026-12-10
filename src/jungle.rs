@@ -115,11 +115,20 @@ pub fn plant(commands: &mut Commands, fa: &FloraAssets, parent: Entity, ground: 
             if !keep(xz, n) {
                 continue;
             }
-            let ht = crate::planet::height(n);
-            if ht < 1.0 {
-                continue; // under water or on the beach
+            // Nothing grows on the beach or the bare rock (the odd
+            // boulder lies there).
+            let w = crate::planet::ground_weights(n);
+            if w.x > 0.45 || w.w > 0.55 || crate::planet::height(n) < 1.0 {
+                if h(3) > 0.97 && w.w > 0.55 {
+                    let s = 1.0 + h(16) * 2.5;
+                    let y = ground.height(xz);
+                    let up = ground.from_planet.transform_vector3(n).normalize();
+                    put(commands, &fa.rocks[(h(17) * 4.0) as usize % 4], &fa.rock_mat, Transform::from_xyz(xz.x, y + s * 0.2, xz.y).with_rotation(Quat::from_rotation_arc(Vec3::Y, up) * Quat::from_rotation_y(h(2) * 6.28)).with_scale(Vec3::new(s, s * 0.7, s * 1.2)));
+                    deck.circles.push((xz, s * 0.9));
+                }
+                continue;
             }
-            let g = grove(n);
+            let g = grove(n) * (1.0 - w.w);
             let y = ground.height(xz);
             let up = ground.from_planet.transform_vector3(n).normalize();
             let upright = Quat::from_rotation_arc(Vec3::Y, up);

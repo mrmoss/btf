@@ -46,6 +46,10 @@ pub struct ExplorerPlugin;
 impl Plugin for ExplorerPlugin {
     fn build(&self, app: &mut App) {
         if !crate::net::explore_requested() {
+            // (The test script works in a plain game too.)
+            if std::env::var_os("BTF_EXPLORE_SCRIPT").is_some() {
+                app.add_systems(Update, script.before(crate::player::PlayerSet));
+            }
             return;
         }
         app.init_resource::<Ex>()
