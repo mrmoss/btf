@@ -27,6 +27,7 @@ pub mod habitats;
 pub mod oruun;
 pub mod kit;
 pub mod plan;
+pub mod signs;
 pub mod silent;
 pub mod small;
 pub mod stations;

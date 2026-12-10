@@ -951,9 +951,12 @@ pub(crate) fn choose_anims(
         let Ok(mut want) = wants.get_mut(armature) else { continue };
         let Ok(owner) = parents.get(rig.person).map(|p| p.parent()) else { continue };
         // Speed over the deck, from how far the owner moved this frame.
-        let pos = transforms.get(owner).map(|t| t.translation).unwrap_or_default();
+        let (pos, up) = transforms.get(owner).map(|t| (t.translation, t.rotation * Vec3::Y)).unwrap_or((Vec3::ZERO, Vec3::Y));
         let prev = last.insert(owner, pos).unwrap_or(pos);
-        let mut raw = ((pos - prev).xz().length() / dt).min(12.0);
+        // (Over its own ground: another player out on a world stands along
+        // that world's up, not the universe's.)
+        let moved = pos - prev;
+        let mut raw = ((moved - up * moved.dot(up)).length() / dt).min(12.0);
         // (In the outfitter's studio you walk on the spot.)
         if controls.customize && player.contains(owner) {
             raw = controls.studio_speed;

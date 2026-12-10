@@ -521,10 +521,19 @@ fn debug_land(
     mut player: Single<(Entity, &mut Transform, &mut crate::player::Player), Without<crate::moon::Surface>>,
     mut index: ResMut<crate::moon::PatchIndex>,
     sites: Res<crate::sites::SitePlaces>,
+    zone: Query<Entity, With<crate::moon::MoonDeck>>,
 ) {
     let Some(w) = std::env::var("BTF_LAND").ok().and_then(|v| v.parse::<u8>().ok()) else { return };
     *done += 1;
     if *done != 5 {
+        return;
+    }
+    // (BTF_LAND=0 BTF_LAND_ZONE=1: on foot in the jungle moon's landing zone.)
+    if let (0, Some(_), Ok(z)) = (w, std::env::var_os("BTF_LAND_ZONE"), zone.single()) {
+        let (pe, ref mut tf, ref mut p) = *player;
+        p.mode = crate::player::Mode::Walking;
+        tf.translation = Vec3::new(20.0, 0.0, 20.0);
+        commands.entity(pe).insert(ChildOf(z));
         return;
     }
     let Some((e, _)) = surfaces.iter().find(|(_, s)| s.world == w) else { return };

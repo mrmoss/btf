@@ -281,11 +281,9 @@ fn fly_bullets(
         let seg = w1 - w0;
         let seg_len = seg.length().max(1e-4);
         let dir = seg / seg_len;
-        // (Another player's shot: it flies on until their game says it hit.)
-        if ghost {
-            tf.translation = p1;
-            continue;
-        }
+        // (Another player's shot strikes what it meets here too, but only
+        // for the look of it: sparks, scorch, blood and sound. Their game
+        // deals the damage, and says where it really hit.)
 
         // Creatures and other hit spheres.
         let mut hit: Option<(f32, Option<Entity>, Vec3)> = ray_spheres(w0, dir, seg_len, spheres.iter().filter(|s| parent.is_none() || !s.2).map(|s| (s.0, s.1)), b.shooter).map(|(o, t)| (t, Some(o), -dir));
@@ -342,10 +340,11 @@ fn fly_bullets(
                 }
                 commands.entity(e).despawn();
                 if let Some(Blast(r)) = blast {
-                    booms.0.push((at, *r, b.damage, b.shooter));
+                    // (A ghost's burst is only a fireball: power 0.)
+                    booms.0.push((at, *r, if ghost { 0.0 } else { b.damage }, b.shooter));
                 }
                 let bleeds = owner.is_some_and(|o| bleeders.contains(o));
-                if let Some(o) = owner {
+                if let Some(o) = owner.filter(|_| !ghost) {
                     damage.0.push((o, b.damage));
                     if let Some(s) = b.shooter {
                         attacks.0.push((o, s, b.damage));
@@ -466,7 +465,22 @@ fn age_splats(mut commands: Commands, time: Res<Time>, a: Option<Res<BulletAsset
 
 /// Another player's shot hit here (world space, out in space): the flare
 /// and sparks it made in their game.
-pub fn remote_impact(commands: &mut Commands, a: &BulletAssets, at: Vec3, n: Vec3, heavy: bool, mat: Option<Handle<StandardMaterial>>) {
+pub fn remote_impact(commands: &mut Commands, a: &BulletAssets, at: Vec3, n: Vec3, heavy: bool, mat: Option<Handle<StandardMaterial>>, indoors: bool, sfx: &mut SfxQueue) {
+    if indoors {
+        // (Aboard: a few small sparks and the ring of metal, as here.)
+        sfx.play(Sfx::Metal, at, if heavy { 1.6 } else { 0.7 });
+        for k in 0..6 {
+            let j = Vec3::new((k as f32 * 2.3).sin(), (k as f32 * 1.7).cos(), (k as f32 * 3.1).sin()) * 0.5;
+            commands.spawn((
+                Droplet { vel: (n + j) * 6.0, life: 0.25 },
+                Mesh3d(a.drop.clone()),
+                MeshMaterial3d(a.spark.clone()),
+                Transform::from_translation(at).with_scale(Vec3::splat(if heavy { 0.15 } else { 0.02 })),
+                NotShadowCaster,
+            ));
+        }
+        return;
+    }
     let m = mat.unwrap_or_else(|| a.spark.clone());
     let size = if heavy { 3.2 } else { 1.8 };
     commands.spawn((

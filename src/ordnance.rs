@@ -38,10 +38,20 @@ struct Armory {
 }
 
 #[derive(Component)]
-struct Bomb {
-    vel: Vec3,
+pub(crate) struct Bomb {
+    pub(crate) vel: Vec3,
     life: f32,
-    owner: Entity,
+    pub(crate) owner: Entity,
+}
+
+/// Another player's bomb: it falls and bursts here, but does no harm (their
+/// game deals that).
+#[derive(Component)]
+pub(crate) struct GhostBomb;
+
+/// Drops a copy of another player's bomb.
+pub(crate) fn ghost_bomb(commands: &mut Commands, oa: &OrdnanceAssets, at: Vec3, vel: Vec3, rot: Quat, owner: Entity) {
+    commands.spawn((Bomb { vel, life: 25.0, owner }, GhostBomb, Mesh3d(oa.bomb.clone()), MeshMaterial3d(oa.bomb_mat.clone()), Transform::from_translation(at).with_rotation(rot)));
 }
 
 #[derive(Component)]
@@ -65,7 +75,7 @@ struct SpinalMuzzle;
 struct FreighterGun;
 
 #[derive(Resource)]
-struct OrdnanceAssets {
+pub(crate) struct OrdnanceAssets {
     bomb: Handle<Mesh>,
     bomb_mat: Handle<StandardMaterial>,
     ball: Handle<Mesh>,
@@ -258,13 +268,13 @@ fn fly_bombs(
     mut commands: Commands,
     time: Res<Time>,
     mut booms: ResMut<Explosions>,
-    mut bombs: Query<(Entity, &mut Bomb, &mut Transform)>,
+    mut bombs: Query<(Entity, &mut Bomb, &mut Transform, Has<GhostBomb>)>,
     colliders: Query<(&Collider, &GlobalTransform)>,
     spheres: Query<(&HitSphere, &GlobalTransform)>,
     surfaces: Query<&GlobalTransform, With<crate::moon::Surface>>,
 ) {
     let dt = time.delta_secs();
-    for (e, mut b, mut tf) in &mut bombs {
+    for (e, mut b, mut tf, ghost) in &mut bombs {
         b.life -= dt;
         // Gravity, near a world.
         for sgt in &surfaces {
@@ -280,7 +290,7 @@ fn fly_bombs(
             || spheres.iter().any(|(s, gt)| gt.translation().distance(p) < s.radius + 0.6);
         if hit {
             commands.entity(e).despawn();
-            booms.0.push((p, 28.0, 60.0, Some(b.owner)));
+            booms.0.push((p, 28.0, if ghost { 0.0 } else { 60.0 }, Some(b.owner)));
         }
     }
 }
@@ -316,6 +326,10 @@ fn explode(
         let in_space = source.is_some_and(|s| ships.contains(s));
         if !in_space {
             sfx.play(Sfx::Cannon, at, 2.0 + radius * 0.15);
+        }
+        // (Another player's burst: their game deals its damage.)
+        if power <= 0.0 {
+            continue;
         }
         // Area damage, once per creature.
         let mut struck: Vec<Entity> = Vec::new();

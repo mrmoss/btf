@@ -1262,6 +1262,17 @@ fn lay_level(b: &mut Builder, env: &Env, li: usize, out: &mut Built, glows: &mut
             if env.kit.doors == Doors::Blast {
                 blast_frame(b, env.kit, Vec3::new(0.0, 0.0, zb), true, dw);
             }
+            // Over a door into a hall, on the side you come from, its sign
+            // (only over a plain door: an arch rises too high to have wall
+            // over it).
+            let y = if env.kit.doors == Doors::Blast { 2.62 } else { 2.48 };
+            if env.kit.doors != Doors::Arch && y + 0.26 < lv.h {
+                for (seg, out) in [(lv.segs.get(i), Vec3::NEG_Z), (i.checked_sub(1).and_then(|j| lv.segs.get(j)), Vec3::Z)] {
+                    if let Some((_, Seg::Hall(r))) = seg {
+                        super::signs::sign(b, env, r.kind, Vec3::new(0.0, y, zb), out);
+                    }
+                }
+            }
         }
         let deck_mouth = i == 0 && matches!(lv.segs.first(), Some((_, Seg::Hall(r))) if r.kind == Kind::FlightDeck);
         if deck_mouth {
@@ -1378,6 +1389,13 @@ fn spine(b: &mut Builder, env: &Env, li: usize, za: f32, zb: f32, port: &[crate:
                 cdoors.push((s, dz));
                 openings.push(door_for(kit, dz - dhalf(kit), dz + dhalf(kit)));
                 geo.doors.push(Vec2::new(s * cw, dz));
+                // A sign beside it, on the corridor side, at eye height.
+                let (size, eye) = if kit.race == crate::fleet::kit::Race::Ancient { (1.1, 2.8) } else { (0.42, 1.6) };
+                let off = dhalf(kit) + 0.3 + size * 0.5;
+                let along = if dz + off + size * 0.5 < z1 - 0.1 { Some(dz + off) } else if dz - off - size * 0.5 > z0 + 0.1 { Some(dz - off) } else { None };
+                if let Some(sz) = along {
+                    super::signs::sign(b, env, rm.kind, Vec3::new(s * cw, eye, sz), Vec3::X * -s);
+                }
                 if kit.doors == Doors::Blast {
                     blast_frame(b, kit, Vec3::new(s * cw, 0.0, dz), false, 0.6);
                 }
@@ -1393,6 +1411,10 @@ fn spine(b: &mut Builder, env: &Env, li: usize, za: f32, zb: f32, port: &[crate:
             if rm.lock != 0 {
                 ops.push(airlock(lock_z - 0.7, lock_z + 0.7, s));
                 geo.doors.push(Vec2::new(s * outer, lock_z));
+                // The airlock's sign, inside, beside it.
+                if lock_z + 1.45 < z1 - 0.1 {
+                    super::signs::sign(b, env, Kind::Airlock, Vec3::new(s * outer, 1.6, lock_z + 1.2), Vec3::X * -s);
+                }
             }
             if rm.link > 0.0 {
                 ops.push(passage_door(kit, lock_z - 0.6, lock_z + 0.6));

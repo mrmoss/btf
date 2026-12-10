@@ -2233,11 +2233,20 @@ pub(crate) fn remote_beam(commands: &mut Commands, aa: &ArmsAssets, mat: Handle<
 /// A shot another player fired: seen, harmless (their side deals the
 /// damage).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn remote_shot(commands: &mut Commands, mat: Handle<StandardMaterial>, bullets: &BulletAssets, from: Vec3, rel: Vec3, carrier: Vec3, scale: Vec3, streak: f32, heavy: bool, shooter: Option<Entity>) -> Entity {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn remote_shot(commands: &mut Commands, mat: Handle<StandardMaterial>, bullets: &BulletAssets, from: Vec3, rel: Vec3, carrier: Vec3, scale: Vec3, streak: f32, heavy: bool, shooter: Option<Entity>, blast: f32) -> Entity {
     let speed = rel.length();
     let dir = rel.normalize_or(Vec3::NEG_Z);
     let b = fire_carried(commands, bullets, None, from, rel, carrier, 0.0, shooter, heavy);
-    commands.entity(b).insert((MeshMaterial3d(mat), Transform::from_translation(from).looking_to(dir, if dir.y.abs() > 0.9 { Vec3::X } else { Vec3::Y }).with_scale(scale), Tracer(scale, streak, speed), crate::projectile::Ghost));
+    let mut ec = commands.entity(b);
+    ec.insert((MeshMaterial3d(mat), Transform::from_translation(from).looking_to(dir, if dir.y.abs() > 0.9 { Vec3::X } else { Vec3::Y }).with_scale(scale), crate::projectile::Ghost));
+    // (A negative streak: not drawn as a fleet tracer in their game either.)
+    if streak >= 0.0 {
+        ec.insert(Tracer(scale, streak, speed));
+    }
+    if blast > 0.0 {
+        ec.insert(crate::projectile::Blast(blast));
+    }
     b
 }
 

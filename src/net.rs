@@ -34,7 +34,7 @@ use crate::{
 
 pub const PORT: u16 = 47800;
 const MAGIC: [u8; 3] = *b"BTF";
-const VERSION: u8 = 4;
+const VERSION: u8 = 5;
 /// Sends a second.
 const RATE: f32 = 20.0;
 /// Seconds of silence before a player is taken as gone.
@@ -159,7 +159,7 @@ const K_SHIP: u8 = 4;
 pub(crate) const K_SHOT: u8 = 5;
 pub(crate) const K_BEAM: u8 = 6;
 const K_BYE: u8 = 7;
-const K_HIT: u8 = 8;
+pub(crate) const K_HIT: u8 = 8;
 
 pub(crate) struct W(pub(crate) Vec<u8>);
 
@@ -298,6 +298,8 @@ pub struct Remote {
     /// Where it's going (in its anchor's frame), which way it faces.
     goal: Vec3,
     yaw: f32,
+    /// Its whole turn in the universe (used out of any ship).
+    turn: Quat,
     seen: f32,
     seated: bool,
     /// Helmet on.
@@ -370,7 +372,6 @@ fn receive(
     mut ships: Query<(&mut Transform, &mut Ship, Option<&ChildOf>), Without<Remote>>,
     (kids, decks, is_ship, parents): (Query<&Children>, Query<(), With<Deck>>, Query<(), With<Ship>>, Query<&ChildOf, Without<Ship>>),
     mut ports: Query<(Entity, &mut crate::docking::DockingPort, &GlobalTransform)>,
-    shots: Query<(Entity, &RemoteShot, &crate::projectile::Bullet, &MeshMaterial3d<StandardMaterial>)>,
     mut remotes: Query<(Entity, &mut Remote)>,
     (player, mut inbox): (Query<(&Player, &ChildOf)>, ResMut<Inbox>),
 ) {
@@ -464,6 +465,7 @@ fn receive(
                 let (Some(id), Some(ship), Some(deck), Some(pos), Some(yaw), Some(flags)) = (r.u8(), r.u32(), r.u8(), r.v3(), r.f32(), r.u8()) else { continue };
                 let Some(look) = read_look(&mut r) else { continue };
                 let Some(mimic) = read_mimic(&mut r, flags & 1 != 0) else { continue };
+                let Some(turn) = r.q() else { continue };
                 let (seated, suited) = (flags & 1 != 0, flags & 2 != 0);
                 if id == net.me || made.contains(&id) {
                     continue;
@@ -473,6 +475,7 @@ fn receive(
                 if let Some((e, mut rm)) = remotes.iter_mut().find(|(_, r)| r.id == id) {
                     rm.goal = if ship == 0 { pos - origin.0 } else { pos };
                     rm.yaw = yaw;
+                    rm.turn = turn;
                     rm.seen = t;
                     rm.seated = seated;
                     rm.suited = suited;
@@ -490,7 +493,7 @@ fn receive(
                 info!("net: player {} appears on {:?} at {at:.1?}", id + 1, (ship, deck));
                 made.push(id);
                 let who = spawn_avatar(&mut commands, &mut meshes, &mut materials, parent, at, yaw, look, seed.0);
-                commands.entity(who).insert((Remote { id, anchor: (ship, deck), goal: at, yaw, seen: t, seated, suited, look, shown: false }, mimic));
+                commands.entity(who).insert((Remote { id, anchor: (ship, deck), goal: at, yaw, turn, seen: t, seated, suited, look, shown: false }, mimic));
             }
             K_SHIP => {
                 let (Some(_id), Some(h), Some(pos), Some(rot), Some(vel), Some(ang), Some(thrust), Some(turn), Some(flags), Some(owner_at), Some(hold_at), Some(hold_rot)) = (r.u8(), r.u32(), r.v3(), r.q(), r.v3(), r.v3(), r.v3(), r.v3(), r.u8(), r.v3(), r.v3(), r.q()) else { continue };
@@ -557,39 +560,16 @@ fn receive(
                 commands.entity(*e).insert(RemoteDriven { thrust, turn, braking: flags & 4 != 0, dampers: flags & 2 != 0, heard: t });
             }
             K_SHOT => {
-                let (Some(pid), Some(h), Some(sid), Some(from_u), Some(rel), Some(carrier), Some(scale), Some(streak), Some(glow), Some(heavy)) = (r.u8(), r.u32(), r.u16(), r.v3(), r.v3(), r.v3(), r.v3(), r.f32(), r.v3(), r.u8()) else { continue };
+                let (Some(pid), Some(h), Some(sid), Some(from_u), Some(rel), Some(carrier), Some(scale), Some(streak), Some(glow), Some(heavy), Some(blast)) = (r.u8(), r.u32(), r.u16(), r.v3(), r.v3(), r.v3(), r.v3(), r.f32(), r.v3(), r.u8(), r.f32()) else { continue };
                 if let (Some(aa), Some(b)) = (&aa, &bullets) {
                     // (Their ship is the shooter: a ghost passes through it, and anything.)
                     let shooter = by_hash.get(&h).map(|(e, _)| *e);
                     // (The very colour it is in their game.)
                     let mat = arms::glow_mat(aa, &mut materials, glow);
-                    let e = arms::remote_shot(&mut commands, mat, b, from_u - origin.0, rel, carrier, scale, streak, heavy != 0, shooter);
+                    let e = arms::remote_shot(&mut commands, mat, b, from_u - origin.0, rel, carrier, scale, streak, heavy != 0, shooter, blast);
                     commands.entity(e).insert(RemoteShot(pid, sid));
                 }
             }
-            K_HIT => {
-                // Their shot hit something in their game: ours stops there, with its flare.
-                let (Some(pid), Some(sid), Some(at), Some(n)) = (r.u8(), r.u16(), r.v3(), r.v3()) else { continue };
-                if pid == net.me {
-                    continue;
-                }
-                if std::env::var_os("BTF_NETLOG").is_some() {
-                    info!("net: their shot {sid} hit at {}", at - origin.0);
-                }
-                let mut heavy = false;
-                let mut mat = None;
-                for (e, rs, b, m) in &shots {
-                    if rs.0 == pid && rs.1 == sid {
-                        heavy = b.heavy;
-                        mat = Some(m.0.clone());
-                        commands.entity(e).try_despawn();
-                    }
-                }
-                if let Some(b) = &bullets {
-                    crate::projectile::remote_impact(&mut commands, b, at - origin.0, n, heavy, mat);
-                }
-            }
-
             K_BYE => {
                 let Some(id) = r.u8() else { continue };
                 for (e, rm) in &remotes {
@@ -802,7 +782,8 @@ fn avatars(
         } else {
             tf.translation = tf.translation.lerp(goal, k);
         }
-        tf.rotation = tf.rotation.slerp(Quat::from_rotation_y(rm.yaw), k);
+        let want = if rm.anchor.0 == 0 { rm.turn } else { Quat::from_rotation_y(rm.yaw) };
+        tf.rotation = tf.rotation.slerp(want, k);
         // Not until their real body is dressed; then helmet on or off, as theirs is.
         if !rm.shown && children.iter_descendants(e).any(|d| dressed.contains(d)) {
             rm.shown = true;
@@ -867,6 +848,11 @@ fn send(
     let flags = (p.mode == Mode::Piloting) as u8 | (*crate::player::SUITED.lock().unwrap() as u8) << 1;
     let w = write_look(W::new(K_STATE).u8(net.me).u32(hash).u8(di).v3(pos).f32(p.body_yaw).u8(flags), *body, &look);
     let w = write_mimic(w, &crate::player::Mimic::of(p, &gear, status.player_dead_t > 0.0));
+    // (Out of any ship, on a world's ground say, the body's whole turn in
+    // the universe: which way is up there, and which way it faces. The yaw
+    // alone is in the ground patch's own frame.)
+    let frame = frames.get(deck).map(|g| g.rotation()).unwrap_or_default();
+    let w = w.q(frame * Quat::from_rotation_y(p.body_yaw));
     net.send_all(&w.0, None);
     // And the ship we're flying.
     if let Some((f, (v, gt, sh, _))) = flying.and_then(|f| ships.get(f).ok().map(|s| (f, s))) {

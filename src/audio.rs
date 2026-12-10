@@ -21,7 +21,7 @@ impl Plugin for SfxPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SfxQueue>()
             .add_systems(Startup, build_sounds)
-            .add_systems(PostUpdate, (play_queue, engine_hum));
+            .add_systems(PostUpdate, (play_queue.in_set(SfxPlay), engine_hum));
     }
 }
 
@@ -70,6 +70,23 @@ pub enum Sfx {
     /// Your hull striking something: a crunch and a long groan of metal.
     Crash,
 }
+
+impl Sfx {
+    /// Every sound, in order (a sound's number on the network is its place here).
+    pub const ALL: [Sfx; 28] = [
+        Sfx::Pistol, Sfx::Carbine, Sfx::Cannon, Sfx::Roar, Sfx::Bite, Sfx::Flesh, Sfx::Metal, Sfx::Door, Sfx::Clamp, Sfx::Beep,
+        Sfx::Gate, Sfx::Pickup, Sfx::Hurt, Sfx::Hiss, Sfx::Laser, Sfx::Needle, Sfx::Keen, Sfx::Plasma, Sfx::Arc, Sfx::Driver,
+        Sfx::Missile, Sfx::Burst, Sfx::Mine, Sfx::Cut, Sfx::Hush, Sfx::Rail, Sfx::Hull, Sfx::Crash,
+    ];
+
+    pub fn code(self) -> u8 {
+        Self::ALL.iter().position(|s| *s == self).unwrap_or(0) as u8
+    }
+}
+
+/// Where queued sounds are played (anything adding to the queue goes before).
+#[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
+pub struct SfxPlay;
 
 /// Fire-and-forget sound requests: (kind, world position, volume).
 #[derive(Resource, Default)]

@@ -15,7 +15,7 @@ use bevy::prelude::*;
 
 use crate::combat::{DamageQueue, DamageSet, Health, HitSphere, HullSphere};
 use crate::fleet::arms::{self, Arms, Beam, Tracer};
-use crate::net::{deck_index, deck_of, name_hash, now, Inbox, Net, RemoteShot, Role, K_BEAM, K_SHOT, R, W};
+use crate::net::{deck_index, deck_of, name_hash, now, Inbox, Net, RemoteShot, Role, K_BEAM, K_HIT, K_SHOT, R, W};
 use crate::player::Player;
 use crate::ship::{Deck, Ship, Vessel};
 
@@ -40,13 +40,17 @@ impl Plugin for NetSyncPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Movers>()
             .init_resource::<Incoming>()
-            .add_systems(Update, (key_movers, hear_fx, hear_ships, hear_movers, hear_damage).chain().after(crate::net::NetReceive).before(crate::ship::ShipSim))
+            .add_systems(Update, (key_movers, hear_fx, hear_hits, hear_ships, hear_movers, hear_damage).chain().after(crate::net::NetReceive).before(crate::ship::ShipSim))
             .add_systems(Update, fly_puppet_drones.after(hear_ships))
-            .add_systems(PostUpdate, (tell_ship_fx, tell_gear, tell_movers).after(arms::ArmsFx))
+            .add_systems(PostUpdate, (tell_ship_fx, tell_gear, tell_movers, tell_bombs).after(arms::ArmsFx))
+            .add_systems(PostUpdate, tell_sounds.after(arms::ArmsFx).before(crate::audio::SfxPlay))
             .add_systems(PostUpdate, pass_damage.in_set(NetDamage).after(arms::ArmsFx).before(DamageSet))
             .add_systems(PostUpdate, place_puppets.before(bevy::transform::TransformSystems::Propagate));
     }
 }
+
+const K_BOMB: u8 = 16;
+const K_SFX: u8 = 17;
 
 /// Where damage is passed between games (before anything shields it).
 #[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
@@ -104,7 +108,7 @@ fn tell_ship_fx(
     mats: Res<Assets<StandardMaterial>>,
     (player, is_ship, parents): (Query<(Entity, &Player, &ChildOf)>, Query<(), With<Ship>>, Query<&ChildOf>),
     ships: Query<(Entity, &Vessel, &Ship, Option<&Arms>)>,
-    shots: Query<(Entity, &crate::projectile::Bullet, &Transform, &Tracer, &MeshMaterial3d<StandardMaterial>), (Added<Tracer>, Without<crate::projectile::Ghost>)>,
+    shots: Query<(Entity, &crate::projectile::Bullet, &Transform, Option<&Tracer>, &MeshMaterial3d<StandardMaterial>, Option<&crate::projectile::Blast>), (Added<crate::projectile::Bullet>, Without<crate::projectile::Ghost>, Without<ChildOf>)>,
     beams: Query<(Entity, &Beam, Option<&NetBeam>, Option<&arms::BeamLook>, &MeshMaterial3d<StandardMaterial>)>,
     drones: Query<(Entity, &arms::Drone, Option<&NetDrone>)>,
     (mut next, mut ids): (Local<f32>, Local<u16>),
@@ -114,13 +118,15 @@ fn tell_ship_fx(
     }
     let mine = ours(flown(&player, &is_ship, &parents), ships.iter().filter_map(|(e, _, _, a)| a.map(|a| (e, a))));
     let hash = |e: Entity| ships.get(e).map(|s| name_hash(s.1.name)).unwrap_or(0);
-    for (e, b, tf, tr, m) in &shots {
+    for (e, b, tf, tr, m, blast) in &shots {
         let Some(s) = b.shooter.filter(|s| mine.contains(s)) else { continue };
+        // (Shots drawn as fleet tracers say how; the rest, their size as is.)
+        let (scale, streak) = tr.map(|t| (t.0, t.1)).unwrap_or((tf.scale, -1.0));
         let carrier = ships.get(s).map(|x| x.2.vel).unwrap_or_default();
         net.next_shot = net.next_shot.wrapping_add(1);
         let id = net.next_shot;
         commands.entity(e).insert(crate::projectile::NetShot(id));
-        let w = W::new(K_SHOT).u8(net.me).u32(hash(s)).u16(id).v3(tf.translation + origin.0).v3(b.vel - carrier).v3(carrier).v3(tr.0).f32(tr.1).v3(arms::glow_of(&mats, &m.0)).u8(b.heavy as u8);
+        let w = W::new(K_SHOT).u8(net.me).u32(hash(s)).u16(id).v3(tf.translation + origin.0).v3(b.vel - carrier).v3(carrier).v3(scale).f32(streak).v3(arms::glow_of(&mats, &m.0)).u8(b.heavy as u8).f32(blast.map(|b| b.0).unwrap_or(0.0));
         net.send_all(&w.0, None);
     }
     // New beams: from where, which way, how long, what colour.
@@ -327,7 +333,7 @@ fn tell_gear(
     vessels: Query<&Vessel>,
     gts: Query<&GlobalTransform>,
     shots: Query<(Entity, &crate::projectile::Bullet, &Transform, Option<&ChildOf>), (Added<crate::projectile::Bullet>, Without<crate::projectile::Ghost>)>,
-    keyed: Query<(), With<NetKey>>,
+    keyed: Query<&NetKey>,
 ) {
     if !net.live() {
         return;
@@ -349,11 +355,12 @@ fn tell_gear(
     };
     for (e, b, tf, parent) in &shots {
         // (The host's movers shoot too: traffic out in the open.)
-        if net.role == Role::Host && parent.is_none() && b.shooter.is_some_and(|s| keyed.contains(s)) {
+        if let (Role::Host, None, Some(key)) = (net.role, parent, b.shooter.and_then(|s| keyed.get(s).ok())) {
             net.next_shot = net.next_shot.wrapping_add(1);
             let id = net.next_shot;
             commands.entity(e).insert(crate::projectile::NetShot(id));
-            net.send_all(&W::new(K_PFIRE).u8(net.me).u16(id).u32(0).u8(0).v3(tf.translation + origin.0).v3(b.vel).u8(5).0, None);
+            // (The shooter's mover number where a ship's name would go.)
+            net.send_all(&W::new(K_PFIRE).u8(net.me).u16(id).u32(key.0).u8(0).v3(tf.translation + origin.0).v3(b.vel).u8(5).0, None);
             continue;
         }
         if b.shooter != Some(pe) {
@@ -382,6 +389,7 @@ fn hear_fx(
     mut sfx: ResMut<crate::audio::SfxQueue>,
     vessels: Query<(Entity, &Vessel)>,
     (kids, decks, gts): (Query<&Children>, Query<(), With<Deck>>, Query<&GlobalTransform>),
+    movers: Res<Movers>,
 ) {
     let (Some(bullets), Some(fx)) = (bullets, fx) else { return };
     let place = |h: u32, di: u8| -> Option<Option<Entity>> {
@@ -399,10 +407,17 @@ fn hear_fx(
                 if pid == net.me {
                     continue;
                 }
-                let Some(deck) = place(h, di) else { continue };
+                // (A traffic ship's shot: out in the open, and it passes
+                // out of its own gun.)
+                let (deck, shooter) = if item == 5 {
+                    (None, movers.0.get(&h).copied())
+                } else {
+                    let Some(deck) = place(h, di) else { continue };
+                    (deck, None)
+                };
                 let at = if deck.is_none() { pos - origin.0 } else { pos };
                 let relic = item == 4;
-                let e = crate::projectile::fire(&mut commands, &bullets, deck, at, vel, 0.0, None, relic);
+                let e = crate::projectile::fire(&mut commands, &bullets, deck, at, vel, 0.0, shooter, relic);
                 commands.entity(e).insert((crate::projectile::Ghost, RemoteShot(pid, sid)));
                 let world = match deck {
                     Some(d) => gts.get(d).map(|g| g.transform_point(at)).unwrap_or(at),
@@ -727,5 +742,108 @@ fn hear_damage(
         if let Some(e) = target {
             incoming.0.push((e, amount));
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Where their shots ended, their bombs, and the sounds of their ships.
+
+/// Their shot hit something in their game: our copy, if it's still flying
+/// (it hasn't struck anything here), stops there with the flash it made.
+/// Their bombs fall here too, and what their ships sound like aboard.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn hear_hits(
+    mut commands: Commands,
+    inbox: Res<Inbox>,
+    net: Res<Net>,
+    origin: Res<crate::origin::Origin>,
+    (bullets, oa): (Option<Res<crate::projectile::BulletAssets>>, Option<Res<crate::ordnance::OrdnanceAssets>>),
+    mut sfx: ResMut<crate::audio::SfxQueue>,
+    mut booms: ResMut<crate::ordnance::Explosions>,
+    shots: Query<(Entity, &RemoteShot, &crate::projectile::Bullet, &MeshMaterial3d<StandardMaterial>, Option<&ChildOf>, Option<&crate::projectile::Blast>)>,
+    vessels: Query<(Entity, &Vessel, &GlobalTransform)>,
+) {
+    let ship = |h: u32| vessels.iter().find(|(_, v, _)| name_hash(v.name) == h).map(|(e, _, g)| (e, *g));
+    for (kind, bytes) in &inbox.0 {
+        let Some((_, mut r)) = R::open(bytes) else { continue };
+        match *kind {
+            K_HIT => {
+                let (Some(pid), Some(sid), Some(at), Some(n)) = (r.u8(), r.u16(), r.v3(), r.v3()) else { continue };
+                if pid == net.me {
+                    continue;
+                }
+                let at = at - origin.0;
+                for (e, rs, b, m, deck, blast) in &shots {
+                    if rs.0 != pid || rs.1 != sid {
+                        continue;
+                    }
+                    commands.entity(e).try_despawn();
+                    if let Some(blast) = blast {
+                        booms.0.push((at, blast.0, 0.0, b.shooter));
+                    } else if let Some(a) = &bullets {
+                        crate::projectile::remote_impact(&mut commands, a, at, n, b.heavy, Some(m.0.clone()), deck.is_some(), &mut sfx);
+                    }
+                }
+            }
+            K_BOMB => {
+                let (Some(pid), Some(h), Some(at), Some(vel), Some(rot)) = (r.u8(), r.u32(), r.v3(), r.v3(), r.q()) else { continue };
+                if pid == net.me {
+                    continue;
+                }
+                let (Some(oa), Some((owner, _))) = (&oa, ship(h)) else { continue };
+                crate::ordnance::ghost_bomb(&mut commands, oa, at - origin.0, vel, rot, owner);
+            }
+            K_SFX => {
+                let (Some(pid), Some(h), Some(code), Some(at), Some(vol)) = (r.u8(), r.u32(), r.u8(), r.v3(), r.f32()) else { continue };
+                if pid == net.me {
+                    continue;
+                }
+                let (Some(s), Some((e, g))) = (crate::audio::Sfx::ALL.get(code as usize), ship(h)) else { continue };
+                sfx.play_on(*s, g.transform_point(at), vol, e);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Bombs dropped from the ship we fly.
+#[allow(clippy::type_complexity)]
+fn tell_bombs(
+    net: Res<Net>,
+    origin: Res<crate::origin::Origin>,
+    bombs: Query<(&crate::ordnance::Bomb, &Transform), (Added<crate::ordnance::Bomb>, Without<crate::ordnance::GhostBomb>)>,
+    vessels: Query<&Vessel>,
+) {
+    if !net.live() {
+        return;
+    }
+    for (b, tf) in &bombs {
+        let Ok(v) = vessels.get(b.owner) else { continue };
+        net.send_all(&W::new(K_BOMB).u8(net.me).u32(name_hash(v.name)).v3(tf.translation + origin.0).v3(b.vel).q(tf.rotation).0, None);
+    }
+}
+
+/// What our ships sound like aboard (guns, launchers, bays), for anyone
+/// riding along in theirs. (Hits aren't sent: each game rings its own hull.)
+#[allow(clippy::type_complexity)]
+fn tell_sounds(
+    net: Res<Net>,
+    sfx: Res<crate::audio::SfxQueue>,
+    (player, is_ship, parents): (Query<(Entity, &Player, &ChildOf)>, Query<(), With<Ship>>, Query<&ChildOf>),
+    ships: Query<(Entity, &Vessel, &GlobalTransform, Option<&Arms>), With<Ship>>,
+) {
+    use crate::audio::Sfx;
+    if !net.live() || sfx.1.is_empty() {
+        return;
+    }
+    let mine = ours(flown(&player, &is_ship, &parents), ships.iter().filter_map(|(e, _, _, a)| a.map(|a| (e, a))));
+    for (s, at, vol, on) in &sfx.1 {
+        if matches!(s, Sfx::Hull | Sfx::Crash) {
+            continue;
+        }
+        let Some(ship) = crate::player::vessel_of(*on, &is_ship, &parents).filter(|v| mine.contains(v)) else { continue };
+        let Ok((_, v, g, _)) = ships.get(ship) else { continue };
+        let local = g.affine().inverse().transform_point3(*at);
+        net.send_all(&W::new(K_SFX).u8(net.me).u32(name_hash(v.name)).u8(s.code()).v3(local).f32(*vol).0, None);
     }
 }

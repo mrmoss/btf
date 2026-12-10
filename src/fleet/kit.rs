@@ -141,6 +141,8 @@ pub(crate) struct FleetAssets {
     /// Work-light beams, faint and additive: warm, the Ancients' teal, the
     /// Silent's green.
     pub beams: [[Handle<StandardMaterial>; 4]; 3],
+    /// Door signs' pictures (see `signs`), lit.
+    pub signs: Handle<StandardMaterial>,
 }
 
 impl FleetAssets {
@@ -621,5 +623,6 @@ pub(crate) fn load(assets: &AssetServer, materials: &mut Assets<StandardMaterial
             })
         }),
         kits: vec![human, tessari, vorr, ixil, oruun, ancient, silent],
+        signs: materials.add(StandardMaterial { base_color: Color::srgb(0.9, 0.9, 0.9), base_color_texture: Some(images.add(super::signs::atlas())), unlit: true, ..default() }),
     }
 }
