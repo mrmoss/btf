@@ -106,7 +106,7 @@ More switches:
   BTF_SCALE=<percent> render scale
 
 Settings: ~/.config/btf/settings.txt (ESC in game). Crash details: ~/.config/btf/crash.log.
-In game: ESC menu and settings, F11 fullscreen, H hides the help.
+In game: ESC menu and settings, F11 fullscreen, F6-F9 go to a world, H hides the help.
 ";
 
 /// Command-line options become their BTF_* environment variables, which the
@@ -172,11 +172,21 @@ fn main() {
     std::panic::set_hook(Box::new(move |info| {
         if let Some(p) = settings::crash_log() {
             let gpu = settings::GPU_NAME.get().cloned().unwrap_or_else(|| "(not chosen yet: the crash was starting the renderer)".into());
-            let text = format!("BTF crashed.\nGPU: {gpu}\nsafe mode: {}\n{info}\n\n{}\n", settings::safe_mode(), std::backtrace::Backtrace::force_capture());
-            if let Some(d) = p.parent() {
-                let _ = std::fs::create_dir_all(d);
+            // The first panic is the cause; a failing GPU sets off more in
+            // other systems, which are only noted after it.
+            static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+            if FIRST.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                let text = format!("BTF crashed.\nGPU: {gpu}\nsafe mode: {}\n{info}\n\n{}\n", settings::safe_mode(), std::backtrace::Backtrace::force_capture());
+                if let Some(d) = p.parent() {
+                    let _ = std::fs::create_dir_all(d);
+                }
+                let _ = std::fs::write(&p, text);
+            } else {
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&p) {
+                    let _ = writeln!(f, "\n(then, after it:) {info}");
+                }
             }
-            let _ = std::fs::write(&p, text);
             eprintln!("(crash details written to {})", p.display());
         }
         default_hook(info);

@@ -23,7 +23,7 @@ pub struct WorldsPlugin;
 
 impl Plugin for WorldsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (dress_patches, debug_land, debug_cave, debug_hover));
+        app.add_systems(Update, (dress_patches, debug_land, debug_cave, debug_hover, world_keys));
     }
 }
 
@@ -545,23 +545,50 @@ fn debug_land(
         return;
     }
     // (BTF_LAND=0 BTF_LAND_ZONE=1: on foot in the jungle moon's landing zone.)
-    if let (0, Some(_), Ok(z)) = (w, std::env::var_os("BTF_LAND_ZONE"), zone.single()) {
-        let (pe, ref mut tf, ref mut p) = *player;
+    let zone = zone.single().ok().filter(|_| w == 0 && std::env::var_os("BTF_LAND_ZONE").is_some());
+    let n = near_site(&sites, w).unwrap_or_else(hover_dir);
+    set_down(&mut commands, &surfaces, &mut player, &mut index, &sites, zone, w, n, near_site(&sites, w).is_some());
+}
+
+/// Where the hover and landing tests go: BTF_HOVER_DIR=x,y,z, else a
+/// default spot.
+fn hover_dir() -> Vec3 {
+    std::env::var("BTF_HOVER_DIR").ok().map(|v| v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|n| n.len() == 3).map(|n| Vec3::new(n[0], n[1], n[2])).unwrap_or(Vec3::new(0.3, 1.0, 0.2)).normalize()
+}
+
+/// Puts you on foot on world `w`, where direction `n` (planet-local) meets
+/// the ground, or in `zone` (the jungle moon's landing zone) if given;
+/// `face_site`: turned toward the world's set piece.
+#[allow(clippy::too_many_arguments)]
+fn set_down(
+    commands: &mut Commands,
+    surfaces: &Query<(Entity, &crate::moon::Surface)>,
+    player: &mut Single<(Entity, &mut Transform, &mut crate::player::Player), Without<crate::moon::Surface>>,
+    index: &mut crate::moon::PatchIndex,
+    sites: &crate::sites::SitePlaces,
+    zone: Option<Entity>,
+    w: u8,
+    n: Vec3,
+    face_site: bool,
+) {
+    if let Some(z) = zone {
+        let (pe, ref mut tf, ref mut p) = **player;
         p.mode = crate::player::Mode::Walking;
         tf.translation = Vec3::new(20.0, 0.0, 20.0);
+        tf.rotation = Quat::IDENTITY;
         commands.entity(pe).insert(ChildOf(z));
         return;
     }
     let Some((e, _)) = surfaces.iter().find(|(_, s)| s.world == w) else { return };
-    let n = near_site(&sites, w).unwrap_or_else(|| std::env::var("BTF_HOVER_DIR").ok().map(|v| v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|n| n.len() == 3).map(|n| Vec3::new(n[0], n[1], n[2])).unwrap_or(Vec3::new(0.3, 1.0, 0.2)).normalize());
-    let (patch, ptf, _) = crate::moon::patch_at(&mut commands, &mut index, e, w, n * base(w));
-    let (pe, ref mut tf, ref mut p) = *player;
+    let (patch, ptf, _) = crate::moon::patch_at(commands, index, e, w, n * base(w));
+    let (pe, ref mut tf, ref mut p) = **player;
     p.mode = crate::player::Mode::Walking;
+    tf.rotation = Quat::IDENTITY;
     // Where n meets the ground, in the patch.
     let at = ptf.compute_affine().inverse().transform_point3(n * crate::planet::surface_radius_on(w, n));
     tf.translation = Vec3::new(at.x, 0.0, at.z);
     // Next to a site: face it.
-    if let (Some(_), Some((_, st))) = (near_site(&sites, w), sites.0.iter().find(|(sw, _)| *sw == w)) {
+    if let (true, Some((_, st))) = (face_site, sites.0.iter().find(|(sw, _)| *sw == w)) {
         let to = ptf.compute_affine().inverse().transform_point3(st.translation) - tf.translation;
         p.yaw = (-to.x).atan2(-to.z);
         p.body_yaw = p.yaw;
@@ -715,7 +742,7 @@ fn debug_hover(
     let pick = if any { flying } else { ship.iter().find(|s| s.3).map(|s| s.0) };
     let Some(Ok((_, mut sh, mut tf, _))) = pick.map(|e| ship.get_mut(e)) else { return };
     // (BTF_HOVER_DIR=x,y,z: over that point of the world instead.)
-    let n = near_site(&sites, w).unwrap_or_else(|| std::env::var("BTF_HOVER_DIR").ok().map(|v| v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|n| n.len() == 3).map(|n| Vec3::new(n[0], n[1], n[2])).unwrap_or(Vec3::new(0.3, 1.0, 0.2)).normalize());
+    let n = near_site(&sites, w).unwrap_or_else(hover_dir);
     let ground = crate::planet::surface_radius_on(w, n).max(s.radius);
     let world_n = gt.rotation() * n;
     // BTF_HOVER_ALT: hover height (default 600 m). BTF_HOVER_LAND: press G
@@ -754,8 +781,65 @@ fn debug_hover(
 /// world's set piece (on its +z side, facing it).
 fn near_site(sites: &crate::sites::SitePlaces, w: u8) -> Option<Vec3> {
     let d = std::env::var("BTF_AT_SITE").ok()?.parse::<f32>().ok()?;
+    site_dir(sites, w, d)
+}
+
+/// The direction (planet-local) `d` metres out from world `w`'s set piece.
+fn site_dir(sites: &crate::sites::SitePlaces, w: u8, d: f32) -> Option<Vec3> {
     let (_, tf) = sites.0.iter().find(|(sw, _)| *sw == w)?;
     Some(tf.transform_point(Vec3::new(0.0, 0.0, d)).normalize())
+}
+
+/// F6-F9 go straight to a world: the jungle moon, Rime, Cinder, Ochre. At
+/// the helm of a ship in flight, the ship goes, hovering 600 m up over the
+/// landing ground (G lands); otherwise you're set down on foot there.
+#[allow(clippy::too_many_arguments)]
+fn world_keys(
+    mut commands: Commands,
+    keys: Res<ButtonInput<KeyCode>>,
+    surfaces: Query<(Entity, &crate::moon::Surface)>,
+    globes: Query<&GlobalTransform, With<crate::moon::Surface>>,
+    mut player: Single<(Entity, &mut Transform, &mut crate::player::Player), Without<crate::moon::Surface>>,
+    mut ships: Query<(&mut crate::ship::Ship, &mut Transform, Has<ChildOf>), (Without<crate::player::Player>, Without<crate::moon::Surface>)>,
+    parents: Query<&ChildOf>,
+    mut index: ResMut<crate::moon::PatchIndex>,
+    sites: Res<crate::sites::SitePlaces>,
+    zone: Query<(Entity, &GlobalTransform), With<crate::moon::MoonDeck>>,
+    time: Res<Time>,
+) {
+    // (Testing: BTF_GOTO=<seconds>:<world>,... does the same at those times.)
+    let scripted = std::env::var("BTF_GOTO").ok().and_then(|v| {
+        let (t0, t1) = (time.elapsed_secs() - time.delta_secs(), time.elapsed_secs());
+        v.split(',').filter_map(|s| s.split_once(':')).filter_map(|(a, b)| Some((a.parse::<f32>().ok()?, b.parse::<u8>().ok()?))).find(|(t, _)| *t > t0 && *t <= t1).map(|(_, w)| w)
+    });
+    let Some(w) = scripted.or_else(|| [KeyCode::F6, KeyCode::F7, KeyCode::F8, KeyCode::F9].iter().position(|k| keys.just_pressed(*k)).map(|i| i as u8)) else { return };
+    let Some((world, s)) = surfaces.iter().find(|(_, s)| s.world == w) else { return };
+    // Rime, Cinder, Ochre: beside the set piece; the jungle moon: its landing zone.
+    let Ok(gt) = globes.get(world) else { return };
+    let zone = zone.single().ok().filter(|_| w == 0);
+    let n = match zone {
+        Some((_, z)) => gt.affine().inverse().transform_point3(z.translation()).normalize(),
+        None => site_dir(&sites, w, 80.0).unwrap_or_else(hover_dir),
+    };
+    // The ship you're flying, if it's flying free (not docked, landed or held).
+    let flying = (player.2.mode == crate::player::Mode::Piloting)
+        .then(|| parents.iter_ancestors(player.0).find(|a| ships.contains(*a)))
+        .flatten()
+        .filter(|e| ships.get(*e).is_ok_and(|(sh, _, held)| !sh.docked && !held));
+    if let Some(e) = flying {
+        let ground = crate::planet::surface_radius_on(w, n).max(s.radius);
+        let up = gt.rotation() * n;
+        if let Ok((mut sh, mut tf, _)) = ships.get_mut(e) {
+            tf.translation = gt.transform_point(n * (ground + 600.0));
+            tf.rotation = Quat::from_rotation_arc(Vec3::Y, up) * Quat::from_rotation_x(-0.25);
+            sh.vel = Vec3::ZERO;
+            sh.ang_vel = Vec3::ZERO;
+        }
+        info!("F{}: flying to world {w}", 6 + w);
+        return;
+    }
+    set_down(&mut commands, &surfaces, &mut player, &mut index, &sites, zone.map(|z| z.0), w, n, w != 0);
+    info!("F{}: on foot on world {w}", 6 + w);
 }
 
 /// A world's terrain as one coarse mesh (for seeing it from orbit and past

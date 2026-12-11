@@ -140,7 +140,7 @@ At the helm (freighter, fighter, or the station's ops room)
 | T | fleet craft: turrets on their own (they pick their own targets, and keep at it if you leave the seat) / back on your sight. A secondary launcher that turns (the LONG VOYAGE's missile turret, say) is set loose with them and fires its salvos on its own, at the nearest thing in its reach (shorter for slow mines and spheres); one fixed in the hull still waits for B |
 | F | leave the helm (the ship keeps coasting, attitude held) |
 
-Anywhere: **M** cycles minimap range, **F11** toggles fullscreen, **F10** toggles frame pacing, **Esc** opens the settings menu (and frees the mouse; Esc again resumes).
+Anywhere: **F6–F9** go straight to a world (the jungle moon, Rime, Cinder, Ochre): at the helm of a ship in flight, the ship goes, hovering 600 m over the landing ground (G lands); otherwise you're set down on foot there. **M** cycles minimap range, **F11** toggles fullscreen, **F10** toggles frame pacing, **Esc** opens the settings menu (and frees the mouse; Esc again resumes).
 
 Settings (Esc): display mode (windowed / borderless / exclusive fullscreen), resolution, render scale, upscale sharpening, vsync, frame rate limit, frame pacing, anti-aliasing (off / FXAA / SMAA / MSAA 2x / 4x), shadows (off / low / medium / high / ultra), bloom, field of view, brightness and HUD scale. The defaults are the game's normal look. They apply at once and are saved to `~/.config/btf/settings.txt` (`%APPDATA%\btf` on Windows).
 
