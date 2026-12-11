@@ -23,7 +23,33 @@ impl Plugin for PlanetPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(MaterialPlugin::<TerrainMaterial>::default())
             .add_systems(Startup, build_globe.after(crate::moon::spawn_moon))
-            .add_systems(PostUpdate, follow_planet.after(bevy::transform::TransformSystems::Propagate));
+            .add_systems(PostUpdate, follow_planet.after(bevy::transform::TransformSystems::Propagate))
+            // Before the frame's images go to the GPU.
+            .add_systems(PostUpdate, narrow_deep_images.after(bevy::asset::AssetEventSystems));
+    }
+}
+
+/// 16-bit-per-channel textures (some Poly Haven PNGs) need a GPU feature
+/// that not every driver has (Mesa on the Arc A380 lacks it, and the game
+/// crashed loading the ground), so any that load are cut to 8 bits.
+fn narrow_deep_images(mut events: MessageReader<AssetEvent<Image>>, mut images: ResMut<Assets<Image>>) {
+    use bevy::render::render_resource::TextureFormat as F;
+    for ev in events.read() {
+        let (AssetEvent::Added { id } | AssetEvent::LoadedWithDependencies { id }) = ev else { continue };
+        let Some(img) = images.get(*id) else { continue };
+        let to = match img.texture_descriptor.format {
+            F::R16Unorm => F::R8Unorm,
+            F::Rg16Unorm => F::Rg8Unorm,
+            F::Rgba16Unorm => F::Rgba8Unorm,
+            _ => continue,
+        };
+        let Some(img) = images.get_mut(*id) else { continue };
+        if let Some(data) = img.data.as_mut() {
+            // Little-endian u16s: keep each high byte.
+            *data = data.chunks_exact(2).map(|c| c[1]).collect();
+        }
+        img.texture_descriptor.format = to;
+        if std::env::var_os("BTF_IMGLOG").is_some() { eprintln!("IMG narrowed {id:?} to {to:?}"); }
     }
 }
 
