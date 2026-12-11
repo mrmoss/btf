@@ -74,6 +74,8 @@ pub struct MoonStatus {
     pub threats: usize,
     pub lost_t: f32,
     pub player_dead_t: f32,
+    /// The camera is under the sea.
+    pub underwater: bool,
 }
 
 
@@ -125,32 +127,9 @@ pub fn spawn_moon(
             landing_port(190.0, 600.0),
         ))
         .id();
-    let part = |commands: &mut Commands, mesh: Handle<Mesh>, mat: &Handle<StandardMaterial>, t: Transform| {
-        commands.spawn((Mesh3d(mesh), MeshMaterial3d(mat.clone()), t, ChildOf(deck_e))).id()
-    };
-
-    let water = materials.add(StandardMaterial {
-        base_color: Color::srgba(0.12, 0.35, 0.4, 0.85),
-        alpha_mode: AlphaMode::Blend,
-        perceptual_roughness: 0.05,
-        reflectance: 0.8,
-        ..default()
-    });
-    // The ground curves away with the planet: sit the lake (and everything
-    // else here) on the real terrain, tilted to the local surface.
     let ground = crate::ship::Ground::new(site_tf, 0);
-    let surface_up = |p: Vec3| ground.from_planet.transform_vector3(ground.to_planet.transform_point3(p).normalize()).normalize();
-    let lake_xz = Vec2::new(130.0, 110.0);
-    let lake = Vec3::new(lake_xz.x, ground.height(lake_xz) - 0.35, lake_xz.y);
-    part(
-        &mut commands,
-        meshes.add(Circle::new(55.0).mesh().resolution(48).build()),
-        &water,
-        Transform::from_translation(lake).with_rotation(Quat::from_rotation_arc(Vec3::Y, surface_up(lake)) * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)).with_scale(Vec3::new(1.4, 1.0, 1.0)),
-    );
-    for dx in [-25.0, 0.0, 25.0] {
-        deck.circles.push((lake.xz() + Vec2::new(dx, 0.0), if dx == 0.0 { 52.0 } else { 45.0 }));
-    }
+    // (The lake is let into the terrain itself: see `planet::height`.)
+    let lake = Vec3::new(130.0, ground.height(Vec2::new(130.0, 110.0)), 110.0);
 
     // --- Flora: the new jungle (jungle.rs), in groves, clear of the
     // wreck, the lake and the path between them.
@@ -365,6 +344,7 @@ fn atmosphere(
     moon: Single<&GlobalTransform, With<JungleMoon>>,
     mut dome: Single<(&mut Transform, &mut Visibility), With<SkyDome>>,
     site: Single<&GlobalTransform, With<MoonDeck>>,
+    mut was_under: Local<bool>,
 ) {
     let (cam_e, cam_gt, has_fog) = *camera;
     let local = moon.affine().inverse().transform_point3(cam_gt.translation());
@@ -381,12 +361,27 @@ fn atmosphere(
         tf.translation = n * crate::planet::surface_radius(n);
         tf.rotation = up * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
     }
-    if inside && !has_fog {
-        commands.entity(cam_e).insert(DistanceFog {
-            color: Color::srgba(0.95, 0.55, 0.3, 1.0),
-            directional_light_color: Color::srgba(1.0, 0.75, 0.4, 0.5),
-            directional_light_exponent: 20.0,
-            falloff: FogFalloff::from_visibility_colors(4000.0, Color::srgb(0.35, 0.22, 0.15), Color::srgb(0.75, 0.5, 0.35)),
+    // Under the sea: murky blue-green, a few tens of metres' sight.
+    let r = local.length();
+    let n = local / r.max(1.0);
+    let under = r < crate::planet::water_radius(n) - 0.05 && crate::planet::surface_radius(n) < r;
+    status.underwater = under;
+    if inside && (!has_fog || under != *was_under) {
+        *was_under = under;
+        commands.entity(cam_e).insert(if under {
+            DistanceFog {
+                color: Color::srgba(0.07, 0.3, 0.33, 1.0),
+                directional_light_color: Color::NONE,
+                directional_light_exponent: 8.0,
+                falloff: FogFalloff::from_visibility(35.0),
+            }
+        } else {
+            DistanceFog {
+                color: Color::srgba(0.95, 0.55, 0.3, 1.0),
+                directional_light_color: Color::srgba(1.0, 0.75, 0.4, 0.5),
+                directional_light_exponent: 20.0,
+                falloff: FogFalloff::from_visibility_colors(4000.0, Color::srgb(0.35, 0.22, 0.15), Color::srgb(0.75, 0.5, 0.35)),
+            }
         });
     } else if !inside && has_fog {
         commands.entity(cam_e).remove::<DistanceFog>();

@@ -172,6 +172,48 @@ fn dress_patches(
                 (0, Some(g)) => commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(g.terrain.clone()), Transform::default(), ChildOf(e))),
                 _ => commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(wm.ground.clone()), Transform::default(), ChildOf(e))),
             };
+            // The jungle moon's sea, where this cell dips under it: a surface
+            // at sea level on the same grid, knowing its depth everywhere
+            // (clear shallows, foam at the shore).
+            if let (0, Some(g)) = (world, globe.as_ref()) {
+                const W: usize = 32;
+                let mut pos = Vec::new();
+                let mut uv = Vec::new();
+                let mut wet = false;
+                for j in 0..=W {
+                    for i in 0..=W {
+                        let f = Vec2::new(i as f32, j as f32) / W as f32;
+                        let d = crate::moon::face_dir(cell.face, lo + (hi - lo) * f);
+                        let depth = crate::moon::R - crate::planet::surface_radius_on(0, d);
+                        wet |= depth > -0.5;
+                        pos.push(ground.from_planet.transform_point3(d * crate::moon::R).to_array());
+                        uv.push([depth, 0.0]);
+                    }
+                }
+                if wet {
+                    let w1 = W as u32 + 1;
+                    let mut idx = Vec::new();
+                    for j in 0..W as u32 {
+                        for i in 0..W as u32 {
+                            let a = j * w1 + i;
+                            let (b, c, d) = (a + 1, a + w1, a + w1 + 1);
+                            let pa = Vec3::from(pos[a as usize]);
+                            let up = (Vec3::from(pos[b as usize]) - pa).cross(Vec3::from(pos[c as usize]) - pa);
+                            if up.y > 0.0 {
+                                idx.extend([a, b, c, b, d, c]);
+                            } else {
+                                idx.extend([a, c, b, b, c, d]);
+                            }
+                        }
+                    }
+                    let mut wm_ = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+                    wm_.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+                    wm_.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+                    wm_.insert_indices(Indices::U32(idx));
+                    wm_.compute_smooth_normals();
+                    commands.spawn((Name::new("Sea"), Mesh3d(meshes.add(wm_)), MeshMaterial3d(g.water.clone()), Transform::default(), bevy::light::NotShadowCaster, ChildOf(e)));
+                }
+            }
         }
         // The worlds' set pieces are solid where they stand.
         if let Some(rect) = deck.floors.first().copied() {

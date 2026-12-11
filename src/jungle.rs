@@ -118,7 +118,7 @@ pub fn plant(commands: &mut Commands, fa: &FloraAssets, parent: Entity, ground: 
             // Nothing grows on the beach or the bare rock (the odd
             // boulder lies there).
             let w = crate::planet::ground_weights(n);
-            if w.x > 0.45 || w.w > 0.55 || crate::planet::height(n) < 1.0 {
+            if w.x > 0.45 || w.w > 0.55 || crate::planet::height(n) < 1.0 || crate::planet::surface_radius(n) < crate::planet::water_radius(n) + 0.3 {
                 if h(3) > 0.97 && w.w > 0.55 {
                     let s = 1.0 + h(16) * 2.5;
                     let y = ground.height(xz);

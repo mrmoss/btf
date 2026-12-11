@@ -34,6 +34,9 @@ impl Plugin for DebugPlugin {
         if std::env::var("BTF_LIVE").is_ok() {
             app.add_systems(Update, live_snaps);
         }
+        if std::env::var_os("BTF_SWIMTEST").is_some() {
+            app.add_systems(Update, swim_test.before(crate::player::PlayerSet));
+        }
         if std::env::var_os("BTF_ROCKTEST").is_some() {
             app.add_systems(Update, rock_test.before(crate::player::PlayerSet));
         }
@@ -1294,5 +1297,53 @@ pub fn rock_test(
         *last = t;
         let d = m.at.distance(tf.translation.xz());
         eprintln!("ROCK t {:.1} from middle {:.2} hop {:.2} stand {:.2} rock-top-here {:.2}", t, d, p.hop, p.stand, m.height_at(d));
+    }
+}
+
+/// BTF_SWIMTEST: at 10 s, faces you down the shore into the sea and walks
+/// you in (W from 10 s to 22 s), dives (Ctrl) 16-18 s, swims up (Space)
+/// 19-20 s. Logs the water's depth, how high you float and how fast you go.
+pub fn swim_test(
+    time: Res<Time>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut controls: ResMut<Controls>,
+    mut player: Single<(&mut Player, &mut Transform, &ChildOf)>,
+    decks: Query<&crate::ship::Deck>,
+    status: Res<crate::moon::MoonStatus>,
+    mut last: Local<(f32, Vec2)>,
+) {
+    let t = time.elapsed_secs();
+    let t0 = t - time.delta_secs();
+    let (ref mut p, ref mut tf, parent) = *player;
+    let Ok(deck) = decks.get(parent.parent()) else { return };
+    let Some(g) = deck.ground.as_ref() else { return };
+    // (BTF_SWIMFROM=x,z: start there.)
+    if t0 < 9.5 && t >= 9.5 {
+        if let Some(f) = std::env::var("BTF_SWIMFROM").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some(Vec2::new(a.parse().ok()?, b.parse().ok()?)))) {
+            tf.translation = Vec3::new(f.x, deck.ground_y(f), f.y);
+        }
+    }
+    let here = tf.translation.xz();
+    controls.grabbed = true;
+    if t0 < 10.0 && t >= 10.0 {
+        // Downhill: toward the sea.
+        let e = 2.0;
+        let grad = Vec2::new(g.height(here + Vec2::X * e) - g.height(here - Vec2::X * e), g.height(here + Vec2::Y * e) - g.height(here - Vec2::Y * e));
+        let to = std::env::var("BTF_SWIMTEST").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some(Vec2::new(a.parse().ok()?, b.parse().ok()?)))).map(|t| (t - here).normalize_or(Vec2::X)).unwrap_or(-grad.normalize_or(Vec2::X));
+        p.yaw = (-to.x).atan2(-to.y);
+        p.body_yaw = p.yaw;
+    }
+    let held = |a: f32, b: f32| t >= a && t < b;
+    for (k, a, b) in [(KeyCode::KeyW, 10.0, 36.0), (KeyCode::ShiftLeft, 10.0, 14.0), (KeyCode::ControlLeft, 26.0, 30.0), (KeyCode::Space, 32.0, 33.0)] {
+        if held(a, b) {
+            keys.press(k);
+        } else if t0 < b && t >= b {
+            keys.release(k);
+        }
+    }
+    if t > 9.0 && t - last.0 > 0.5 {
+        let speed = if last.0 > 0.0 { (here - last.1).length() / (t - last.0) } else { 0.0 };
+        *last = (t, here);
+        eprintln!("SWIM t {:.1} depth {:.2} hop {:.2} vy {:.2} speed {:.2} underwater-cam {}", t, g.water_depth(here), p.hop, p.vy, speed, status.underwater);
     }
 }

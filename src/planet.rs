@@ -22,8 +22,10 @@ pub struct PlanetPlugin;
 impl Plugin for PlanetPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(MaterialPlugin::<TerrainMaterial>::default())
+            .add_plugins(MaterialPlugin::<WaterMaterial>::default())
             .add_systems(Startup, build_globe.after(crate::moon::spawn_moon))
             .add_systems(PostUpdate, follow_planet.after(bevy::transform::TransformSystems::Propagate))
+
             // Before the frame's images go to the GPU.
             .add_systems(PostUpdate, narrow_deep_images.after(bevy::asset::AssetEventSystems));
     }
@@ -62,6 +64,56 @@ fn narrow_deep_images(mut events: MessageReader<AssetEvent<Image>>, mut images: 
 /// north in sight of it.
 pub fn height(n: Vec3) -> f32 {
     let n = n.normalize_or(Vec3::Y);
+    let h = land_height(n);
+    // The lake by the landing zone: a bowl, its rim a little over the water.
+    let c = n.dot(lake_dir());
+    if c > (LAKE_RADIUS / R).cos() {
+        let k = (c.min(1.0).acos() * R / LAKE_RADIUS).powi(2);
+        let level = lake_level();
+        return h.min(level - LAKE_DEEP + (LAKE_DEEP + 2.0) * k);
+    }
+    h
+}
+
+/// The lake by the landing zone: where (site-local; the site sits at the
+/// moon's pole), how far its bowl reaches, how deep at the middle.
+const LAKE_AT: Vec2 = Vec2::new(130.0, 110.0);
+const LAKE_RADIUS: f32 = 80.0;
+const LAKE_DEEP: f32 = 3.5;
+
+fn lake_dir() -> Vec3 {
+    Vec3::new(LAKE_AT.x, R + 6.0, LAKE_AT.y).normalize()
+}
+
+/// The lake's surface over sea level: under the lowest of the ground round
+/// its rim, so it never spills over.
+pub fn lake_level() -> f32 {
+    static LEVEL: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *LEVEL.get_or_init(|| {
+        let c = lake_dir();
+        let (a, b) = c.any_orthonormal_pair();
+        let mut low = land_height(c);
+        for i in 0..32 {
+            let t = i as f32 / 32.0 * std::f32::consts::TAU;
+            low = low.min(land_height((c * R + (a * t.cos() + b * t.sin()) * LAKE_RADIUS * 0.95).normalize()));
+        }
+        low - 0.4
+    })
+}
+
+/// How far from the planet's middle the water's surface is in direction
+/// `n` on the jungle moon: the lake's near it, the sea's elsewhere (under
+/// the ground, on land).
+pub fn water_radius(n: Vec3) -> f32 {
+    if n.normalize_or(Vec3::Y).dot(lake_dir()) > (LAKE_RADIUS / R).cos() {
+        R + lake_level()
+    } else {
+        R
+    }
+}
+
+/// The jungle moon's terrain before the lake is let into it.
+fn land_height(n: Vec3) -> f32 {
     let ease = |x: f32, a: f32, b: f32| {
         let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
@@ -201,6 +253,22 @@ pub fn terrain_maps() {
             shade(n)
         });
     }
+    // (BTF_SHORE=1: where the ground first meets the sea, walking from the
+    // site toward the bay, as a BTF_HOVER_DIR, and exits.)
+    if std::env::var_os("BTF_SHORE").is_some() {
+        let site = Transform::from_xyz(0.0, R + 6.0, 0.0).compute_affine();
+        let step = std::env::var("BTF_SHORE").ok().map(|v| v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|v| v.len() == 2).map(|v| Vec3::new(v[0], 0.0, v[1]).normalize() * 5.1).unwrap_or(Vec3::new(5.0, 0.0, 1.0));
+        for k in 0..1200 {
+            let p = step * k as f32;
+            let n = site.transform_point3(p).normalize();
+            if height(n) < 0.0 {
+                let back = site.transform_point3(p - step.normalize() * 12.0).normalize();
+                println!("SHORE at {:.0} m: BTF_HOVER_DIR={:.5},{:.5},{:.5} (on land 12 m back: {:.5},{:.5},{:.5})", p.length(), n.x, n.y, n.z, back.x, back.y, back.z);
+                break;
+            }
+        }
+        std::process::exit(0);
+    }
     if std::env::var_os("BTF_TERRAINMAP").is_some() || std::env::var_os("BTF_TERRAINSITE").is_some() {
         std::process::exit(0);
     }
@@ -222,6 +290,44 @@ pub fn surface_radius(n: Vec3) -> f32 {
 #[derive(Resource)]
 pub struct GlobeAssets {
     pub terrain: Handle<TerrainMaterial>,
+    /// Water whose mesh carries its depth (uv.x), and the far sea's.
+    pub water: Handle<WaterMaterial>,
+    pub far_sea: Handle<WaterMaterial>,
+}
+
+/// The water's shader settings (see `assets/shaders/water.wgsl`).
+#[derive(Asset, bevy::render::render_resource::AsBindGroup, TypePath, Debug, Clone)]
+pub struct WaterExt {
+    #[uniform(100)]
+    pub to_planet: Mat4,
+    /// x: depth everywhere (0: from the mesh), y: wave strength, z: left
+    /// out this close to the camera.
+    #[uniform(101)]
+    pub params: Vec4,
+}
+
+impl bevy::pbr::MaterialExtension for WaterExt {
+    fn fragment_shader() -> bevy::shader::ShaderRef {
+        "shaders/water.wgsl".into()
+    }
+}
+
+pub type WaterMaterial = bevy::pbr::ExtendedMaterial<StandardMaterial, WaterExt>;
+
+fn water_material(params: Vec4) -> WaterMaterial {
+    WaterMaterial {
+        base: StandardMaterial {
+            base_color: Color::srgba(0.1, 0.3, 0.35, 0.8),
+            alpha_mode: AlphaMode::Blend,
+            perceptual_roughness: 0.06,
+            reflectance: 0.5,
+            // (Seen from under the surface too.)
+            cull_mode: None,
+            double_sided: true,
+            ..default()
+        },
+        extension: WaterExt { to_planet: Mat4::IDENTITY, params },
+    }
 }
 
 /// The ground's four textures (see `assets/shaders/terrain.wgsl`).
@@ -263,7 +369,7 @@ pub fn ground_vertex(d: Vec3, radius: f32) -> ([f32; 2], [f32; 2], [f32; 4]) {
 
 /// Keeps the ground shader's idea of where the moon is up to date (the
 /// world is re-centred on you now and then; the moon may turn).
-fn follow_planet(globe: Option<Res<GlobeAssets>>, moon: Query<(&GlobalTransform, &Surface)>, mut terrains: ResMut<Assets<TerrainMaterial>>, mut last: Local<Mat4>) {
+fn follow_planet(globe: Option<Res<GlobeAssets>>, moon: Query<(&GlobalTransform, &Surface)>, mut terrains: ResMut<Assets<TerrainMaterial>>, mut waters: ResMut<Assets<WaterMaterial>>, mut last: Local<Mat4>) {
     let Some(globe) = globe else { return };
     let Some((gt, _)) = moon.iter().find(|(_, s)| s.world == 0) else { return };
     let m = Mat4::from(gt.affine().inverse());
@@ -273,6 +379,11 @@ fn follow_planet(globe: Option<Res<GlobeAssets>>, moon: Query<(&GlobalTransform,
     *last = m;
     if let Some(t) = terrains.get_mut(&globe.terrain) {
         t.extension.to_planet = m;
+    }
+    for h in [&globe.water, &globe.far_sea] {
+        if let Some(w) = waters.get_mut(h) {
+            w.extension.to_planet = m;
+        }
     }
 }
 
@@ -307,7 +418,7 @@ fn build_globe(
     mut commands: Commands,
     assets: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut waters: ResMut<Assets<WaterMaterial>>,
     mut terrains: ResMut<Assets<TerrainMaterial>>,
     moon: Single<Entity, With<Surface>>,
 ) {
@@ -316,16 +427,98 @@ fn build_globe(
     // the two blend.
     let terrain = terrain_material(&assets, &mut terrains);
     commands.spawn((Mesh3d(meshes.add(globe_mesh(160))), MeshMaterial3d(terrain.clone()), Transform::default(), NotShadowCaster, ChildOf(*moon)));
-    // Seas.
-    let sea = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.08, 0.3, 0.36),
-        perceptual_roughness: 0.08,
-        reflectance: 0.6,
-        ..default()
-    });
-    commands.spawn((Mesh3d(meshes.add(Sphere::new(R).mesh().uv(256, 128))), MeshMaterial3d(sea), Transform::default(), NotShadowCaster, ChildOf(*moon)));
+    // Seas: from afar, one sphere (just under sea level, and left out round
+    // you, where the cells laid near you have their own water with its
+    // depth); near, each cell's own (see `worlds::dress_patches`).
+    let far_sea = waters.add(water_material(Vec4::new(0.0, 1.0, 140.0, 0.0)));
+    // (BTF_NOSEA=1: no far sea, for comparing pictures.)
+    if std::env::var_os("BTF_NOSEA").is_none() {
+        commands.spawn((Mesh3d(meshes.add(sea_mesh(160))), MeshMaterial3d(far_sea.clone()), Transform::default(), NotShadowCaster, ChildOf(*moon)));
+    }
+    let water = waters.add(water_material(Vec4::new(0.0, 1.0, 0.0, 0.0)));
+    // The lake: a surface at its level, curved with the moon, knowing its
+    // depth everywhere (the shore is wherever the ground rises out of it).
+    {
+        const G: i32 = 40;
+        let c = lake_dir();
+        let (a, b) = c.any_orthonormal_pair();
+        let level = R + lake_level();
+        let mut pos = Vec::new();
+        let mut uv = Vec::new();
+        for j in -G..=G {
+            for i in -G..=G {
+                let d = (c * R + (a * i as f32 + b * j as f32) * (LAKE_RADIUS / G as f32)).normalize();
+                pos.push((d * level).to_array());
+                uv.push([level - surface_radius(d), 0.0]);
+            }
+        }
+        let w = (2 * G + 1) as u32;
+        let mut idx = Vec::new();
+        for j in 0..w - 1 {
+            for i in 0..w - 1 {
+                let p = j * w + i;
+                let (q, r, t) = (p + 1, p + w, p + w + 1);
+                let pa = Vec3::from(pos[p as usize]);
+                let nrm = (Vec3::from(pos[q as usize]) - pa).cross(Vec3::from(pos[r as usize]) - pa);
+                if nrm.dot(pa) > 0.0 {
+                    idx.extend([p, q, r, q, t, r]);
+                } else {
+                    idx.extend([p, r, q, q, r, t]);
+                }
+            }
+        }
+        let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+        m.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+        m.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+        m.insert_indices(Indices::U32(idx));
+        m.compute_smooth_normals();
+        commands.spawn((Name::new("Lake"), Mesh3d(meshes.add(m)), MeshMaterial3d(water.clone()), Transform::default(), NotShadowCaster, ChildOf(*moon)));
+    }
 
-    commands.insert_resource(GlobeAssets { terrain });
+    commands.insert_resource(GlobeAssets { terrain, water, far_sea });
+}
+
+/// The far sea: a cube-sphere just under sea level, each point knowing how
+/// deep the sea is there (below 0 on land, where it isn't drawn: the coarse
+/// ground under it sits lower than the real ground).
+fn sea_mesh(n: usize) -> Mesh {
+    let faces = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
+    let mut pos = Vec::new();
+    let mut uvs = Vec::new();
+    let mut idx = Vec::new();
+    for f in faces {
+        let (u, v) = (f.any_orthonormal_vector(), f.cross(f.any_orthonormal_vector()));
+        let base = pos.len() as u32;
+        for j in 0..=n {
+            for i in 0..=n {
+                let a = i as f32 / n as f32 * 2.0 - 1.0;
+                let b = j as f32 / n as f32 * 2.0 - 1.0;
+                let d = (f + u * a + v * b).normalize();
+                pos.push((d * (R - 0.4)).to_array());
+                uvs.push([-height(d), 0.0]);
+            }
+        }
+        let w = n as u32 + 1;
+        for j in 0..n as u32 {
+            for i in 0..n as u32 {
+                let a = base + j * w + i;
+                let (b, c, d) = (a + 1, a + w, a + w + 1);
+                let pa = Vec3::from(pos[a as usize]);
+                let nrm = (Vec3::from(pos[b as usize]) - pa).cross(Vec3::from(pos[c as usize]) - pa);
+                if nrm.dot(pa) > 0.0 {
+                    idx.extend([a, b, c, b, d, c]);
+                } else {
+                    idx.extend([a, c, b, b, c, d]);
+                }
+            }
+        }
+    }
+    let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    m.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+    m.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    m.insert_indices(Indices::U32(idx));
+    m.compute_smooth_normals();
+    m
 }
 
 fn globe_mesh(n: usize) -> Mesh {

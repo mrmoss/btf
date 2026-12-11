@@ -607,10 +607,14 @@ fn walk(
         input.x += keys.pressed(KeyCode::KeyD) as i32 as f32 - keys.pressed(KeyCode::KeyA) as i32 as f32;
     }
     let input = input.normalize_or_zero();
-    let grounded = p.hop <= p.stand + 0.01 && p.vy <= 0.0;
+    // In the sea: wading slows you; deeper than your chest, you swim (float
+    // with your head out, Space up, Ctrl down).
+    let water = deck.ground.as_ref().map_or(0.0, |g| g.water_depth(tf.translation.xz()));
+    let swimming = water > SWIM_DEPTH;
+    let grounded = p.hop <= p.stand + 0.01 && p.vy <= 0.0 && !swimming;
 
     // Crouch (Ctrl, hold), jump (Space), combat roll (R).
-    let crouch_want = if live && keys.pressed(KeyCode::ControlLeft) && p.roll < 0.0 { 1.0 } else { 0.0 };
+    let crouch_want = if live && keys.pressed(KeyCode::ControlLeft) && p.roll < 0.0 && !swimming { 1.0 } else { 0.0 };
     p.crouch += (crouch_want - p.crouch) * (dt * 10.0).min(1.0);
     if live && keys.just_pressed(KeyCode::Space) && grounded && p.roll < 0.0 && p.crouch < 0.5 {
         p.vy = if gear.jump_jets { 7.5 } else { 4.6 };
@@ -620,8 +624,20 @@ fn walk(
         p.roll = 0.0;
         p.roll_dir = dir;
     }
-    p.vy -= 9.8 * dt;
-    p.hop = (p.hop + p.vy * dt).max(p.stand);
+    if swimming {
+        // Afloat: drawn up to the surface (your head out of it), or swimming
+        // up or down; no further up than that, no further down than the bottom.
+        let float = water - FLOAT_DEPTH;
+        let up = live && keys.pressed(KeyCode::Space);
+        let down = live && keys.pressed(KeyCode::ControlLeft);
+        let want = if down { -2.2 } else if up { 2.0 } else { ((float - p.hop) * 2.5).clamp(-1.5, 1.5) };
+        p.vy += (want - p.vy) * (dt * 4.0).min(1.0);
+        p.hop = (p.hop + p.vy * dt).clamp(p.stand, float.max(p.stand));
+        p.roll = -1.0;
+    } else {
+        p.vy -= 9.8 * dt;
+        p.hop = (p.hop + p.vy * dt).max(p.stand);
+    }
     if p.hop <= p.stand {
         p.vy = p.vy.max(0.0);
     }
@@ -635,8 +651,10 @@ fn walk(
         }
     }
 
-    let mut speed = if keys.pressed(KeyCode::ShiftLeft) && p.crouch < 0.5 { RUN_SPEED } else { WALK_SPEED };
+    let mut speed = if keys.pressed(KeyCode::ShiftLeft) && p.crouch < 0.5 && !swimming { RUN_SPEED } else { WALK_SPEED };
     speed *= 1.0 - 0.55 * p.crouch;
+    // Water drags at you: more the deeper it is, half speed swimming.
+    speed *= if swimming { 0.5 } else { 1.0 - 0.4 * (water / SWIM_DEPTH).clamp(0.0, 1.0) };
     let mut wish = (tf.rotation * Vec3::NEG_Z * input.y + tf.rotation * Vec3::X * input.x) * speed;
     if p.roll >= 0.0 {
         // Committed to the roll: fast and in a straight line.
@@ -791,6 +809,12 @@ fn walk(
 
 /// How far up you can step without jumping.
 const STEP: f32 = 0.35;
+
+/// Water deeper than this (about chest high) and you swim.
+const SWIM_DEPTH: f32 = 1.3;
+
+/// Swimming, your feet hang this far under the surface (your head's out).
+const FLOAT_DEPTH: f32 = 1.45;
 
 /// Height (above the deck's ground) of the highest thing under you that you
 /// are at or above: box tops you've climbed or jumped onto, else 0.

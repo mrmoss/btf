@@ -287,6 +287,21 @@ impl Ground {
         Self { to_planet: m, from_planet: m.inverse(), world }
     }
 
+    /// The water's surface (deck-local y) over a deck-local point, on a
+    /// world with water (the jungle moon: its sea, or its lake).
+    pub fn sea_y(&self, xz: Vec2) -> Option<f32> {
+        if self.world != 0 {
+            return None;
+        }
+        let n = self.to_planet.transform_point3(Vec3::new(xz.x, 0.0, xz.y)).normalize_or(Vec3::Y);
+        Some(self.from_planet.transform_point3(n * crate::planet::water_radius(n)).y)
+    }
+
+    /// How deep the sea is over a deck-local point (0 on land).
+    pub fn water_depth(&self, xz: Vec2) -> f32 {
+        self.sea_y(xz).map_or(0.0, |s| (s - self.height(xz)).max(0.0))
+    }
+
     /// Terrain height (deck-local y) under a deck-local point.
     pub fn height(&self, xz: Vec2) -> f32 {
         let q = self.to_planet.transform_point3(Vec3::new(xz.x, 0.0, xz.y));
