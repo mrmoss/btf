@@ -464,6 +464,26 @@ pub fn stick_to_ground(mut q: Query<(&Grounded, &ChildOf, &mut Transform)>, deck
         if deck.ground.is_none() {
             continue;
         }
+        // Around trunks, pillars, pools and boulders, not through them.
+        if !g.floor_only {
+            let mut p = tf.translation.xz();
+            for (c, r) in &deck.circles {
+                let d = p - *c;
+                let min = r + 0.6;
+                if d.length_squared() < min * min {
+                    p = *c + d.normalize_or(Vec2::X) * min;
+                }
+            }
+            for m in &deck.mounds {
+                let d = p - m.at;
+                let min = m.radius * 0.9 + 0.5;
+                if m.mid + m.half > 0.4 && d.length_squared() < min * min {
+                    p = m.at + d.normalize_or(Vec2::X) * min;
+                }
+            }
+            tf.translation.x = p.x;
+            tf.translation.z = p.y;
+        }
         let ground = deck.ground_y(tf.translation.xz());
         if g.floor_only {
             tf.translation.y = tf.translation.y.max(ground + 0.3);

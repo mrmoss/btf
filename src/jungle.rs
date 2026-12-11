@@ -124,7 +124,7 @@ pub fn plant(commands: &mut Commands, fa: &FloraAssets, parent: Entity, ground: 
                     let y = ground.height(xz);
                     let up = ground.from_planet.transform_vector3(n).normalize();
                     put(commands, &fa.rocks[(h(17) * 4.0) as usize % 4], &fa.rock_mat, Transform::from_xyz(xz.x, y + s * 0.2, xz.y).with_rotation(Quat::from_rotation_arc(Vec3::Y, up) * Quat::from_rotation_y(h(2) * 6.28)).with_scale(Vec3::new(s, s * 0.7, s * 1.2)));
-                    deck.circles.push((xz, s * 0.9));
+                    deck.mounds.push(crate::ship::Mound::rock(xz, s * 0.2, Vec3::new(s, s * 0.7, s * 1.2)));
                 }
                 continue;
             }
@@ -185,7 +185,7 @@ pub fn plant(commands: &mut Commands, fa: &FloraAssets, parent: Entity, ground: 
                 // A boulder now and then.
                 let s = 1.0 + h(16) * 2.5;
                 put(commands, &fa.rocks[(h(17) * 4.0) as usize % 4], &fa.rock_mat, Transform::from_xyz(xz.x, y + s * 0.25, xz.y).with_rotation(upright * spin).with_scale(Vec3::new(s, s * 0.7, s * 1.2)));
-                deck.circles.push((xz, s * 0.9));
+                deck.mounds.push(crate::ship::Mound::rock(xz, s * 0.25, Vec3::new(s, s * 0.7, s * 1.2)));
             }
         }
     }

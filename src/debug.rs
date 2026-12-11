@@ -34,6 +34,9 @@ impl Plugin for DebugPlugin {
         if std::env::var("BTF_LIVE").is_ok() {
             app.add_systems(Update, live_snaps);
         }
+        if std::env::var_os("BTF_ROCKTEST").is_some() {
+            app.add_systems(Update, rock_test.before(crate::player::PlayerSet));
+        }
         if std::env::var_os("BTF_GLOBEVIEW").is_some() {
             app.add_systems(PostUpdate, globe_view.before(bevy::transform::TransformSystems::Propagate));
         }
@@ -46,6 +49,7 @@ impl Plugin for DebugPlugin {
         app.add_systems(PostUpdate, (dump_skins, dump_models, dump_cam, dump_traffic, dump_counts, dump_fps, dump_jitter, dump_frames, dump_mesh_owners, dump_dirty, dump_stand, dump_shiprest, dump_cross, walk_log, dump_airlock, dump_deck, dock_test, dock_vis).after(bevy::camera::visibility::VisibilitySystems::CheckVisibility));
         app.add_systems(PostUpdate, dump_mem);
         app.add_systems(PostUpdate, dock_cam.after(bevy::transform::TransformSystems::Propagate).before(bevy::camera::visibility::VisibilitySystems::CheckVisibility));
+        app.add_systems(PostUpdate, fauna_cam.after(bevy::transform::TransformSystems::Propagate).before(bevy::camera::visibility::VisibilitySystems::CheckVisibility));
     }
 }
 
@@ -1157,4 +1161,138 @@ pub fn dock_vis(
         }
     }
     println!("DOCKVIS ship vis {v:?} inherited {:?} dist {:.0} children {} hull parts {hulls} in view {hull_vis} stowed {st}", iv.map(|x| x.get()), gt.translation().distance(c), kids.len());
+}
+
+/// BTF_FAUNACAM=<name>[,distance,height,angle]: the camera looks at the
+/// nearest creature of that name from the side, low (does it stand on the
+/// ground?). Prints its height over the ground every second.
+#[allow(clippy::type_complexity)]
+pub fn fauna_cam(
+    named: Query<(Entity, &Name, &GlobalTransform, &Transform, &ChildOf), Without<crate::player::PlayerCamera>>,
+    vis: Query<(&InheritedVisibility, &ViewVisibility, Option<&Mesh3d>, &GlobalTransform), Without<crate::player::PlayerCamera>>,
+    kids: Query<&Children>,
+    parent_q: Query<&ChildOf>,
+    raw_vis: Query<&Visibility>,
+    decks: Query<&crate::ship::Deck>,
+    mut cam: Query<(&mut Transform, &mut GlobalTransform, &ChildOf), With<crate::player::PlayerCamera>>,
+    globals: Query<&GlobalTransform, Without<crate::player::PlayerCamera>>,
+    time: Res<Time>,
+    mut last: Local<f32>,
+) {
+    let Ok(v) = std::env::var("BTF_FAUNACAM") else { return };
+    let mut it = v.split(',');
+    let want_name = it.next().unwrap_or("").to_lowercase();
+    let nums: Vec<f32> = it.filter_map(|x| x.parse().ok()).collect();
+    let (dist, high, ang) = (nums.first().copied().unwrap_or(9.0), nums.get(1).copied().unwrap_or(1.0), nums.get(2).copied().unwrap_or(1.57));
+    let Ok((mut tf, mut cgt, parent)) = cam.single_mut() else { return };
+    let here = cgt.translation();
+    let Some((root, _, g, t, c)) = named
+        .iter()
+        .filter(|(_, n, _, _, c)| n.as_str().to_lowercase().contains(&want_name) && decks.get(c.parent()).is_ok_and(|d| d.ground.is_some()))
+        .min_by(|a, b| a.2.translation().distance(here).total_cmp(&b.2.translation().distance(here)))
+    else {
+        return;
+    };
+    let Ok(deck) = decks.get(c.parent()) else { return };
+    let Ok(dgt) = globals.get(c.parent()) else { return };
+    let up = dgt.up().as_vec3();
+    let side = Quat::from_axis_angle(up, ang + g.rotation().to_euler(EulerRot::YXZ).0) * dgt.forward().as_vec3();
+    let target = g.translation() + up * 0.8;
+    let eye_local = dgt.affine().inverse().transform_point3(target + side * dist);
+    let eye_ground = deck.ground_y(eye_local.xz());
+    let eye = dgt.transform_point(Vec3::new(eye_local.x, eye_ground + high, eye_local.z));
+    let want = Transform::from_translation(eye).looking_at(target, up);
+    let Ok(pgt) = globals.get(parent.parent()) else { return };
+    *tf = Transform::from_matrix(pgt.affine().inverse() * want.to_matrix());
+    *cgt = GlobalTransform::from(want);
+    if time.elapsed_secs() - *last > 1.0 {
+        *last = time.elapsed_secs();
+        let mut a = root;
+        for _ in 0..5 {
+            let v = vis.get(a).map(|x| x.0.get()).ok();
+            eprintln!("  up {a:?} inherited {v:?} own {:?} name {:?}", raw_vis.get(a).ok(), named.get(a).map(|n| n.1.as_str().to_string()).ok());
+            let Ok(p) = parent_q.get(a) else { break };
+            a = p.parent();
+        }
+        for k in kids.iter_descendants(root).take(4) {
+            if let Ok((iv, vv, m, kg)) = vis.get(k) {
+                eprintln!("  part {k:?} mesh {} inherited {} view {} at {:.1?} (root {:.1?})", m.is_some(), iv.get(), vv.get(), kg.translation(), g.translation());
+            }
+        }
+        let gnd = dgt.transform_point(Vec3::new(t.translation.x, deck.ground_y(t.translation.xz()), t.translation.z));
+        eprintln!("FAUNACAM {} y {:.2} ground {:.2} (over by {:.2}) world-over {:.2} tilt {:.1} deg scale {:?}", want_name, t.translation.y, deck.ground_y(t.translation.xz()), t.translation.y - deck.ground_y(t.translation.xz()), (g.translation() - gnd).dot(up), g.up().angle_between(up).to_degrees(), g.scale());
+    }
+}
+
+/// BTF_ROCKTEST=small|big: at 10 s, stands you 2.5 m off the nearest
+/// boulder that's within a plain jump (small) or not (big), facing it; from
+/// 11 s walks into it, jumps at 12 s (and at 14 s), stops at 16 s. Logs how
+/// high you are and what's under you.
+pub fn rock_test(
+    time: Res<Time>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut controls: ResMut<Controls>,
+    mut player: Single<(Entity, &mut Player, &mut Transform, &ChildOf, &GlobalTransform)>,
+    decks: Query<(Entity, &crate::ship::Deck, &GlobalTransform)>,
+    mut commands: Commands,
+    mut target: Local<Option<crate::ship::Mound>>,
+    mut last: Local<f32>,
+) {
+    let t = time.elapsed_secs();
+    let t0 = t - time.delta_secs();
+    let (pe, ref mut p, ref mut tf, parent, pgt) = *player;
+    if !decks.contains(parent.parent()) {
+        return;
+    }
+    if t0 < 10.0 && t >= 10.0 {
+        // The nearest one on any ground nearby (moving you onto that ground).
+        let me = pgt.translation();
+        let pick = decks
+            .iter()
+            .filter(|(_, d, _)| d.ground.is_some())
+            .flat_map(|(e, d, g)| d.mounds.iter().map(move |m| (e, d, g, *m)))
+            .filter(|(_, _, _, m)| {
+                let top = m.mid + m.half;
+                match std::env::var("BTF_ROCKTEST").as_deref() {
+                    Ok("big") => (1.6..2.6).contains(&top),
+                    Ok("tall") => (3.0..6.0).contains(&top),
+                    _ => (0.5..1.4).contains(&top),
+                }
+            })
+            .min_by(|a, b| a.2.transform_point(a.3.at.extend(0.0).xzy()).distance(me).total_cmp(&b.2.transform_point(b.3.at.extend(0.0).xzy()).distance(me)));
+        let Some((de, deck, _, m)) = pick else {
+            eprintln!("ROCK none of that size nearby");
+            return;
+        };
+        commands.entity(pe).insert(ChildOf(de));
+        let dir = Vec2::new(1.0, 0.3).normalize();
+        let at = m.at + dir * (m.radius + 2.5);
+        tf.translation = Vec3::new(at.x, deck.ground_y(at), at.y);
+        let to = m.at - at;
+        p.yaw = (-to.x).atan2(-to.y);
+        p.body_yaw = p.yaw;
+        p.hop = 0.0;
+        p.vy = 0.0;
+        eprintln!("ROCK target at {:?} radius {:.2} top {:.2}", m.at, m.radius, m.mid + m.half);
+        *target = Some(m);
+    }
+    let Some(m) = *target else { return };
+    controls.grabbed = true;
+    if (11.0..16.0).contains(&t) {
+        keys.press(KeyCode::KeyW);
+    } else if t0 < 16.0 && t >= 16.0 {
+        keys.release(KeyCode::KeyW);
+    }
+    for j in [12.0f32, 14.0] {
+        if t0 < j && t >= j {
+            keys.press(KeyCode::Space);
+        } else if t0 < j + 0.1 && t >= j + 0.1 {
+            keys.release(KeyCode::Space);
+        }
+    }
+    if t > 10.0 && t - *last > 0.2 {
+        *last = t;
+        let d = m.at.distance(tf.translation.xz());
+        eprintln!("ROCK t {:.1} from middle {:.2} hop {:.2} stand {:.2} rock-top-here {:.2}", t, d, p.hop, p.stand, m.height_at(d));
+    }
 }

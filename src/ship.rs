@@ -202,6 +202,50 @@ pub struct Deck {
     /// Things overhead you can't jump into (a catwalk over a tall hall):
     /// where, and how high their underside is.
     pub overheads: Vec<(Rect, f32)>,
+    /// Boulders and other rounded things you can climb onto: each a dome
+    /// (an ellipsoid's top) over the ground, see [`Mound`].
+    pub mounds: Vec<Mound>,
+}
+
+/// A rounded solid (a boulder) on the ground: an ellipsoid centred `mid`
+/// over the ground at `at`, `radius` across and `half` high. Low ones you
+/// can jump onto and stand on; you can't walk up its steep sides.
+#[derive(Clone, Copy, Debug)]
+pub struct Mound {
+    pub at: Vec2,
+    pub radius: f32,
+    pub mid: f32,
+    pub half: f32,
+}
+
+impl Mound {
+    /// A rock mesh (radius about 1) placed `lift` over the ground, scaled
+    /// `scale` (x and z averaged for its footprint).
+    pub fn rock(at: Vec2, lift: f32, scale: Vec3) -> Self {
+        Self { at, radius: (scale.x + scale.z) * 0.5, mid: lift, half: scale.y }
+    }
+
+    /// Height of its top over the ground `d` metres from its middle (0 off it).
+    pub fn height_at(&self, d: f32) -> f32 {
+        let k = d / self.radius;
+        if k >= 1.0 {
+            return 0.0;
+        }
+        (self.mid + self.half * (1.0 - k * k).sqrt()).max(0.0)
+    }
+
+    /// How close to its middle you can come with your feet at `feet` (0 =
+    /// nowhere is too high).
+    pub fn reach(&self, feet: f32) -> f32 {
+        let over = feet - self.mid;
+        if over >= self.half {
+            return 0.0;
+        }
+        if over <= 0.0 {
+            return self.radius;
+        }
+        self.radius * (1.0 - (over / self.half).powi(2)).sqrt()
+    }
 }
 
 /// A flight of stairs, walked as a smooth slope: inside `rect` the floor
@@ -310,6 +354,12 @@ impl Deck {
         // walk-blockers like lakes don't.
         self.boxes.iter().zip(&self.tops).any(|(r, top)| p.y < *top && r.contains(xz))
             || self.circles.iter().any(|(c, r)| *r < 3.0 && p.y < 2.6 && c.distance(xz) < *r)
+            || self.mound_height(xz) > 0.0 && p.y < self.ground_y(xz) + self.mound_height(xz)
+    }
+
+    /// Height over the ground of the boulders' tops at a point (0 if none).
+    pub fn mound_height(&self, xz: Vec2) -> f32 {
+        self.mounds.iter().map(|m| m.height_at(m.at.distance(xz))).fold(0.0, f32::max)
     }
 
     /// Floor height at a deck-local point: 0, or the terrain for decks laid

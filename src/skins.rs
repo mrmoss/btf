@@ -46,6 +46,18 @@ enum Skin {
     Model(&'static str, f32, f32),
 }
 
+/// How far each stand-alone model reaches below its origin, at size 1 (from
+/// its meshes' bounds): these models are centred on their middle, not their
+/// feet, and stood at the origin they sank into the ground.
+fn under_origin(file: &str) -> f32 {
+    match file {
+        "models/aliens/Alien_Cyclop.gltf" => 1.09,
+        "models/aliens/Alien_Oculichrysalis.gltf" => 0.87,
+        "models/aliens/Alien_Scolitex.gltf" => 1.08,
+        _ => 0.0,
+    }
+}
+
 fn pick(title: &str) -> Option<(Skin, &'static str, &'static str)> {
     Some(match title {
         "RAZORBACK" => (Skin::Beast(0, 2.6, Color::srgb(0.32, 0.26, 0.3)), "RAZORBACK", "Horned, clawed, twice your height. Hunts alone, runs you down, eats whatever it kills."),
@@ -83,6 +95,8 @@ fn reskin(mut commands: Commands, assets: Res<AssetServer>, q: Query<(Entity, &S
                 commands.spawn((SkinModel, outfit, Transform::from_scale(Vec3::splat(scale)), Visibility::default(), ChildOf(e)));
             }
             Skin::Model(file, scale, lift) => {
+                // (Raised so its lowest point, not its middle, is at the ground.)
+                let lift = lift + under_origin(file) * scale;
                 commands.spawn((SkinModel, ModelFile(file), SceneRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(file))), Transform::from_xyz(0.0, lift, 0.0).with_scale(Vec3::splat(scale)), Visibility::default(), ChildOf(e)));
             }
         }
@@ -257,9 +271,12 @@ fn dump_feet(
     mut done: Local<bool>,
     models: Query<(Entity, &ChildOf), With<SkinModel>>,
     children: Query<&Children>,
-    meshes: Query<(&GlobalTransform, &bevy::camera::primitives::Aabb)>,
+    meshes: Query<(&GlobalTransform, &bevy::camera::primitives::Aabb, Option<&bevy::mesh::skinning::SkinnedMesh>, &Mesh3d)>,
     owners: Query<(&GlobalTransform, &Scannable, &ChildOf)>,
     decks: Query<(&crate::ship::Deck, &GlobalTransform)>,
+    joints: Query<&GlobalTransform>,
+    mesh_assets: Res<Assets<Mesh>>,
+    ibms: Res<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
 ) {
     if std::env::var_os("BTF_DUMP_FEET").is_none() || *done || time.elapsed_secs() < 13.0 {
         return;
@@ -270,7 +287,24 @@ fn dump_feet(
         let Ok((deck, dgt)) = decks.get(odeck.parent()) else { continue };
         let mut low = f32::MAX;
         for d in children.iter_descendants(m) {
-            if let Ok((gt, aabb)) = meshes.get(d) {
+            if let Ok((gt, aabb, skin, mesh)) = meshes.get(d) {
+                // Skinned: where its vertices are drawn in the current pose.
+                if let (Some(skin), Some(m)) = (skin, mesh_assets.get(&mesh.0)) {
+                    use bevy::mesh::VertexAttributeValues as V;
+                    let (Some(V::Float32x3(pos)), Some(V::Uint16x4(ji)), Some(V::Float32x4(jw)), Some(ib)) = (m.attribute(Mesh::ATTRIBUTE_POSITION), m.attribute(Mesh::ATTRIBUTE_JOINT_INDEX), m.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT), ibms.get(&skin.inverse_bindposes)) else { continue };
+                    let mats: Vec<Mat4> = skin.joints.iter().zip(ib.iter()).map(|(j, b)| joints.get(*j).map(|g| g.to_matrix()).unwrap_or(Mat4::IDENTITY) * *b).collect();
+                    for ((p, i), w) in pos.iter().zip(ji.iter()).zip(jw.iter()) {
+                        let v = Vec3::from(*p);
+                        let mut out = Vec3::ZERO;
+                        for k in 0..4 {
+                            if let Some(m) = mats.get(i[k] as usize) {
+                                out += m.transform_point3(v) * w[k];
+                            }
+                        }
+                        low = low.min(dgt.affine().inverse().transform_point3(out).y);
+                    }
+                    continue;
+                }
                 let c = Vec3::from(aabb.center);
                 let h = Vec3::from(aabb.half_extents);
                 for k in 0..8 {

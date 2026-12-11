@@ -310,7 +310,9 @@ fn scenery(commands: &mut Commands, wm: &WorldMats, e: Entity, ground: &crate::s
             put(commands, wm.slab.clone(), water, Transform::from_xyz(c.x, y, c.y).with_rotation(Quat::from_rotation_y(-ang)).with_scale(Vec3::new(8.6, 1.0, wid)));
             for s in [-1.0f32, 1.0] {
                 let b = c + side * s * (wid * 0.5 + 0.6);
-                put(commands, rock(k + j), bank, Transform::from_translation(at(b, 0.1)).with_scale(Vec3::splat(0.4 + r(k * 3 + j) * 0.6)));
+                let sc = 0.4 + r(k * 3 + j) * 0.6;
+                put(commands, rock(k + j), bank, Transform::from_translation(at(b, 0.1)).with_scale(Vec3::splat(sc)));
+                deck.mounds.push(crate::ship::Mound::rock(b, 0.1, Vec3::splat(sc)));
             }
         }
         let _ = deck;
@@ -379,7 +381,9 @@ fn scenery(commands: &mut Commands, wm: &WorldMats, e: Entity, ground: &crate::s
         (1, _) => {
             // Barren: wind-scoured boulders and a ring of standing stones.
             for k in 0..20 {
-                put(commands, rock(k), &wm.ice_rock, Transform::from_translation(at(spot(k, 8.0), 0.3)).with_scale(Vec3::splat(0.6 + r(k) * 2.5)));
+                let (p, sc) = (spot(k, 8.0), 0.6 + r(k) * 2.5);
+                put(commands, rock(k), &wm.ice_rock, Transform::from_translation(at(p, 0.3)).with_scale(Vec3::splat(sc)));
+                deck.mounds.push(crate::ship::Mound::rock(p, 0.3, Vec3::splat(sc)));
             }
             let c = spot(40, 20.0);
             for k in 0..9 {
@@ -425,13 +429,16 @@ fn scenery(commands: &mut Commands, wm: &WorldMats, e: Entity, ground: &crate::s
                 let p = spot(k, 6.0);
                 put(commands, wm.disc.clone(), &wm.lava, Transform::from_translation(at(p, 0.05)).with_scale(Vec3::new(0.5, 1.0, 0.5)));
                 put(commands, rock(k), &wm.basalt, Transform::from_translation(at(p, 0.3)).with_scale(Vec3::new(1.4, 0.6, 1.4)));
+                deck.mounds.push(crate::ship::Mound::rock(p, 0.3, Vec3::new(1.4, 0.6, 1.4)));
             }
         }
         // --- Ochre: desert ---------------------------------------------------
         (_, 0) => {
             for k in 0..30 {
                 let p = spot(k, 10.0);
-                put(commands, rock(k), &wm.sandstone, Transform::from_translation(at(p, 0.1)).with_scale(Vec3::splat(0.5 + r(k) * 1.5)));
+                let sc = 0.5 + r(k) * 1.5;
+                put(commands, rock(k), &wm.sandstone, Transform::from_translation(at(p, 0.1)).with_scale(Vec3::splat(sc)));
+                deck.mounds.push(crate::ship::Mound::rock(p, 0.1, Vec3::splat(sc)));
             }
         }
         (_, 1) => {

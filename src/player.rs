@@ -697,6 +697,14 @@ fn walk(
             pos = old;
         }
     }
+    // Nor up a boulder's steep side, a step at a time: jump onto it.
+    if !deck.mounds.is_empty() && p.roll < 0.0 {
+        let run = (pos - old).length();
+        let (from, to) = (mound_under(old, deck, feet), mound_under(pos, deck, feet));
+        if run > 1.0e-4 && to - from > run && to > p.hop + 0.01 {
+            pos = old;
+        }
+    }
     // Ships parked on (or beside) this deck are solid too: collide with their
     // walls in their own frame, and step aboard once you're on their floor.
     let here_parent = parents.get(deck_e).ok().map(|c| c.parent());
@@ -787,12 +795,23 @@ const STEP: f32 = 0.35;
 /// Height (above the deck's ground) of the highest thing under you that you
 /// are at or above: box tops you've climbed or jumped onto, else 0.
 fn support(p: Vec2, deck: &Deck, feet: f32) -> f32 {
-    deck.boxes
+    let boxes = deck
+        .boxes
         .iter()
         .zip(&deck.tops)
         .filter(|(r, top)| **top <= feet + STEP && **top < 2.4 && Rect::from_corners(r.min - RADIUS * 0.5, r.max + RADIUS * 0.5).contains(p))
         .map(|(_, top)| *top)
-        .fold(0.0, f32::max)
+        .fold(0.0, f32::max);
+    boxes.max(mound_under(p, deck, feet))
+}
+
+/// How much of your foot a boulder's edge holds (you stand on it before
+/// your middle is over it).
+const FOOT: f32 = RADIUS * 0.6;
+
+/// Height of the boulder tops under your feet that you're on or above.
+fn mound_under(p: Vec2, deck: &Deck, feet: f32) -> f32 {
+    deck.mounds.iter().map(|m| m.height_at((m.at.distance(p) - FOOT).max(0.0))).filter(|h| *h <= feet + STEP).fold(0.0, f32::max)
 }
 
 /// Pushes a circle of radius [`RADIUS`] out of every collider that's taller
@@ -828,6 +847,18 @@ pub(crate) fn resolve_collisions(mut p: Vec2, deck: &Deck, feet: f32) -> Vec2 {
             let min = r + RADIUS;
             if d.length_squared() < min * min {
                 p = *c + d.normalize_or(Vec2::X) * min;
+            }
+        }
+        // Boulders: kept off the parts higher than you can step up to.
+        for m in &deck.mounds {
+            let reach = m.reach(feet + STEP);
+            if reach <= 0.0 {
+                continue;
+            }
+            let d = p - m.at;
+            let min = reach + FOOT;
+            if d.length_squared() < min * min {
+                p = m.at + d.normalize_or(Vec2::X) * min;
             }
         }
     }
