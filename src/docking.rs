@@ -260,8 +260,7 @@ fn dock_control(
     mut sfx: ResMut<crate::audio::SfxQueue>,
     traffic: Query<&crate::universe::Traffic>,
     mut index: ResMut<crate::moon::PatchIndex>,
-    lanes: Query<&LaunchLane>,
-    names: Query<&Name>,
+    (lanes, names, decks, kids): (Query<&LaunchLane>, Query<&Name>, Query<(&crate::ship::Deck, &GlobalTransform)>, Query<&Children>),
 ) {
     *info = DockInfo::default();
     let (player, pparent) = *player;
@@ -428,15 +427,26 @@ fn dock_control(
         if pressed && info.rel_speed <= port.max_speed {
             let from = gt.reparented_to(owner_gt);
             let to = if port.landing {
-                // Settle upright onto the ground right below, keeping heading.
+                // Settle onto the ground right below, keeping heading: on
+                // open ground, on the landing gear (the freighter's legs
+                // reach 2.4 m below its deck), over all of the hull, leaning
+                // with the slope.
                 let f = from.rotation * Vec3::NEG_Z;
                 let yaw = (-f.x).atan2(-f.z);
-                let ground = owner_deck.map(|d| d.ground_y(from.translation.xz())).unwrap_or(0.0);
-                // On open ground, stand on the landing gear (the freighter's
-                // legs reach 2.4 m below its deck).
                 let legs = if class == HullClass::Freighter { 2.4 } else { 0.6 };
-                let lift = if owner_deck.is_some_and(|d| d.ground.is_some()) { legs } else { 0.0 };
-                Transform::from_xyz(from.translation.x, ground + lift, from.translation.z).with_rotation(Quat::from_rotation_y(yaw))
+                match owner_deck.and_then(|d| d.ground.as_ref()) {
+                    Some(g) => match settle(&from, footprint(vessel, gt, &decks, &kids), legs, &|p| g.height(p), &|p| g.water_depth(p)) {
+                        Ok(t) => t,
+                        Err(why) => {
+                            info.busy = Some(why);
+                            return;
+                        }
+                    },
+                    None => {
+                        let ground = owner_deck.map(|d| d.ground_y(from.translation.xz())).unwrap_or(0.0);
+                        Transform::from_xyz(from.translation.x, ground, from.translation.z).with_rotation(Quat::from_rotation_y(yaw))
+                    }
+                }
             } else {
                 port.occupant = Some(vessel);
                 port.clamp_for(&airlock)
@@ -472,16 +482,21 @@ fn dock_control(
         info.rel_speed = my_vel.length();
         info.max_speed = 15.0;
         if pressed && info.rel_speed <= 15.0 {
-            // Onto the ground of the cell below, right where you are, upright,
-            // keeping your heading.
+            // Onto the ground of the cell below, right where you are,
+            // keeping your heading, over all of the hull, leaning with the
+            // slope (not into water, or a hillside too steep).
             let (patch, ptf, _) = crate::moon::patch_at(&mut commands, &mut index, moon, surface.world, local);
             let patch_gt = GlobalTransform::from(mgt.affine() * ptf.compute_affine());
             let from = gt.reparented_to(&patch_gt);
-            let f = from.rotation * Vec3::NEG_Z;
-            let yaw = (-f.x).atan2(-f.z);
-            let ground = crate::ship::Ground::new(ptf, surface.world).height(from.translation.xz());
+            let ground = crate::ship::Ground::new(ptf, surface.world);
             let legs = if class == HullClass::Freighter { 2.4 } else { 0.6 };
-            let to = Transform::from_xyz(from.translation.x, ground + legs, from.translation.z).with_rotation(Quat::from_rotation_y(yaw));
+            let to = match settle(&from, footprint(vessel, gt, &decks, &kids), legs, &|p| ground.height(p), &|p| ground.water_depth(p)) {
+                Ok(t) => t,
+                Err(why) => {
+                    info.busy = Some(why);
+                    return;
+                }
+            };
             commands.entity(vessel).insert((ChildOf(patch), from, DockingMotion { from, to, t: 0.0 }));
             if let Ok((mut ship, _)) = ships.get_mut(vessel) {
                 ship.docked = true;
@@ -492,6 +507,85 @@ fn dock_control(
         }
         return;
     }
+}
+
+/// A ship's footprint (its own frame, x and z): round all its decks' floors.
+fn footprint(vessel: Entity, gt: GlobalTransform, decks: &Query<(&crate::ship::Deck, &GlobalTransform)>, kids: &Query<&Children>) -> (Vec2, Vec2) {
+    let to_ship = gt.affine().inverse();
+    let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
+    for e in std::iter::once(vessel).chain(kids.iter_descendants(vessel)) {
+        let Ok((deck, dgt)) = decks.get(e) else { continue };
+        for r in &deck.floors {
+            for c in [r.min, r.max, Vec2::new(r.min.x, r.max.y), Vec2::new(r.max.x, r.min.y)] {
+                let p = to_ship.transform_point3(dgt.transform_point(Vec3::new(c.x, 0.0, c.y))).xz();
+                lo = lo.min(p);
+                hi = hi.max(p);
+            }
+        }
+    }
+    if lo.x > hi.x {
+        return (Vec2::splat(-4.0), Vec2::splat(4.0));
+    }
+    (lo - 0.5, hi + 0.5)
+}
+
+/// Steepest ground a ship will set down on, and how far it leans to it.
+const MAX_SLOPE: f32 = 0.35;
+const MAX_LEAN: f32 = 0.17;
+
+/// Where a ship coming in at `from` comes to rest on the ground under it
+/// (`ground` and `water` give the height and the water's depth at a point
+/// in the same frame): keeping its heading, leaning with the slope (up to
+/// [`MAX_LEAN`]), on legs `legs` long, with no part of its footprint under
+/// the ground. Refused over water, or ground steeper than [`MAX_SLOPE`].
+fn settle(from: &Transform, (lo, hi): (Vec2, Vec2), legs: f32, ground: &dyn Fn(Vec2) -> f32, water: &dyn Fn(Vec2) -> f32) -> Result<Transform, &'static str> {
+    let f = from.rotation * Vec3::NEG_Z;
+    let yaw = Quat::from_rotation_y((-f.x).atan2(-f.z));
+    let mid = (lo + hi) * 0.5;
+    let half = (hi - lo) * 0.5;
+    // The ground under the hull, on a grid in the ship's own axes.
+    const N: i32 = 4;
+    let mut samples = Vec::new();
+    for j in -N..=N {
+        for i in -N..=N {
+            let s = mid + half * Vec2::new(i as f32, j as f32) / N as f32;
+            let at = from.translation.xz() + (yaw * Vec3::new(s.x, 0.0, s.y)).xz();
+            if water(at) > 0.4 {
+                if std::env::var_os("BTF_LANDLOG").is_some() {
+                    eprintln!("LAND refused: water {:.1} m deep under the hull", water(at));
+                }
+                return Err("WATER BELOW");
+            }
+            samples.push((s - mid, ground(at), s));
+        }
+    }
+    // Its slope, fitted along and across the ship.
+    let n = samples.len() as f32;
+    let mean = samples.iter().map(|s| s.1).sum::<f32>() / n;
+    let (sxx, szz) = samples.iter().fold((0.0, 0.0), |a, s| (a.0 + s.0.x * s.0.x, a.1 + s.0.y * s.0.y));
+    let (sxh, szh) = samples.iter().fold((0.0, 0.0), |a, s| (a.0 + s.0.x * (s.1 - mean), a.1 + s.0.y * (s.1 - mean)));
+    let slope = Vec2::new(sxh / sxx.max(1e-3), szh / szz.max(1e-3));
+    let log = std::env::var_os("BTF_LANDLOG").is_some();
+    if slope.x.abs().max(slope.y.abs()) > MAX_SLOPE {
+        if log {
+            eprintln!("LAND refused: slope {slope:?}");
+        }
+        return Err("TOO STEEP TO LAND");
+    }
+    let lean = slope.clamp(Vec2::splat(-MAX_LEAN), Vec2::splat(MAX_LEAN));
+    let up = Vec3::new(-lean.x, 1.0, -lean.y).normalize();
+    let rotation = yaw * Quat::from_rotation_arc(Vec3::Y, up);
+    // High enough that the legs clear the ground everywhere under it.
+    let mut y = f32::MIN;
+    for (_, g, s) in &samples {
+        let foot = rotation * Vec3::new(s.x, -legs, s.y);
+        y = y.max(g - foot.y);
+    }
+    if log {
+        let (gmin, gmax) = samples.iter().fold((f32::MAX, f32::MIN), |a, s| (a.0.min(s.1), a.1.max(s.1)));
+        eprintln!("LAND footprint {:.1}x{:.1} m, ground {:.2}..{:.2} (centre {:.2}), slope {slope:.3?}, lean {:.1} deg, deck at {:.2}", hi.x - lo.x, hi.y - lo.y, gmin, gmax, ground(from.translation.xz()), up.angle_between(Vec3::Y).to_degrees(), y);
+    }
+    Ok(Transform::from_xyz(from.translation.x, y, from.translation.z).with_rotation(rotation))
 }
 
 fn dock_motion(mut commands: Commands, time: Res<Time>, mut q: Query<(Entity, &mut DockingMotion, &mut Transform)>) {
