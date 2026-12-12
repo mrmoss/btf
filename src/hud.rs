@@ -335,7 +335,7 @@ fn update_hud(
     names: Query<&Name>,
     is_ship: Query<(), With<Ship>>,
     parents: Query<&ChildOf>,
-    vessels: Query<(&Ship, &Thrusters, &Vessel, &GlobalTransform)>,
+    vessels: Query<(&Ship, &Thrusters, &Vessel, &GlobalTransform, Option<&crate::ship::Jets>)>,
     mut texts: ParamSet<(
         Single<&mut Text, With<StatusText>>,
         Single<&mut Text, With<PromptText>>,
@@ -362,7 +362,7 @@ fn update_hud(
     let crew = if player.station && piloting { "AT A STATION" } else if piloting { "AT HELM" } else { "ON FOOT" };
 
     texts.p0().0 = match here {
-        Some((ship, spec, vessel, vgt)) => {
+        Some((ship, spec, vessel, vgt, jets)) => {
             let local_v = vgt.rotation().inverse() * ship.vel;
             let fit = |a: f32| if a > 0.0 { format!("{a:4.1}") } else { " -- ".to_string() };
             let status = if ship.docked {
@@ -391,10 +391,11 @@ fn update_hud(
                 local_v.x,
                 local_v.y,
                 if ship.dampers { "ON" } else { "OFF (NEWTONIAN)" },
-                fit(spec.main),
-                fit(spec.retro),
-                fit(spec.lateral),
-                fit(spec.vertical),
+                // (What its nozzles can actually give: none fitted, none.)
+                fit(crate::ship::push_of(spec, jets, 2, -1.0)),
+                fit(crate::ship::push_of(spec, jets, 2, 1.0)),
+                fit(crate::ship::push_of(spec, jets, 0, 1.0).max(crate::ship::push_of(spec, jets, 0, -1.0))),
+                fit(crate::ship::push_of(spec, jets, 1, 1.0).max(crate::ship::push_of(spec, jets, 1, -1.0))),
             )
         }
         None => {
@@ -447,7 +448,7 @@ fn update_hud(
          F  leave the station   M  map range   F11  fullscreen   ESC  menu   H  hide"
             .into()
     } else if piloting {
-        "W/S  main drive / retros     A/D  strafe\n\
+        "W/S  main drive / retros (if fitted)     A/D  strafe\n\
          SPACE/CTRL  up/down     Q/E  roll\n\
          MOUSE  move aim cursor; ship turns toward it\n\
          C  centre cursor   X  auto-brake   TAB  dampers\n\

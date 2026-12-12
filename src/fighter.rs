@@ -260,6 +260,12 @@ fn spawn_fighter(
         let tip = at + rot * Vec3::new(0.0, 0.0, 3.2);
         b.mesh(Cuboid::new(0.35, 0.14, 0.9), &red, Transform::from_translation(tip).with_rotation(Quat::from_rotation_y(s * 0.35)));
         b.mesh(Cuboid::new(0.3, 0.3, 0.3), &paint.dark, Transform::from_translation(tip + Vec3::Y * 0.22));
+        // Its manoeuvring jets: out to the side, up and down (no retros:
+        // to stop, it turns round and burns).
+        let block = tip + Vec3::Y * 0.22;
+        for d in [Vec3::X * s, Vec3::Y, Vec3::NEG_Y] {
+            crate::ship::rcs_nozzle(&mut b, &mut materials, block + d * 0.16, d, 0.07);
+        }
         // Landing skids under the belly.
         b.mesh(Cuboid::new(0.15, 0.15, 3.6), &m.trim, Transform::from_xyz(s * 1.0, -0.75, -0.2));
         for z in [-1.6f32, 1.2] {

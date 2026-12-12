@@ -14,7 +14,54 @@
 use bevy::{camera::primitives::MeshAabb, light::NotShadowCaster, prelude::*};
 use std::collections::HashMap;
 
-use crate::ship::{EngineGlow, Ship, Thrusters};
+use crate::fleet::kit::Race;
+use crate::ship::{EngineGlow, Jets, Ship, Thrusters};
+
+/// How a race's drives burn: each a little different, all still exhaust.
+#[derive(Clone, Copy)]
+struct Style {
+    /// Plume length and width (times the usual).
+    len: f32,
+    width: f32,
+    /// Shock diamonds down the core (0: none).
+    diamonds: usize,
+    /// Turbulence (times the usual).
+    shiver: f32,
+    /// A slow pulse of the whole plume, per second (0: steady).
+    throb: f32,
+    /// The wake: how many puffs, how long they last, how big, how fast they
+    /// leave, how widely they scatter (all times the usual).
+    rate: f32,
+    life: f32,
+    size: f32,
+    speed: f32,
+    spread: f32,
+}
+
+const STYLE_CONCORD: Style = Style { len: 1.0, width: 1.0, diamonds: 4, shiver: 1.0, throb: 0.0, rate: 1.0, life: 1.0, size: 1.0, speed: 1.0, spread: 1.0 };
+
+fn style(race: Option<Race>) -> Style {
+    match race {
+        // Concord fusion drives: a hot core and shock diamonds, a clean wake.
+        None | Some(Race::Human) => STYLE_CONCORD,
+        // Tessari ion drives: a long fine needle of light, no diamonds, a
+        // thin wake that hangs a long time.
+        Some(Race::Tessari) => Style { len: 1.6, width: 0.55, diamonds: 0, shiver: 0.3, throb: 0.0, rate: 0.8, life: 1.8, size: 0.45, speed: 1.3, spread: 0.3 },
+        // Vorr furnaces: short, fat and ragged, crowded with diamonds,
+        // belching a thick churning wake.
+        Some(Race::Vorr) => Style { len: 0.7, width: 1.35, diamonds: 6, shiver: 2.2, throb: 0.0, rate: 1.7, life: 0.8, size: 1.5, speed: 0.7, spread: 1.8 },
+        // Ixil vents: they breathe, swelling and ebbing, and leave a slow
+        // drifting cloud.
+        Some(Race::Ixil) => Style { len: 1.0, width: 1.1, diamonds: 0, shiver: 0.6, throb: 1.4, rate: 0.8, life: 2.2, size: 1.2, speed: 0.5, spread: 1.4 },
+        // Oruun drives: steady, measured, a few clean rings.
+        Some(Race::Oruun) => Style { len: 1.2, width: 0.9, diamonds: 3, shiver: 0.5, throb: 0.0, rate: 1.0, life: 1.2, size: 0.8, speed: 1.0, spread: 0.6 },
+        // The Ancients: a long still thread strung with beads of light; a
+        // sparse trail of sparks that lingers.
+        Some(Race::Ancient) => Style { len: 2.0, width: 0.4, diamonds: 8, shiver: 0.1, throb: 0.4, rate: 0.4, life: 3.0, size: 0.35, speed: 0.9, spread: 0.2 },
+        // The Silent: barely a glow, barely a wake.
+        Some(Race::Silent) => Style { len: 0.8, width: 0.7, diamonds: 0, shiver: 0.05, throb: 0.0, rate: 0.15, life: 2.5, size: 0.6, speed: 0.4, spread: 0.5 },
+    }
+}
 
 pub struct ExhaustPlugin;
 
@@ -40,6 +87,9 @@ struct Plume {
     lit: f32,
     /// Wake owed (puffs, fractional).
     owed: f32,
+    style: Style,
+    /// Its slow pulse now (1: steady), for the wake.
+    pulse: f32,
 }
 
 /// Marks a glow that already has its plume.
@@ -187,7 +237,7 @@ fn fit_plumes(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     glows: Query<(Entity, &EngineGlow, &ChildOf, &Transform, Option<&Mesh3d>), Without<Plumed>>,
-    ships: Query<(), With<Ship>>,
+    ships: Query<Option<&crate::fleet::FleetEntry>, With<Ship>>,
 ) {
     if glows.is_empty() {
         return;
@@ -205,9 +255,8 @@ fn fit_plumes(
     let diamond = ex.diamond.clone().unwrap();
     for (e, g, parent, tf, mesh) in &glows {
         commands.entity(e).insert(Plumed);
-        if !ships.contains(parent.parent()) {
-            continue;
-        }
+        let Ok(entry) = ships.get(parent.parent()) else { continue };
+        let st = style(entry.map(|f| f.race));
         // The nozzle's size, from its glow disc.
         let r = mesh
             .and_then(|m| meshes.get(&m.0))
@@ -224,7 +273,7 @@ fn fit_plumes(
         let rot = Quat::from_rotation_arc(Vec3::Z, dir);
         let root = commands
             .spawn((
-                Plume { glow: e, r, dir, seed: (e.index_u32() % 997) as f32 * 0.37, lit: 0.0, owed: 0.0 },
+                Plume { glow: e, r, dir, seed: (e.index_u32() % 997) as f32 * 0.37, lit: 0.0, owed: 0.0, style: st, pulse: 1.0 },
                 PlumeTint(t),
                 Transform::from_translation(tf.translation + dir * 0.02).with_rotation(rot).with_scale(Vec3::new(r, r, 0.001)),
                 Visibility::Hidden,
@@ -235,9 +284,9 @@ fn fit_plumes(
             commands.spawn((Mesh3d(m), MeshMaterial3d(mat.clone()), Transform::default(), NotShadowCaster, ChildOf(root)));
         }
         // Shock diamonds down the core (their spacing in plume lengths).
-        for k in 0..4 {
+        for k in 0..st.diamonds {
             let z = 0.1 + k as f32 * 0.13;
-            let s = 0.34 - k as f32 * 0.06;
+            let s = diamond_size(k, st.diamonds);
             commands.spawn((
                 Mesh3d(diamond.clone()),
                 MeshMaterial3d(mats[3].clone()),
@@ -253,6 +302,11 @@ fn fit_plumes(
 #[derive(Component)]
 struct PlumeTint(usize);
 
+/// The k-th of n diamonds' size (smaller down the plume).
+fn diamond_size(k: usize, n: usize) -> f32 {
+    0.34 * (1.0 - 0.7 * k as f32 / n.max(1) as f32)
+}
+
 #[derive(Component)]
 struct Diamond(usize);
 
@@ -260,7 +314,7 @@ struct Diamond(usize);
 #[allow(clippy::type_complexity)]
 fn drive_plumes(
     time: Res<Time>,
-    ships: Query<(&Ship, &Thrusters)>,
+    ships: Query<(&Ship, &Thrusters, Option<&Jets>)>,
     glows: Query<&EngineGlow>,
     mut plumes: Query<(&mut Plume, &ChildOf, &mut Transform, &mut Visibility, &Children)>,
     mut diamonds: Query<(&Diamond, &mut Transform), Without<Plume>>,
@@ -268,9 +322,10 @@ fn drive_plumes(
     let t = time.elapsed_secs();
     let dt = time.delta_secs();
     for (mut p, parent, mut tf, mut vis, kids) in &mut plumes {
-        let (Ok((ship, spec)), Ok(g)) = (ships.get(parent.parent()), glows.get(p.glow)) else { continue };
+        let (Ok((ship, spec, jets)), Ok(g)) = (ships.get(parent.parent()), glows.get(p.glow)) else { continue };
         let push = ship.thrust.dot(g.axis).max(0.0);
-        let fitted = spec.accel(2, g.axis.z) > 0.0;
+        let (i, d) = crate::ship::axis_of(g.axis);
+        let fitted = crate::ship::push_of(spec, jets, i, d) > 0.0;
         let idle = if ship.docked { 0.0 } else { g.idle * 2.0 };
         let want = if fitted { push.max(idle).min(1.0) } else { 0.0 };
         // (Lights quickly, dies a little slower.)
@@ -287,17 +342,21 @@ fn drive_plumes(
             *vis = Visibility::Inherited;
         }
         let s = p.seed;
-        let shiver = 1.0 + 0.06 * (t * 31.0 + s).sin() + 0.04 * (t * 53.0 + s * 2.0).sin() + 0.03 * (t * 97.0 + s * 3.0).sin();
-        let len = p.r * (1.2 + 8.5 * lit.powf(0.8)) * shiver;
-        let width = p.r * (0.75 + 0.3 * lit) * (1.0 + 0.025 * (t * 43.0 + s).sin());
+        let st = p.style;
+        let shiver = 1.0 + st.shiver * (0.06 * (t * 31.0 + s).sin() + 0.04 * (t * 53.0 + s * 2.0).sin() + 0.03 * (t * 97.0 + s * 3.0).sin());
+        // (A breathing drive swells and ebbs.)
+        p.pulse = if st.throb > 0.0 { 0.55 + 0.45 * (t * st.throb * std::f32::consts::TAU + s).sin().powi(2) } else { 1.0 };
+        let len = p.r * (1.2 + 8.5 * st.len * lit.powf(0.8)) * shiver * (0.7 + 0.3 * p.pulse);
+        let width = p.r * (0.75 + 0.3 * lit) * st.width.max(0.3) * (1.0 + 0.025 * st.shiver * (t * 43.0 + s).sin()) * (0.85 + 0.15 * p.pulse);
         tf.scale = Vec3::new(width, width, len);
         // Diamonds: brighter and further apart at full thrust, pulsing.
         for k in kids.iter() {
             if let Ok((d, mut dtf)) = diamonds.get_mut(k) {
                 let i = d.0 as f32;
                 let pulse = 0.8 + 0.2 * (t * 24.0 + i * 1.7 + s).sin();
-                let sz = (0.34 - i * 0.06) * lit.sqrt() * pulse;
-                dtf.translation.z = 0.08 + i * (0.08 + 0.06 * lit);
+                let n = st.diamonds;
+                let sz = diamond_size(d.0, n) * lit.sqrt() * pulse;
+                dtf.translation.z = 0.08 + i * (0.08 + 0.06 * lit) * 4.0 / n.max(1) as f32 * (n as f32 / 4.0).sqrt();
                 // (In plume space: z is stretched by the length; keep them thin discs of light.)
                 dtf.scale = Vec3::new(sz, sz, (0.35 * sz * width / len.max(0.01)).max(0.004));
             }
@@ -321,10 +380,12 @@ fn emit_wake(
     let t = time.elapsed_secs();
     let mut spawned = 0usize;
     for (mut p, tint, parent, tf) in &mut plumes {
-        if p.lit < 0.12 {
+        // (No wake from a drive only idling: just from one that's pushing.)
+        if p.lit < 0.22 {
             p.owed = 0.0;
             continue;
         }
+        let st = p.style;
         let Ok((ship, sgt)) = ships.get(parent.parent()) else { continue };
         let scale = sgt.scale().x;
         let end = sgt.transform_point(tf.translation + p.dir * tf.scale.z * 0.85);
@@ -332,9 +393,9 @@ fn emit_wake(
             continue;
         }
         // More, and bigger, for bigger engines; a steady stream at full burn.
-        p.owed += dt * (26.0 + 8.0 * p.r.min(4.0)) * p.lit;
+        p.owed += dt * (26.0 + 8.0 * p.r.min(4.0)) * p.lit * st.rate * p.pulse * p.pulse;
         let dir = (sgt.rotation() * p.dir).normalize();
-        let speed = (45.0 + p.r * 18.0) * (0.4 + 0.6 * p.lit);
+        let speed = (45.0 + p.r.min(6.0) * 18.0) * (0.4 + 0.6 * p.lit) * st.speed;
         while p.owed >= 1.0 {
             p.owed -= 1.0;
             if ex.puffs + spawned >= MAX_PUFFS {
@@ -344,12 +405,12 @@ fn emit_wake(
             spawned += 1;
             let k = (spawned as f32 + t * 61.0 + p.seed) * 12.9898;
             let rnd = |o: f32| ((k + o).sin() * 43758.547).fract();
-            let side = Vec3::new(rnd(1.0) - 0.5, rnd(2.0) - 0.5, rnd(3.0) - 0.5) * 2.0;
+            let side = Vec3::new(rnd(1.0) - 0.5, rnd(2.0) - 0.5, rnd(3.0) - 0.5) * 2.0 * st.spread;
             let jitter = side - dir * side.dot(dir);
             let r = p.r * scale;
             let at = end + jitter * r * 0.35 + dir * rnd(4.0) * speed * dt;
-            let size = r * (0.45 + 0.25 * rnd(5.0));
-            let life = 1.0 + 1.2 * rnd(6.0) * (0.6 + 0.4 * p.lit);
+            let size = r * (0.45 + 0.25 * rnd(5.0)) * st.size;
+            let life = (1.0 + 1.2 * rnd(6.0) * (0.6 + 0.4 * p.lit)) * st.life;
             commands.spawn((
                 Puff { vel: ship.vel + dir * speed * (0.7 + 0.4 * rnd(7.0)) + jitter * r * 1.2, rel: dir, age: 0.0, life, size, tint: tint.0 },
                 Mesh3d(puff.clone()),

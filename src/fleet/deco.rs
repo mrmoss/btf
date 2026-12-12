@@ -253,6 +253,43 @@ impl<'k> Ext<'k> {
         self.engines.push((at + Vec3::Z * (len - 0.1), r * 0.92, 1.0, Vec3::Z));
     }
 
+    /// Manoeuvring-jet blocks on the hull, fore and aft on each side of its
+    /// longest body, each with nozzles out to its side, up and down, and
+    /// (`all_ways`) fore or aft.
+    pub fn rcs(&mut self, all_ways: bool) {
+        let len = |v: &super::hull::Volume| {
+            let (a, b) = v.z_range();
+            b - a
+        };
+        let Some(v) = self.hull.vols.iter().max_by(|a, b| len(a).total_cmp(&len(b))).cloned() else { return };
+        let (z0, z1) = v.z_range();
+        if z1 - z0 < 3.0 {
+            return;
+        }
+        let dark = self.kit.hull_dark.clone();
+        let metal = self.kit.metal.clone();
+        for f in [0.18f32, 0.82] {
+            let z = z0 + (z1 - z0) * f;
+            let Some(k) = v.at(z) else { continue };
+            let size = (k.rx.min(k.ry) * 0.1).clamp(0.14, 2.2);
+            for s in [-1.0f32, 1.0] {
+                let at = Vec3::new(v.cx + s * k.rx, k.cy, z);
+                self.add(Cuboid::new(size * 1.6, size * 1.4, size * 1.6), &dark, Transform::from_translation(at));
+                let mut outs = vec![Vec3::X * s, Vec3::Y, Vec3::NEG_Y];
+                if all_ways {
+                    outs.push(if f < 0.5 { Vec3::NEG_Z } else { Vec3::Z });
+                }
+                for o in outs {
+                    // A short bell, and the nozzle in its mouth.
+                    let half = Vec3::new(0.8, 0.7, 0.8).dot(o.abs()) * size;
+                    let c = at + o * (half + size * 0.12);
+                    self.add(ConicalFrustum { radius_top: size * 0.2, radius_bottom: size * 0.32, height: size * 0.25 }, &metal, Transform::from_translation(c).with_rotation(Quat::from_rotation_arc(Vec3::Y, o)));
+                    self.engines.push((c + o * size * 0.13, size * 0.28, 0.6, o));
+                }
+            }
+        }
+    }
+
     /// A nozzle glow on its own (for organic or flush drives).
     pub fn nozzle(&mut self, at: Vec3, r: f32) {
         self.engines.push((at, r, 1.0, Vec3::Z));
@@ -474,6 +511,12 @@ impl<'k> Ext<'k> {
     }
 
     pub fn finish(mut self, cx: &mut Ctx, flyable: bool) {
+        // Manoeuvring jets, once per ship: a station's on every side (it
+        // holds station any way it must); a ship's to the sides, up and
+        // down only, so it goes where its drives point and turns to stop.
+        if cx.helm && first_finish(self.root) {
+            self.rcs(cx.station);
+        }
         if self.auto {
             super::greeble::dress(&mut self);
             self.lamps(cx, flyable || cx.helm);
@@ -580,26 +623,32 @@ impl<'k> Ext<'k> {
                 ));
             }
         }
-        for (at, r, power, _axis) in &self.engines {
-            if flyable {
+        // Every ship can be flown (and stations kept on station), so every
+        // nozzle is a real one: lit by its thrust, with its plume. The
+        // engine's axis is the way its exhaust leaves; it pushes the other way.
+        let live = flyable || cx.helm;
+        for (at, r, power, axis) in &self.engines {
+            if live {
                 let mat = cx.materials.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::BLACK, ..default() });
                 let col = cx.materials.get(&kit.glow).map(|m| m.emissive).unwrap_or(LinearRgba::rgb(3.0, 5.0, 12.0));
                 let mesh = cx.meshes.add(Circle::new(*r));
+                // (Manoeuvring jets sit dark until they fire; drives idle warm.)
+                let idle = if *power < 0.9 { 0.0 } else { 0.08 };
                 cx.c.spawn((
                     Mesh3d(mesh),
                     MeshMaterial3d(mat.clone()),
-                    Transform::from_translation(*at),
+                    Transform::from_translation(*at).with_rotation(Quat::from_rotation_arc(Vec3::Z, axis.normalize_or(Vec3::Z))),
                     NotShadowCaster,
-                    crate::ship::EngineGlow { material: mat, color: col * *power, axis: -Vec3::Z, idle: 0.08 },
+                    crate::ship::EngineGlow { material: mat, color: col * *power, axis: -axis.normalize_or(Vec3::Z), idle },
                     crate::ship::HullPart,
                     ChildOf(root),
                 ));
             }
         }
         let mut lit = self.lit;
-        if !flyable {
-            for (at, r, ..) in &self.engines {
-                lit.add(Circle::new(*r), &kit.glow, Transform::from_translation(*at));
+        if !live {
+            for (at, r, _, axis) in &self.engines {
+                lit.add(Circle::new(*r), &kit.glow, Transform::from_translation(*at).with_rotation(Quat::from_rotation_arc(Vec3::Z, axis.normalize_or(Vec3::Z))));
             }
         }
         let mut solid = self.solid;
@@ -639,4 +688,12 @@ pub(crate) fn make_flyable(cx: &mut Ctx, built: &Built, hull: &Hull, name: &'sta
         crate::ship::Airlock { center: face, outward: out },
         crate::physics::HullRadius(len * 0.45),
     ));
+}
+
+/// True the first time it's asked about a ship (its jets go on once, however
+/// many exteriors it's finished in).
+fn first_finish(root: Entity) -> bool {
+    use std::sync::{Mutex, OnceLock};
+    static DONE: OnceLock<Mutex<std::collections::HashSet<Entity>>> = OnceLock::new();
+    DONE.get_or_init(|| Mutex::new(std::collections::HashSet::new())).lock().map(|mut d| d.insert(root)).unwrap_or(false)
 }

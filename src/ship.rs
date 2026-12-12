@@ -27,6 +27,7 @@ impl Plugin for ShipPlugin {
             (
                 fold_for_docking,
                 pool_docked.in_set(PoolSet).after(crate::player::PlayerSet).before(ShipSim),
+                fit_jets.before(ShipSim),
                 integrate_ship.in_set(ShipSim),
                 far_interiors,
                 shell_visibility.after(ShipSim),
@@ -428,6 +429,66 @@ pub struct Shell(pub Entity);
 /// Marks the player's own ship.
 #[derive(Component)]
 pub struct PlayerShip;
+
+/// Which ways a ship's nozzles can push it (+X, -X, +Y, -Y, +Z, -Z, ship
+/// space): thrust works only where there's a nozzle to give it. Built up
+/// from its `EngineGlow`s as they appear; a ship without one is unlimited.
+#[derive(Component, Default, Clone, Copy)]
+pub struct Jets(pub [bool; 6]);
+
+impl Jets {
+    pub fn slot(axis: usize, dir: f32) -> usize {
+        axis * 2 + (dir < 0.0) as usize
+    }
+}
+
+/// A direction's main axis (0 x, 1 y, 2 z) and its sign.
+pub fn axis_of(v: Vec3) -> (usize, f32) {
+    let a = v.abs();
+    let i = if a.x >= a.y && a.x >= a.z { 0 } else if a.y >= a.z { 1 } else { 2 };
+    (i, v[i].signum())
+}
+
+/// What a ship can push along `axis` in direction `dir`: its thrusters'
+/// strength that way, if it has nozzles that way.
+pub fn push_of(spec: &Thrusters, jets: Option<&Jets>, axis: usize, dir: f32) -> f32 {
+    let open = jets.is_none_or(|j| j.0[Jets::slot(axis, dir)]);
+    if open { spec.accel(axis, dir) } else { 0.0 }
+}
+
+/// Each new nozzle opens its direction on its ship.
+fn fit_jets(mut commands: Commands, glows: Query<(&EngineGlow, &ChildOf), Added<EngineGlow>>, mut ships: Query<Option<&mut Jets>, With<Ship>>) {
+    let mut found: std::collections::HashMap<Entity, [bool; 6]> = std::collections::HashMap::new();
+    for (g, parent) in &glows {
+        let ship = parent.parent();
+        if !ships.contains(ship) {
+            continue;
+        }
+        let (i, d) = axis_of(g.axis);
+        found.entry(ship).or_default()[Jets::slot(i, d)] = true;
+    }
+    for (ship, dirs) in found {
+        match ships.get_mut(ship) {
+            Ok(Some(mut j)) => {
+                for k in 0..6 {
+                    j.0[k] |= dirs[k];
+                }
+            }
+            Ok(None) => {
+                commands.entity(ship).insert(Jets(dirs));
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+/// A small manoeuvring nozzle at `at`, blowing out along `out` (so it
+/// pushes the ship the other way), lit only while it fires.
+pub(crate) fn rcs_nozzle(b: &mut Builder, materials: &mut Assets<StandardMaterial>, at: Vec3, out: Vec3, r: f32) {
+    let mat = materials.add(StandardMaterial { base_color: Color::BLACK, ..default() });
+    let e = b.mesh(Circle::new(r), &mat, Transform::from_translation(at).with_rotation(Quat::from_rotation_arc(Vec3::Z, out)));
+    b.c.entity(e).insert((NotShadowCaster, EngineGlow { material: mat, color: LinearRgba::rgb(3.0, 4.5, 9.0), axis: -out, idle: 0.0 }));
+}
 
 #[derive(Component)]
 pub struct EngineGlow {
@@ -1634,10 +1695,14 @@ fn build_exterior(b: &mut Builder, m: &Mats, p: &crate::shipgen::Paint, material
         }
     }
     // Manoeuvring thruster quads at the four corners of the hull.
+    // (Real nozzles: each fires the way you ask it to go, the other way.)
     for (x, z) in [(-2.6f32, -13.0f32), (2.6, -13.0), (-3.3, 12.8), (3.3, 12.8)] {
         b.mesh(Cuboid::new(0.5, 0.5, 0.5), &p.dark, Transform::from_xyz(x, CY + 1.9, z));
-        for d in [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z] {
-            b.mesh(Cylinder::new(0.08, 0.2), &m.trim, Transform::from_translation(Vec3::new(x, CY + 1.9, z) + d * 0.3).with_rotation(Quat::from_rotation_arc(Vec3::Y, d)));
+        let fore = if z < 0.0 { Vec3::NEG_Z } else { Vec3::Z };
+        for d in [Vec3::new(x.signum(), 0.0, 0.0), fore, Vec3::Y, Vec3::NEG_Y] {
+            let c = Vec3::new(x, CY + 1.9, z) + d * 0.3;
+            b.mesh(Cylinder::new(0.08, 0.2), &m.trim, Transform::from_translation(c).with_rotation(Quat::from_rotation_arc(Vec3::Y, d)));
+            rcs_nozzle(b, materials, c + d * 0.11, d, 0.07);
         }
     }
     // Landing legs: the pads are the lowest point, it stands on them.
@@ -1688,9 +1753,9 @@ fn engine_nozzle(b: &mut Builder, materials: &mut Assets<StandardMaterial>, pos:
 /// Newtonian integration. Velocity only ever changes when a thruster fires:
 /// no drag, no speed limit. Rotation is gyro-stabilised: the ship accelerates
 /// its spin toward the commanded rate, and back to zero when the helm is idle.
-fn integrate_ship(time: Res<Time>, mut ships: Query<(&mut Ship, &Thrusters, Mut<Transform>)>) {
+fn integrate_ship(time: Res<Time>, mut ships: Query<(&mut Ship, &Thrusters, Option<&Jets>, Mut<Transform>)>) {
     let dt = time.delta_secs().min(0.05);
-    for (mut ship, spec, mut tf) in &mut ships {
+    for (mut ship, spec, jets, mut tf) in &mut ships {
         if ship.docked {
             ship.vel = Vec3::ZERO;
             ship.ang_vel = Vec3::ZERO;
@@ -1712,7 +1777,7 @@ fn integrate_ship(time: Res<Time>, mut ships: Query<(&mut Ship, &Thrusters, Mut<
         let t = ship.thrust;
         let mut local_accel = Vec3::ZERO;
         for i in 0..3 {
-            local_accel[i] = t[i] * spec.accel(i, t[i]);
+            local_accel[i] = t[i] * push_of(spec, jets, i, t[i]);
         }
         let mut vel = ship.vel + tf.rotation * local_accel * dt;
 
@@ -1723,7 +1788,7 @@ fn integrate_ship(time: Res<Time>, mut ships: Query<(&mut Ship, &Thrusters, Mut<
             let mut local = tf.rotation.inverse() * vel;
             for i in 0..3 {
                 if ship.braking || t[i].abs() < 0.01 {
-                    let a = spec.accel(i, -local[i].signum());
+                    let a = push_of(spec, jets, i, -local[i].signum());
                     let s = (a * dt).min(local[i].abs());
                     local[i] -= local[i].signum() * s;
                 }
@@ -1738,17 +1803,17 @@ fn integrate_ship(time: Res<Time>, mut ships: Query<(&mut Ship, &Thrusters, Mut<
 }
 
 fn engine_glow(
-    ships: Query<(&Ship, &Thrusters)>,
+    ships: Query<(&Ship, &Thrusters, Option<&Jets>)>,
     glows: Query<(&EngineGlow, &ChildOf)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     time: Res<Time>,
 ) {
     let flicker = 0.92 + 0.08 * (time.elapsed_secs() * 37.0).sin();
     for (g, parent) in &glows {
-        let Ok((ship, spec)) = ships.get(parent.parent()) else { continue };
+        let Ok((ship, spec, jets)) = ships.get(parent.parent()) else { continue };
         let push = ship.thrust.dot(g.axis).max(0.0);
-        // Glow axes are thrust directions along Z; skip nozzles not fitted.
-        let fitted = spec.accel(2, g.axis.z) > 0.0;
+        let (i, d) = axis_of(g.axis);
+        let fitted = push_of(spec, jets, i, d) > 0.0;
         let idle = if ship.docked { 0.0 } else { g.idle };
         let amount = if fitted { push.max(idle) } else { 0.0 } * flicker;
         if let Some(mat) = materials.get_mut(&g.material) {
