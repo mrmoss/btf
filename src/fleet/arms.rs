@@ -1176,7 +1176,10 @@ fn fire_control(
             continue;
         }
         let yours = Some(e) == piloted;
-        if yours && keys.just_pressed(KeyCode::KeyT) {
+        // (At a station, not the helm: the turrets (and the laser turret)
+        // are yours; the fixed guns, the launcher and T stay the pilot's.)
+        let gunner = yours && p.station;
+        if yours && !gunner && keys.just_pressed(KeyCode::KeyT) {
             arms.auto = !arms.auto;
         }
         let lag = ship.vel * dt;
@@ -1303,7 +1306,7 @@ fn fire_control(
         let mut loose: Vec<(usize, Vec3)> = Vec::new();
         for (j, m) in arms.mounts.iter_mut().enumerate() {
             if m.fixed {
-                ready[j] = yours;
+                ready[j] = yours && !gunner;
                 continue;
             }
             let mark = if auto { pick(&arms.hull, m, speed, range) } else { None };
@@ -1492,7 +1495,7 @@ fn fire_control(
         let salvo = if let Some(w) = launcher_mark {
             // Set loose: at its own mark.
             (arms.cool2 <= 0.0).then_some(w)
-        } else if yours && keys.just_pressed(KeyCode::KeyB) && arms.cool2 <= 0.0 && launcher_on {
+        } else if yours && !gunner && keys.just_pressed(KeyCode::KeyB) && arms.cool2 <= 0.0 && launcher_on {
             Some(if lm.fixed { fixed_aim(&lm) } else { look })
         } else {
             None
@@ -1597,9 +1600,10 @@ fn debug_turrets(time: Res<Time>, mut done: Local<bool>, mut ships: Query<(&supe
     }
 }
 
-/// The ship test range (the explorer): turrets set loose get target drones
-/// to shoot at.
+/// The ship test range: turrets set loose get target drones to shoot at
+/// (only with BTF_DRONES now; nothing inserts it).
 #[derive(Resource)]
+#[allow(dead_code)]
 pub struct TestRange;
 
 /// A target drone, circling the ship that set its turrets loose (ship

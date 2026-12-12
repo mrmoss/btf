@@ -1236,7 +1236,17 @@ fn lay_level(b: &mut Builder, env: &Env, li: usize, out: &mut Built, glows: &mut
         z = zb;
         b.height = lv.h;
         let g = match seg {
-            Seg::Spine(port, stbd) => spine(b, env, li, za, zb, port, stbd, out, glows),
+            Seg::Spine(port, stbd) => {
+                // Signs hung along it, saying which way things are (one
+                // in the middle; a long run gets one near each end).
+                if zb - za > 18.0 {
+                    super::signs::guide_post(b, env, li, za + (zb - za) * 0.25);
+                    super::signs::guide_post(b, env, li, za + (zb - za) * 0.75);
+                } else if zb - za > 4.0 {
+                    super::signs::guide_post(b, env, li, (za + zb) * 0.5);
+                }
+                spine(b, env, li, za, zb, port, stbd, out, glows)
+            }
             Seg::Hall(room) => hall(b, env, li, za, zb, room, out, glows),
             Seg::Void => void(b, env, li, za, zb, out),
             Seg::Solid => SegGeo { za, zb, ext_f: 0.0, ext_b: 0.0, walk: false },

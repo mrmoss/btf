@@ -37,6 +37,30 @@ impl Plugin for DebugPlugin {
         if std::env::var_os("BTF_SWIMTEST").is_some() {
             app.add_systems(Update, swim_test.before(crate::player::PlayerSet));
         }
+        if std::env::var_os("BTF_HERE").is_some() {
+            app.add_systems(Update, stand_here.before(crate::player::PlayerSet));
+        }
+        if std::env::var_os("BTF_SWIMTOUR").is_some() {
+            app.add_systems(Update, swim_tour.before(crate::player::PlayerSet));
+        }
+        if std::env::var_os("BTF_STUDIOFIRE").is_some() {
+            app.add_systems(Update, studio_fire.before(crate::player::PlayerSet));
+        }
+        if std::env::var_os("BTF_STATION").is_some() {
+            app.add_systems(Update, station_test.before(crate::player::PlayerSet));
+        }
+        if std::env::var_os("BTF_RACKCAM").is_some() {
+            app.add_systems(Update, rack_cam.before(crate::player::PlayerSet));
+        }
+        if std::env::var_os("BTF_PLANETCOUNT").is_some() {
+            app.add_systems(Update, planet_count);
+        }
+        if std::env::var_os("BTF_GOD").is_some() {
+            app.add_systems(PostUpdate, god);
+        }
+        if std::env::var_os("BTF_DUEL").is_some() {
+            app.add_systems(Update, duel.before(crate::player::PlayerSet));
+        }
         if std::env::var_os("BTF_ROCKTEST").is_some() {
             app.add_systems(Update, rock_test.before(crate::player::PlayerSet));
         }
@@ -52,6 +76,7 @@ impl Plugin for DebugPlugin {
         app.add_systems(PostUpdate, (dump_skins, dump_models, dump_cam, dump_traffic, dump_counts, dump_fps, dump_jitter, dump_frames, dump_mesh_owners, dump_dirty, dump_stand, dump_shiprest, dump_cross, walk_log, dump_airlock, dump_deck, dock_test, dock_vis).after(bevy::camera::visibility::VisibilitySystems::CheckVisibility));
         app.add_systems(PostUpdate, dump_mem);
         app.add_systems(PostUpdate, dock_cam.after(bevy::transform::TransformSystems::Propagate).before(bevy::camera::visibility::VisibilitySystems::CheckVisibility));
+        app.add_systems(PostUpdate, watch_remote.after(bevy::transform::TransformSystems::Propagate).before(bevy::camera::visibility::VisibilitySystems::CheckVisibility));
         app.add_systems(PostUpdate, fauna_cam.after(bevy::transform::TransformSystems::Propagate).before(bevy::camera::visibility::VisibilitySystems::CheckVisibility));
     }
 }
@@ -1200,7 +1225,7 @@ pub fn fauna_cam(
     let Ok(dgt) = globals.get(c.parent()) else { return };
     let up = dgt.up().as_vec3();
     let side = Quat::from_axis_angle(up, ang + g.rotation().to_euler(EulerRot::YXZ).0) * dgt.forward().as_vec3();
-    let target = g.translation() + up * 0.8;
+    let target = g.translation() + up * nums.get(3).copied().unwrap_or(0.8);
     let eye_local = dgt.affine().inverse().transform_point3(target + side * dist);
     let eye_ground = deck.ground_y(eye_local.xz());
     let eye = dgt.transform_point(Vec3::new(eye_local.x, eye_ground + high, eye_local.z));
@@ -1346,4 +1371,316 @@ pub fn swim_test(
         *last = (t, here);
         eprintln!("SWIM t {:.1} depth {:.2} hop {:.2} vy {:.2} speed {:.2} underwater-cam {}", t, g.water_depth(here), p.hop, p.vy, speed, status.underwater);
     }
+}
+
+/// Testing multiplayer effects: BTF_DUEL=<aim>,<from>,<to>,<item> faces the
+/// nearest other player (aim `p`) or the nearest creature that bleeds (aim
+/// `c`) from a few seconds before `from`, and holds fire from `from` to `to`
+/// seconds with that item (1 pistol, 3 carbine, 4 relic). BTF_DUEL_OFF=x,y,z
+/// aims that far off the target (metres, to hit the ground beside it).
+#[allow(clippy::type_complexity)]
+fn duel(
+    time: Res<Time>,
+    mut mouse: ResMut<ButtonInput<MouseButton>>,
+    mut gear: ResMut<Gear>,
+    mut controls: ResMut<Controls>,
+    mut player: Single<(&mut Player, &GlobalTransform, &ChildOf)>,
+    frames: Query<&GlobalTransform>,
+    remotes: Query<&GlobalTransform, (With<crate::net::Remote>, Without<Player>)>,
+    bleeders: Query<(&GlobalTransform, &crate::combat::Health), (With<crate::projectile::Bleeds>, Without<Player>, Without<crate::net::Remote>)>,
+    mut flip: Local<bool>,
+) {
+    let Ok(v) = std::env::var("BTF_DUEL") else { return };
+    // (Phases separated by `/`: the one going now, or the last begun.)
+    let t = time.elapsed_secs();
+    let phases: Vec<Vec<&str>> = v.split(['/', ';']).map(|p| p.split(',').collect::<Vec<_>>()).filter(|f| f.len() >= 4).collect();
+    let Some(f) = phases.iter().rev().find(|f| f[1].parse::<f32>().is_ok_and(|a| t >= a - 4.0)).or(phases.first()) else { return };
+    let (from, to): (f32, f32) = (f[1].parse().unwrap_or(20.0), f[2].parse().unwrap_or(30.0));
+    let item = match f[3] {
+        "3" => Item::Carbine,
+        "4" => Item::Relic,
+        _ => Item::Pistol,
+    };
+    if t < from - 4.0 {
+        return;
+    }
+    let (ref mut p, gt, parent) = *player;
+    let me = gt.translation() + gt.up().as_vec3() * 1.5;
+    let target = if f[0] == "c" {
+        bleeders.iter().filter(|(_, h)| h.alive()).map(|(g, _)| g.translation() + g.up().as_vec3() * 0.9).filter(|c| c.distance(me) > 2.5).min_by(|a, b| a.distance(me).total_cmp(&b.distance(me)))
+    } else {
+        remotes.iter().map(|g| g.translation() + g.up().as_vec3() * 1.2).min_by(|a, b| a.distance(me).total_cmp(&b.distance(me)))
+    };
+    let off = std::env::var("BTF_DUEL_OFF").ok().map(|v| v.split(',').filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|n| n.len() == 3).map(|n| Vec3::new(n[0], n[1], n[2])).unwrap_or(Vec3::ZERO);
+    let Some(target) = target else { return };
+    let frame = frames.get(parent.parent()).map(|g| g.rotation()).unwrap_or(Quat::IDENTITY);
+    let d = frame.inverse() * (target + off - me);
+    p.yaw = (-d.x).atan2(-d.z);
+    p.body_yaw = p.yaw;
+    p.pitch = (d.y / d.xz().length().max(0.1)).atan();
+    gear.has_carbine = true;
+    gear.item = if f[3] == "0" { Item::Hands } else { item };
+    controls.grabbed = true;
+    if (t * 2.0).fract() < time.delta_secs() * 2.0 {
+        eprintln!("DUEL t {t:.1} target {target:.1?} me {me:.1?} item {:?} grabbed {} mode {:?} scripted {}", gear.item, controls.grabbed, p.mode, controls.scripted);
+    }
+    // (Item 0: only watch.)
+    if t >= from && t <= to && f[3] != "0" {
+        *flip = !*flip;
+        if *flip || item == Item::Carbine {
+            mouse.press(MouseButton::Left);
+        } else {
+            mouse.release(MouseButton::Left);
+        }
+    } else {
+        mouse.release(MouseButton::Left);
+    }
+}
+
+/// Testing: BTF_PLANETCOUNT=1 logs, every 5 s, what lives on the jungle
+/// moon's ground: the small local wildlife, anything else with health (old
+/// predators, robots), the old herds, and your own health.
+#[allow(clippy::type_complexity)]
+fn planet_count(
+    time: Res<Time>,
+    mut next: Local<f32>,
+    decks: Query<&crate::ship::Deck>,
+    beasts: Query<&ChildOf, With<crate::wildlife::Beast>>,
+    others: Query<(&ChildOf, Option<&Name>), (With<crate::combat::Health>, Without<crate::wildlife::Beast>, Without<Player>, Without<crate::colony::ColonyShip>)>,
+    grazers: Query<&ChildOf, With<crate::fauna::Grazer>>,
+    player: Query<&crate::combat::Health, With<Player>>,
+) {
+    if time.elapsed_secs() < *next {
+        return;
+    }
+    *next = time.elapsed_secs() + 5.0;
+    let on0 = |c: &ChildOf| decks.get(c.parent()).ok().and_then(|d| d.ground.as_ref()).is_some_and(|g| g.world == 0);
+    let wild = beasts.iter().filter(|c| on0(c)).count();
+    let other: Vec<String> = others.iter().filter(|(c, _)| on0(c)).map(|(_, n)| n.map_or("?".to_string(), |n| n.to_string())).collect();
+    let herds = grazers.iter().filter(|c| on0(c)).count();
+    let hp = player.iter().next().map_or(-1.0, |h| h.hp);
+    println!("PLANET t={:.0} wildlife={wild} other_health={} {:?} grazers={herds} player_hp={hp:.0}", time.elapsed_secs(), other.len(), other);
+}
+
+/// Testing the outfitter: BTF_STUDIOFIRE=<from>,<to>,<item> (1 pistol, 3
+/// carbine) holds fire from `from` to `to` seconds with that item in hand,
+/// without turning you (BTF_OUTFITTER opens the outfitter).
+fn studio_fire(time: Res<Time>, mut mouse: ResMut<ButtonInput<MouseButton>>, mut gear: ResMut<Gear>, mut controls: ResMut<Controls>, mut flip: Local<bool>) {
+    let Ok(v) = std::env::var("BTF_STUDIOFIRE") else { return };
+    let f: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+    let (from, to, item) = (f.first().copied().unwrap_or(6.0), f.get(1).copied().unwrap_or(12.0), f.get(2).copied().unwrap_or(3.0));
+    let item = if item == 3.0 { Item::Carbine } else { Item::Pistol };
+    let t = time.elapsed_secs();
+    gear.has_carbine = true;
+    gear.item = item;
+    controls.grabbed = true;
+    if t >= from && t <= to {
+        *flip = !*flip;
+        if *flip || item == Item::Carbine {
+            mouse.press(MouseButton::Left);
+        } else {
+            mouse.release(MouseButton::Left);
+        }
+    } else {
+        mouse.release(MouseButton::Left);
+    }
+}
+
+/// Testing the bridge stations: BTF_STATION=<t>[,yaw,pitch] sits you at
+/// the first station on the deck you're on at `t` seconds, then holds your
+/// look there (radians, from facing forward).
+fn station_test(time: Res<Time>, mut controls: ResMut<Controls>, decks: Query<&crate::ship::Deck>, mut player: Single<(&mut Player, &mut Transform, &ChildOf)>, mut done: Local<bool>) {
+    let Ok(v) = std::env::var("BTF_STATION") else { return };
+    let n: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+    let at = n.first().copied().unwrap_or(30.0);
+    let (ref mut p, ref mut tf, parent) = *player;
+    if time.elapsed_secs() < at {
+        return;
+    }
+    if !*done {
+        let Ok(deck) = decks.get(parent.parent()) else { return };
+        let which = std::env::var("BTF_STATION_N").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+        let Some((seat, facing)) = deck.stations.get(which).or(deck.stations.first()).copied() else {
+            eprintln!("STATION none here ({} helm seats)", deck.chairs.len());
+            *done = true;
+            return;
+        };
+        *done = true;
+        p.mode = crate::player::Mode::Piloting;
+        p.station = true;
+        p.seat = seat;
+        tf.translation = seat;
+        p.body_yaw = facing;
+        controls.grabbed = true;
+        eprintln!("STATION seated at {seat:.1?} ({} stations)", deck.stations.len());
+    }
+    if p.station && !controls.external {
+        p.yaw = n.get(1).copied().unwrap_or(0.0);
+        p.pitch = n.get(2).copied().unwrap_or(0.0);
+    }
+}
+
+/// Testing the rifle racks: BTF_RACKCAM=<deck name part>[,t] stands you in
+/// front of the first rack rifle on a deck whose name has that in it, at
+/// `t` seconds (default 30), facing it.
+#[allow(clippy::type_complexity)]
+fn rack_cam(
+    mut commands: Commands,
+    time: Res<Time>,
+    loot: Query<(&crate::loot::Loot, &Transform, &ChildOf), Without<Player>>,
+    names: Query<&Name>,
+    mut player: Single<(Entity, &mut Player, &mut Transform)>,
+    mut done: Local<bool>,
+) {
+    let Ok(v) = std::env::var("BTF_RACKCAM") else { return };
+    let mut parts = v.split(',');
+    let want = parts.next().unwrap_or("").to_uppercase();
+    let at: f32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(30.0);
+    if *done || time.elapsed_secs() < at {
+        return;
+    }
+    *done = true;
+    let mut racks: Vec<_> = loot.iter().filter(|(l, ..)| l.label.contains("RACK")).filter(|(_, _, c)| names.get(c.parent()).is_ok_and(|n| n.as_str().to_uppercase().contains(&want))).collect();
+    racks.sort_by(|a, b| a.1.translation.x.total_cmp(&b.1.translation.x));
+    eprintln!("RACKCAM {} rack rifles on decks named *{want}*", racks.len());
+    let Some((_, tf, c)) = racks.first() else { return };
+    // (The rifle stands with its magazine toward the room: that's its -Y.)
+    let inward = tf.rotation * Vec3::NEG_Y;
+    let (pe, ref mut p, ref mut ptf) = *player;
+    commands.entity(pe).insert(ChildOf(c.parent()));
+    ptf.translation = Vec3::new(tf.translation.x, 0.0, tf.translation.z) + Vec3::new(inward.x, 0.0, inward.z).normalize_or(Vec3::Z) * 1.7;
+    p.yaw = inward.x.atan2(inward.z);
+    p.body_yaw = p.yaw;
+    p.pitch = -0.15;
+    eprintln!("RACKCAM at {:.1?} facing {:.2}", ptf.translation, p.yaw);
+}
+
+/// Testing: BTF_GOD=1 keeps you alive (nothing here kills you mid-test).
+fn god(mut q: Query<&mut crate::combat::Health, With<Player>>) {
+    for mut h in &mut q {
+        h.hp = h.max;
+    }
+}
+
+/// Testing swimming: BTF_SWIMTOUR=<start s> (with BTF_LAND=0, which puts
+/// you in the sea): from then kick up to the surface, then (4 s each) swim
+/// along the surface, look down and dive, swim level under the water,
+/// drift (bobbing up), look up and swim up out of it, then hold still at
+/// the surface. BTF_SWIMSHOTS=<dir>: a picture at the start of each.
+fn swim_tour(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut controls: ResMut<Controls>,
+    mut player: Single<&mut Player>,
+    mut st: Local<(f32, i32, f32)>,
+) {
+    let t0: f32 = std::env::var("BTF_SWIMTOUR").ok().and_then(|v| v.parse().ok()).unwrap_or(10.0);
+    let t = time.elapsed_secs() - t0;
+    if t < 0.0 {
+        return;
+    }
+    controls.grabbed = true;
+    let p = &mut **player;
+    let (since, phase, last) = &mut *st;
+    // Kick up until afloat at the surface.
+    if *phase == 0 {
+        keys.press(KeyCode::Space);
+        if !p.under && p.swim > 0.5 && t > 1.0 {
+            keys.release(KeyCode::Space);
+            *phase = 1;
+            *since = t;
+        }
+    } else if t - *since >= 4.0 && *phase < 7 {
+        *phase += 1;
+        *since = t;
+        if let Ok(dir) = std::env::var("BTF_SWIMSHOTS") {
+            let path = std::path::Path::new(&dir).join(format!("swim_{}.png", *phase));
+            commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
+        }
+    }
+    let (w, pitch) = match *phase {
+        0 | 1 => (false, -0.1),
+        2 => (true, -0.1),
+        3 => (true, -0.75),
+        4 => (true, -0.05),
+        5 => (false, -0.05),
+        6 => (true, 0.7),
+        _ => (false, 0.0),
+    };
+    p.pitch = pitch;
+    if w {
+        keys.press(KeyCode::KeyW);
+    } else {
+        keys.release(KeyCode::KeyW);
+    }
+    if t - *last > 0.5 {
+        *last = t;
+        eprintln!("SWIMTOUR t {t:.1} phase {} swim {:.2} hop {:.2} vel {:.2?} tilt {:.2} under {}", *phase, p.swim, p.hop, p.swim_vel, p.swim_tilt, p.under);
+    }
+}
+
+/// Testing: BTF_HERE=x,z,yaw[,pitch[,y]] stands you there on the deck you
+/// start on (once, a second in), looking that way.
+fn stand_here(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut controls: ResMut<Controls>,
+    mut player: Single<(Entity, &mut Player, &mut Transform, &ChildOf)>,
+    names: Query<&Name>,
+    decks: Query<(Entity, &Name), With<crate::ship::Deck>>,
+    mut done: Local<bool>,
+) {
+    let n: Vec<f32> = std::env::var("BTF_HERE").unwrap_or_default().split(',').filter_map(|v| v.parse().ok()).collect();
+    if n.len() < 3 || time.elapsed_secs() < 1.0 {
+        return;
+    }
+    controls.grabbed = true;
+    let (pe, ref mut p, ref mut tf, parent) = *player;
+    if !*done {
+        *done = true;
+        // (BTF_HERE_SHIP=<name>: aboard that ship instead.)
+        if let Ok(want) = std::env::var("BTF_HERE_SHIP") {
+            let want = want.to_lowercase();
+            let pick = decks.iter().find(|(_, n)| n.as_str().to_lowercase() == want).or_else(|| decks.iter().find(|(_, n)| n.as_str().to_lowercase().contains(&want)));
+            if let Some((d, n)) = pick {
+                eprintln!("HERE boarding {n}");
+                p.mode = crate::player::Mode::Walking;
+                tf.rotation = Quat::IDENTITY;
+                tf.translation.y = 0.0;
+                commands.entity(pe).insert(ChildOf(d));
+            }
+        }
+        eprintln!("HERE aboard {:?} (was at {:.1?})", names.get(parent.parent()).map(|n| n.as_str().to_string()), tf.translation);
+        tf.translation.x = n[0];
+        tf.translation.z = n[1];
+        if let Some(y) = n.get(4) {
+            tf.translation.y = *y;
+        }
+        p.yaw = n[2];
+    }
+    if let Some(pitch) = n.get(3) {
+        p.pitch = *pitch;
+    }
+}
+
+/// Testing multiplayer: BTF_WATCHREMOTE=dist,high[,angle] keeps the camera
+/// on the other player's figure (from the side), however they're moving.
+fn watch_remote(
+    remote: Query<&GlobalTransform, (With<crate::net::Remote>, Without<crate::player::PlayerCamera>)>,
+    mut cam: Query<(&mut Transform, &mut GlobalTransform, &ChildOf), With<crate::player::PlayerCamera>>,
+    globals: Query<&GlobalTransform, Without<crate::player::PlayerCamera>>,
+) {
+    let Ok(v) = std::env::var("BTF_WATCHREMOTE") else { return };
+    let n: Vec<f32> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+    let (dist, high, ang) = (n.first().copied().unwrap_or(4.0), n.get(1).copied().unwrap_or(1.0), n.get(2).copied().unwrap_or(1.57));
+    let Some(g) = remote.iter().next() else { return };
+    let Ok((mut tf, mut cgt, parent)) = cam.single_mut() else { return };
+    let up = g.up().as_vec3();
+    let side = Quat::from_axis_angle(up, ang) * g.forward().as_vec3();
+    let target = g.translation() + up * 0.9;
+    let want = Transform::from_translation(target + side * dist + up * high).looking_at(target, up);
+    let Ok(pgt) = globals.get(parent.parent()) else { return };
+    *tf = Transform::from_matrix(pgt.affine().inverse() * want.to_matrix());
+    *cgt = GlobalTransform::from(want);
 }

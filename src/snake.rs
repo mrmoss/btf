@@ -346,7 +346,7 @@ fn snake_ai(
                             s.feed = 12.0;
                         }
                         if let Ok(vg) = globals.get(target) {
-                            gore.0.push((vg.translation() + Vec3::Y, Vec3::Y, 12, Some(s.deck)));
+                            gore.shared(vg.translation() + Vec3::Y, Vec3::Y, 12, Some(s.deck));
                         }
                     }
                     if p.distance(s.head) < 8.0 && target == player_e {
@@ -354,7 +354,7 @@ fn snake_ai(
                         hurt.0 = 1.0;
                         if let Ok(pg) = globals.get(player_e) {
                             let chest = pg.transform_point(Vec3::Y * 1.2);
-                            gore.0.push((chest, (chest - head_world).normalize_or(Vec3::Y) + Vec3::Y * 0.3, 16, Some(s.deck)));
+                            gore.shared(chest, (chest - head_world).normalize_or(Vec3::Y) + Vec3::Y * 0.3, 16, Some(s.deck));
                             sfx.play(Sfx::Hurt, chest, 1.5);
                         }
                     }
@@ -453,24 +453,3 @@ fn snake_body(
     }
 }
 
-/// Keeps `want` serpents alive on the deck; clears old carcasses.
-pub fn maintain(commands: &mut Commands, meshes: &mut Assets<Mesh>, a: &SnakeAssets, deck: Entity, snakes: &Query<(Entity, &Snake)>, want: usize, seed: u32) {
-    let mut alive = 0;
-    for (e, s) in snakes {
-        if s.deck != deck {
-            continue;
-        }
-        if s.state == SnakeState::Dead {
-            if s.dead_t > 60.0 {
-                commands.entity(e).despawn();
-            }
-        } else {
-            alive += 1;
-        }
-    }
-    if alive < want {
-        let a2 = hash3(seed as i32, alive as i32, 7, 41) * std::f32::consts::TAU;
-        let at = Vec2::new(a2.cos(), a2.sin()) * 240.0;
-        spawn_snake(commands, meshes, a, deck, at, at.x.atan2(at.y));
-    }
-}

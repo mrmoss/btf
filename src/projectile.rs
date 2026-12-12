@@ -19,6 +19,7 @@ impl Plugin for ProjectilePlugin {
             .init_resource::<NetHits>()
             .init_resource::<Impacts>()
             .add_systems(Startup, setup)
+            .add_systems(Last, ready_bullets)
             .add_systems(Update, (gore_test, fly_bullets, show_impacts, spray_gore, fall_droplets, age_splats, fade_flashes, fade_bursts).chain().after(crate::player::PlayerSet).after(crate::ship::ShipSim));
     }
 }
@@ -79,6 +80,11 @@ pub struct Bullet {
     pub damage: f32,
     pub shooter: Option<Entity>,
     pub heavy: bool,
+    /// Has seen the end of a frame since it was fired (it flies from the
+    /// next): by then the network has told the others of it. A shot that
+    /// struck something close in its first frame used to be gone before
+    /// it was ever told of, and the others saw no flash, no hit.
+    pub out: bool,
 }
 
 /// Where a shot left the muzzle (its parent's frame): what the other
@@ -127,9 +133,20 @@ struct Splat {
 /// How many steps a mark fades through (one shared material each).
 const FADE_STEPS: usize = 6;
 
-/// Blood requests: (world position, world spray direction, amount, deck to land on).
+/// Blood requests: (world position, world spray direction, amount, deck to
+/// land on). The second list: blood this game decided on (a bite, a blast)
+/// that the other players' games are told of (multiplayer; a shot's blood
+/// goes with word of where it hit instead).
 #[derive(Resource, Default)]
-pub struct Gore(pub Vec<(Vec3, Vec3, usize, Option<Entity>)>);
+pub struct Gore(pub Vec<(Vec3, Vec3, usize, Option<Entity>)>, pub Vec<(Vec3, Vec3, usize, Option<Entity>)>);
+
+impl Gore {
+    /// Blood shown here and in the other players' games.
+    pub fn shared(&mut self, at: Vec3, dir: Vec3, n: usize, deck: Option<Entity>) {
+        self.0.push((at, dir, n, deck));
+        self.1.push((at, dir, n, deck));
+    }
+}
 
 #[derive(Resource)]
 pub struct BulletAssets {
@@ -256,7 +273,7 @@ pub fn fire_carried(
     let len = if heavy { 4.0 } else { 0.7 };
     let w = if heavy { 0.12 } else { 0.025 };
     let mut e = commands.spawn((
-        Bullet { vel, life: if heavy { 6.0 } else { 1.5 }, damage, shooter, heavy },
+        Bullet { vel, life: if heavy { 6.0 } else { 1.5 }, damage, shooter, heavy, out: false },
         ShotFrom(from),
         Mesh3d(a.tracer.clone()),
         MeshMaterial3d(if heavy { a.heavy_mat.clone() } else { a.tracer_mat.clone() }),
@@ -314,7 +331,7 @@ fn fly_bullets(
             commands.entity(e).despawn();
             continue;
         }
-        if spent {
+        if spent || !b.out {
             continue;
         }
         let frame = parent.and_then(|p| frames.get(p.parent()).ok().copied()).unwrap_or(GlobalTransform::IDENTITY);
@@ -520,16 +537,18 @@ fn spawn_splat(commands: &mut Commands, a: &BulletAssets, splats: &mut Query<(En
 }
 
 /// Testing: BTF_GORE=1 sprays blood a couple of metres in front of you,
-/// four times from 3 s.
+/// four times from 3 s (BTF_GORE=<s>: from then), shown to the other
+/// players too.
 fn gore_test(time: Res<Time>, mut gore: ResMut<Gore>, player: Query<&ChildOf, With<crate::player::Player>>, camera: Query<&GlobalTransform, With<crate::player::PlayerCamera>>, mut n: Local<u32>) {
-    if std::env::var_os("BTF_GORE").is_none() || *n >= 4 || time.elapsed_secs() < 3.0 + *n as f32 * 0.6 {
+    let from = std::env::var("BTF_GORE").ok().and_then(|v| v.parse::<f32>().ok()).filter(|t| *t > 1.5).unwrap_or(3.0);
+    if std::env::var_os("BTF_GORE").is_none() || *n >= 4 || time.elapsed_secs() < from + *n as f32 * 0.6 {
         return;
     }
     let (Ok(c), Some(g)) = (player.single(), camera.iter().next()) else { return };
     let f = g.forward().as_vec3().with_y(0.0).normalize_or(Vec3::Z);
     let side = g.right().as_vec3() * (*n as f32 - 1.5) * 0.7;
     let at = (g.translation() + f * 5.0 + side).with_y(g.translation().y.min(1.3));
-    gore.0.push((at, g.right().as_vec3() * 0.6 + Vec3::Y * 0.4, if *n == 3 { 26 } else { 10 }, Some(c.parent())));
+    gore.shared(at, g.right().as_vec3() * 0.6 + Vec3::Y * 0.4, if *n == 3 { 26 } else { 10 }, Some(c.parent()));
     *n += 1;
 }
 
@@ -651,5 +670,14 @@ fn fade_bursts(mut commands: Commands, time: Res<Time>, camera: Query<&GlobalTra
         let swell = (k * 5.0).min(1.0) * (1.0 - k).sqrt();
         tf.scale = Vec3::splat(b.size * far * (0.3 + 0.7 * swell));
         light.intensity = 6.0e5 * b.size * (1.0 - k) * (1.0 - k);
+    }
+}
+
+/// Every shot fired this frame flies from the next (see `Bullet::out`).
+fn ready_bullets(mut q: Query<&mut Bullet>) {
+    for mut b in &mut q {
+        if !b.out {
+            b.out = true;
+        }
     }
 }

@@ -435,14 +435,14 @@ fn dino_ai(
                             }
                             if snakes.contains(e) || grazers.contains(e) {
                                 if let Ok(vg) = globals.get(e) {
-                                    gore.0.push((vg.translation() + Vec3::Y, Vec3::Y, 14, Some(d.deck)));
+                                    gore.shared(vg.translation() + Vec3::Y, Vec3::Y, 14, Some(d.deck));
                                 }
                             }
                             if e == player_e {
                                 // You bleed.
                                 if let Ok(pg) = globals.get(player_e) {
                                     let chest = pg.transform_point(Vec3::Y * 1.2);
-                                    gore.0.push((chest, (chest - world).normalize_or(Vec3::Y) + Vec3::Y * 0.3, 18, Some(d.deck)));
+                                    gore.shared(chest, (chest - world).normalize_or(Vec3::Y) + Vec3::Y * 0.3, 18, Some(d.deck));
                                     sfx.play(crate::audio::Sfx::Hurt, chest, 1.5);
                                 }
                                 hurt.0 = 1.0;
@@ -515,35 +515,4 @@ fn dino_anim(
     }
 }
 
-/// Keeps a population of `want` living dinosaurs on a deck, respawning at the
-/// jungle's edge; clears away old carcasses.
-pub fn maintain_population(
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    assets: &DinoAssets,
-    deck: Entity,
-    dinos: &Query<(Entity, &Dino)>,
-    want: usize,
-    seed: u32,
-) {
-    let mut alive = 0;
-    for (e, d) in dinos {
-        if d.deck != deck {
-            continue;
-        }
-        if d.state == DinoState::Dead {
-            if d.dead_t > 45.0 {
-                commands.entity(e).despawn();
-            }
-        } else {
-            alive += 1;
-        }
-    }
-    if alive < want {
-        let a = hash3(seed as i32, alive as i32, 0, 13) * std::f32::consts::TAU;
-        let pos = Vec2::new(a.cos(), a.sin()) * 260.0;
-        let heading = (pos.x).atan2(pos.y);
-        spawn_dino(commands, meshes, assets, deck, pos, heading);
-    }
-}
 

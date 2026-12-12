@@ -20,7 +20,7 @@ use crate::{
     player::{Player, PlayerCamera, PlayerSet},
     ship::{Deck, HullClass},
     textures,
-    trex::{self, Dino, DinoAssets},
+    trex::{Dino, DinoAssets},
 };
 
 pub struct MoonPlugin;
@@ -30,7 +30,7 @@ impl Plugin for MoonPlugin {
         app.init_resource::<MoonStatus>()
             .init_resource::<PatchIndex>()
             .add_systems(Startup, spawn_moon.after(crate::ship::spawn_ship))
-            .add_systems(Update, (atmosphere, population, colony_and_player, tidy_patches, extend_ground, approach_patches).after(PlayerSet))
+            .add_systems(Update, (atmosphere, colony_and_player, tidy_patches, extend_ground, approach_patches).after(PlayerSet))
             .add_systems(PostUpdate, stick_to_ground.before(bevy::transform::TransformSystems::Propagate));
     }
 }
@@ -161,12 +161,10 @@ pub fn spawn_moon(
 
     // --- The locals ------------------------------------------------------------------
     let dino_assets = DinoAssets::new(&mut images, &mut meshes, &mut materials);
-    trex::spawn_dino(&mut commands, &mut meshes, &dino_assets, deck_e, Vec2::new(150.0, -120.0), 0.8);
-    trex::spawn_dino(&mut commands, &mut meshes, &dino_assets, deck_e, Vec2::new(-160.0, -150.0), -0.6);
+    // (Only small local wildlife here now: see wildlife.rs. The assets
+    // stay for the other worlds' predators.)
     commands.insert_resource(dino_assets);
     let snake_assets = crate::snake::SnakeAssets::new(&mut images, &mut meshes, &mut materials);
-    crate::snake::spawn_snake(&mut commands, &mut meshes, &snake_assets, deck_e, Vec2::new(-90.0, 110.0), 2.4);
-    crate::snake::spawn_snake(&mut commands, &mut meshes, &snake_assets, deck_e, Vec2::new(170.0, 20.0), -1.2);
     commands.insert_resource(snake_assets);
 }
 
@@ -388,26 +386,6 @@ fn atmosphere(
     }
 }
 
-fn population(
-    mut commands: Commands,
-    time: Res<Time>,
-    mut timer: Local<f32>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    assets: Option<Res<DinoAssets>>,
-    snake_assets: Option<Res<crate::snake::SnakeAssets>>,
-    deck: Single<Entity, With<MoonDeck>>,
-    dinos: Query<(Entity, &Dino)>,
-    snakes: Query<(Entity, &crate::snake::Snake)>,
-) {
-    let (Some(assets), Some(snake_assets)) = (assets, snake_assets) else { return };
-    *timer += time.delta_secs();
-    if *timer < 30.0 {
-        return;
-    }
-    *timer = 0.0;
-    trex::maintain_population(&mut commands, &mut meshes, &assets, *deck, &dinos, 2, time.elapsed_secs() as u32);
-    crate::snake::maintain(&mut commands, &mut meshes, &snake_assets, *deck, &snakes, 2, time.elapsed_secs() as u32 + 7);
-}
 
 /// Colony ship status for the HUD; player death and respawn.
 #[allow(clippy::type_complexity)]

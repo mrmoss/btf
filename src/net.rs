@@ -34,7 +34,7 @@ use crate::{
 
 pub const PORT: u16 = 47800;
 const MAGIC: [u8; 3] = *b"BTF";
-const VERSION: u8 = 7;
+const VERSION: u8 = 9;
 /// Sends a second.
 const RATE: f32 = 20.0;
 /// Seconds of silence before a player is taken as gone.
@@ -398,7 +398,7 @@ fn receive(
     let by_hash: HashMap<u32, (Entity, ())> = vessels.iter().map(|(e, v, _)| (name_hash(v.name), (e, ()))).collect();
     // The ship we're flying ourselves, if any (being aboard one someone else
     // flies is fine: it moves as they fly it, and we with it).
-    let flying = player.iter().next().filter(|(p, _)| p.mode == Mode::Piloting).and_then(|(_, c)| {
+    let flying = player.iter().next().filter(|(p, _)| p.flying()).and_then(|(_, c)| {
         let mut e = c.parent();
         for _ in 0..6 {
             if is_ship.contains(e) {
@@ -685,7 +685,7 @@ fn write_mimic(w: W, m: &crate::player::Mimic) -> W {
         Item::Carbine => 3,
         Item::Relic => 4,
     };
-    let f = m.rolling as u8 | (m.airborne as u8) << 1 | (m.rising as u8) << 2 | (m.landing as u8) << 3 | (m.ready as u8) << 4 | (m.dead as u8) << 5 | (m.flashlight as u8) << 6;
+    let f = m.rolling as u8 | (m.airborne as u8) << 1 | (m.rising as u8) << 2 | (m.landing as u8) << 3 | (m.ready as u8) << 4 | (m.dead as u8) << 5 | (m.flashlight as u8) << 6 | (m.swim as u8) << 7;
     w.u8(f).f32(m.crouch).f32(m.pitch).u8(item)
 }
 
@@ -705,6 +705,7 @@ fn read_mimic(r: &mut R, piloting: bool) -> Option<crate::player::Mimic> {
         ready: f & 16 != 0,
         dead: f & 32 != 0,
         flashlight: f & 64 != 0,
+        swim: f & 128 != 0,
     })
 }
 
@@ -714,7 +715,7 @@ fn write_look(w: W, body: BodyType, l: &PlayerLook) -> W {
         BodyType::Female => 1,
         BodyType::Androgynous => 2,
     };
-    w.u8(body).u32(l.seed).u8(l.species).u8(l.variant).u8(l.arms).u8(l.outfit).u8(l.helmet).u8(l.armour).u8(l.boots).u8(l.primary).u8(l.secondary).u8(l.plate).u8(l.lights)
+    w.u8(body).u32(l.seed).u8(l.species).u8(l.variant).u8(l.arms).u8(l.outfit).u8(l.helmet).u8(l.armour).u8(l.boots).u8(l.primary).u8(l.secondary).u8(l.plate).u8(l.lights).u8(l.skin).u8(l.hair)
 }
 
 fn read_look(r: &mut R) -> Option<(u8, PlayerLook)> {
@@ -732,6 +733,8 @@ fn read_look(r: &mut R) -> Option<(u8, PlayerLook)> {
         secondary: r.u8()?,
         plate: r.u8()?,
         lights: r.u8()?,
+        skin: r.u8()?,
+        hair: r.u8()?,
     };
     Some((body, l))
 }
@@ -742,7 +745,7 @@ fn read_look(r: &mut R) -> Option<(u8, PlayerLook)> {
 fn place_beside_host(
     mut commands: Commands,
     mut net: ResMut<Net>,
-    remotes: Query<(&Remote, &ChildOf, &Transform), Without<Player>>,
+    remotes: Query<(&Remote, Option<&ChildOf>, &Transform), Without<Player>>,
     decks: Query<&Deck>,
     mut player: Query<(Entity, &mut Transform, &mut Player)>,
 ) {
@@ -750,6 +753,7 @@ fn place_beside_host(
         return;
     }
     let Some((rm, parent, rtf)) = remotes.iter().find(|(r, ..)| r.id == 0) else { return };
+    info!("net: the host is at {:.1?} on {:?}", rm.goal, rm.anchor);
     net.placed = true;
     // (Testing: a joiner given its own start on the station keeps it.)
     if std::env::var_os("BTF_STATION_AT").is_some() {
@@ -757,8 +761,13 @@ fn place_beside_host(
         return;
     }
     if rm.anchor.0 == 0 {
+        // Out on a world (or floating in space): put down beside them there
+        // (worlds::join_beside finds the world and the ground).
+        commands.insert_resource(crate::worlds::JoinAt(rtf.translation + rtf.rotation * Vec3::new(1.5, 0.0, 0.0)));
+        net.status = format!("{} - BESIDE THE HOST", net.status);
         return;
     }
+    let Some(parent) = parent else { return };
     let Ok(deck) = decks.get(parent.parent()) else { return };
     // (Not into a fighter's one-seat cockpit: there's no room to stand.)
     let room: f32 = deck.floors.iter().map(|f| f.size().x * f.size().y).sum();
@@ -858,7 +867,7 @@ fn send(
     let Ok((p, parent, pgt, ptf)) = player.single() else { return };
     let deck = parent.parent();
     let ship = crate::player::vessel_of(deck, &is_ship, &parents);
-    let flying = ship.filter(|_| p.mode == Mode::Piloting);
+    let flying = ship.filter(|_| p.flying());
     let t = now(&time);
     if t < net.next_send {
         return;

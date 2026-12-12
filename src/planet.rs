@@ -348,6 +348,10 @@ pub struct TerrainExt {
     /// World frame to the planet's (see `follow_planet`).
     #[uniform(108)]
     pub to_planet: Mat4,
+    /// x: which world (0 the jungle moon, 1 Rime, 2 Cinder, 3 Ochre): how
+    /// the shader colours its four grounds.
+    #[uniform(109)]
+    pub world: Vec4,
 }
 
 impl bevy::pbr::MaterialExtension for TerrainExt {
@@ -405,7 +409,31 @@ fn terrain_material(assets: &AssetServer, materials: &mut Assets<TerrainMaterial
             forest: load("polyhaven/forest_ground_04/albedo.png"),
             rock: load("polyhaven/moon_rock_03/textures/moon_rock_03_diff_1k.jpg"),
             to_planet: Mat4::IDENTITY,
+            world: Vec4::ZERO,
         },
+    })
+}
+
+/// The other worlds' ground (see `worlds.rs` for where each of the four
+/// lies): Rime's fresh snow, packed snow, blue ice and dark rock; Cinder's
+/// ash, scoria, fresh lava rock (cracks still glowing) and crag; Ochre's
+/// dune sand, cracked pans, gravel plains and banded sandstone.
+pub fn world_terrain(assets: &AssetServer, materials: &mut Assets<TerrainMaterial>, world: u8) -> Handle<TerrainMaterial> {
+    let repeat = |s: &mut ImageLoaderSettings| {
+        let mut d = ImageSamplerDescriptor::linear();
+        d.set_address_mode(ImageAddressMode::Repeat);
+        d.anisotropy_clamp = 8;
+        s.sampler = ImageSampler::Descriptor(d);
+    };
+    let load = |id: &str| -> Handle<Image> { assets.load_with_settings(format!("polyhaven/{id}/albedo.jpg"), repeat) };
+    let ids = match world {
+        1 => ["snow_02", "snow_01", "marble_cliff_01", "dark_rock_02"],
+        2 => ["burned_ground_01", "rocks_ground_06", "dark_rock_02", "dark_rock_02"],
+        _ => ["aerial_sand", "mud_cracked_dry_03", "gravelly_sand", "rock_boulder_cracked"],
+    };
+    materials.add(TerrainMaterial {
+        base: StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 1.0, reflectance: 0.0, ..default() },
+        extension: TerrainExt { sand: load(ids[0]), grass: load(ids[1]), forest: load(ids[2]), rock: load(ids[3]), to_planet: Mat4::IDENTITY, world: Vec4::new(world as f32, 0.0, 0.0, 0.0) },
     })
 }
 

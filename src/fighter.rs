@@ -60,7 +60,7 @@ fn laser_arms(
     let dt = time.delta_secs();
     let (fighter_e, fgt, ship) = *fighter;
     let (player, parent) = *player;
-    let flying = player.mode == crate::player::Mode::Piloting && parent.parent() == fighter_e && !ship.docked;
+    let flying = player.flying() && parent.parent() == fighter_e && !ship.docked;
     let want = if flying { 1.0 } else { 0.0 };
     guns.deploy += (want - guns.deploy).clamp(-dt * 1.2, dt * 1.2);
     guns.cooldown = (guns.cooldown - dt).max(0.0);

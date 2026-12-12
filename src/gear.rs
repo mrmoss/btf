@@ -583,15 +583,23 @@ fn use_gear(
         }
     }
     let (player_e, player, parent) = *player;
-    if player.mode != Mode::Walking || !controls.grabbed || controls.scripted || gear.item == Item::Hands {
+    // (Swimming, the gun's put away: no shooting, no scanning.)
+    if player.mode != Mode::Walking || !controls.grabbed || controls.scripted || gear.item == Item::Hands || player.swim > 0.5 {
         gear.scan_progress = 0.0;
         return;
     }
     let Ok((deck, deck_gt)) = decks.get(parent.parent()) else { return };
     let deck_e = parent.parent();
     let to_deck = deck_gt.affine().inverse();
-    let origin = camera.translation();
-    let dir = camera.forward().as_vec3();
+    // (In the outfitter the camera looks at you: shots leave the muzzle
+    // straight ahead of your body instead.)
+    let (origin, dir) = if controls.customize {
+        let d = deck_gt.rotation() * (Quat::from_rotation_y(player.body_yaw) * Vec3::NEG_Z);
+        let m = muzzles.iter().find(|(m, _)| m.third_person && m.item == gear.item).map(|(_, g)| g.translation()).unwrap_or(camera.translation());
+        (m + d * 0.05, d)
+    } else {
+        (camera.translation(), camera.forward().as_vec3())
+    };
     let lo = to_deck.transform_point3(origin);
     let ld = to_deck.transform_vector3(dir).normalize();
     let env = march(deck, lo, ld, RANGE);
@@ -740,7 +748,7 @@ fn show_gear(
             }
         }
     }
-    let walking = player.mode == Mode::Walking;
+    let walking = player.mode == Mode::Walking && player.swim < 0.5;
     // Your arms in first person, when you're holding something.
     for mut vis in &mut fp_rig {
         let show = walking && !controls.external && gear.item != Item::Hands;

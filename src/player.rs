@@ -33,7 +33,8 @@ impl Plugin for PlayerPlugin {
                     .chain()
                     .in_set(PlayerSet)
                     .before(crate::ship::ShipSim),
-            );
+            )
+            .add_systems(PostUpdate, swim_pose.before(bevy::transform::TransformSystems::Propagate));
     }
 }
 
@@ -45,6 +46,13 @@ pub struct PlayerSet;
 pub enum Mode {
     Walking,
     Piloting,
+}
+
+impl Player {
+    /// At the helm and flying (not at one of the other stations).
+    pub fn flying(&self) -> bool {
+        self.mode == Mode::Piloting && !self.station
+    }
 }
 
 #[derive(Component)]
@@ -69,6 +77,18 @@ pub struct Player {
     pub roll_dir: Vec2,
     /// Height of what you're standing on above the deck's ground (a crate, a table).
     pub stand: f32,
+    /// In deep water: 0 on your feet, 1 swimming (eased between).
+    pub swim: f32,
+    /// Swimming: your way through the water (deck frame, m/s), which the
+    /// water slows and you push along.
+    pub swim_vel: Vec3,
+    /// Swimming: how far the body's nosed down (negative) or up, radians.
+    pub swim_tilt: f32,
+    /// Swimming with your head under the surface.
+    pub under: bool,
+    /// Sitting at a station (not the helm): the helm's view, your own
+    /// camera, the turrets; the ship isn't yours to fly.
+    pub station: bool,
 }
 
 #[derive(Component)]
@@ -89,6 +109,8 @@ pub struct Controls {
     /// Chase-camera orbit (yaw, pitch), dragged with the right mouse button.
     pub orbit: Vec2,
     pub near_chair: Option<Vec3>,
+    /// The seat within reach is a station, not the helm.
+    pub near_station: bool,
     /// Label of a usable ladder/hatch within reach.
     pub near_hatch: Option<&'static str>,
     /// Set by the debug screenshot script to stop real input interfering.
@@ -138,8 +160,12 @@ pub fn spawn_player(
     // BTF_CFG=helmet,armour,boots,primary,secondary,plate,lights (testing the outfitter).
     if let Ok(v) = std::env::var("BTF_CFG") {
         let n: Vec<u8> = v.split(',').filter_map(|x| x.parse().ok()).collect();
-        if n.len() == 7 {
+        if n.len() >= 7 {
             (look.helmet, look.armour, look.boots, look.primary, look.secondary, look.plate, look.lights) = (n[0], n[1], n[2], n[3], n[4], n[5], n[6]);
+        }
+        // (Two more: skin, hair.)
+        if n.len() == 9 {
+            (look.skin, look.hair) = (n[7], n[8]);
         }
     }
     commands.insert_resource(look);
@@ -163,6 +189,11 @@ pub fn spawn_player(
                 roll: -1.0,
                 roll_dir: Vec2::Y,
                 stand: 0.0,
+                swim: 0.0,
+                swim_vel: Vec3::ZERO,
+                swim_tilt: 0.0,
+                under: false,
+                station: false,
             },
             Transform::from_xyz(0.5, 0.0, 6.5),
             Visibility::default(),
@@ -264,7 +295,7 @@ pub fn spawn_player_body(commands: &mut Commands, player: Entity, meshes: &mut A
     outfit.helmeted = true;
     const HAIR: [(f32, f32, f32); 8] = [(0.04, 0.03, 0.03), (0.1, 0.06, 0.04), (0.22, 0.13, 0.07), (0.35, 0.14, 0.06), (0.62, 0.48, 0.28), (0.45, 0.45, 0.45), (0.1, 0.2, 0.45), (0.5, 0.08, 0.1)];
     let (hr, hg, hb) = HAIR[(r(1) * HAIR.len() as f32) as usize % HAIR.len()];
-    outfit.hair_color = Color::srgb(hr, hg, hb);
+    outfit.hair_color = morph.hair.unwrap_or(Color::srgb(hr, hg, hb));
     // Your build and skin tone vary; the coverall stays a coverall (no hue shift).
     if morph.key < 900 || morph.key >= 1000 {
         // Not human: no hair.
@@ -303,6 +334,63 @@ pub struct PlayerLook {
     pub secondary: u8,
     pub plate: u8,
     pub lights: u8,
+    /// Skin colour (0 = your own, or your species'): from `HUMAN_SKIN` for
+    /// people, `ALIEN_SKIN` for everyone else.
+    pub skin: u8,
+    /// Hair colour (0 = your own): from `HAIR_COLOURS`.
+    pub hair: u8,
+}
+
+/// The outfitter's skin tones for people (entry 0 = the one you were born with).
+pub const HUMAN_SKIN: [(&str, [f32; 3]); 9] = [
+    ("YOUR OWN", [0.0; 3]),
+    ("PORCELAIN", [0.93, 0.78, 0.7]),
+    ("FAIR", [0.86, 0.68, 0.57]),
+    ("LIGHT", [0.8, 0.62, 0.5]),
+    ("OLIVE", [0.7, 0.56, 0.4]),
+    ("TAN", [0.62, 0.44, 0.32]),
+    ("BROWN", [0.47, 0.32, 0.22]),
+    ("DARK", [0.33, 0.22, 0.15]),
+    ("DEEP", [0.22, 0.14, 0.1]),
+];
+
+/// Skin colours for other species (entry 0 = the species' own).
+pub const ALIEN_SKIN: [(&str, [f32; 3]); 12] = [
+    ("SPECIES", [0.0; 3]),
+    ("SKY BLUE", [0.42, 0.66, 1.0]),
+    ("TEAL", [0.3, 0.72, 0.66]),
+    ("JADE", [0.35, 0.62, 0.32]),
+    ("MOSS", [0.17, 0.27, 0.17]),
+    ("VIOLET", [0.4, 0.3, 1.0]),
+    ("CRIMSON", [0.66, 0.18, 0.18]),
+    ("BRICK", [0.66, 0.44, 0.36]),
+    ("GOLD", [0.85, 0.65, 0.25]),
+    ("BONE", [0.85, 0.82, 0.72]),
+    ("ASH", [0.45, 0.45, 0.48]),
+    ("SLATE", [0.07, 0.08, 0.085]),
+];
+
+/// Hair colours (entry 0 = the one you were born with).
+pub const HAIR_COLOURS: [(&str, [f32; 3]); 15] = [
+    ("YOUR OWN", [0.0; 3]),
+    ("BLACK", [0.04, 0.03, 0.03]),
+    ("DARK BROWN", [0.1, 0.06, 0.04]),
+    ("BROWN", [0.22, 0.13, 0.07]),
+    ("AUBURN", [0.35, 0.14, 0.06]),
+    ("COPPER", [0.6, 0.25, 0.08]),
+    ("BLONDE", [0.62, 0.48, 0.28]),
+    ("PLATINUM", [0.85, 0.8, 0.68]),
+    ("GREY", [0.45, 0.45, 0.45]),
+    ("WHITE", [0.9, 0.9, 0.9]),
+    ("BLUE", [0.1, 0.2, 0.45]),
+    ("RED", [0.5, 0.08, 0.1]),
+    ("GREEN", [0.12, 0.38, 0.16]),
+    ("VIOLET", [0.32, 0.14, 0.5]),
+    ("PINK", [0.85, 0.4, 0.6]),
+];
+
+fn rgb(c: [f32; 3]) -> Color {
+    Color::srgb(c[0], c[1], c[2])
 }
 
 impl PlayerLook {
@@ -316,9 +404,22 @@ impl PlayerLook {
             _ => {
                 let mut m = crate::alien::Morph::human(self.seed, true);
                 m.key = 900 + m.key % 100;
+                // (Its own key: the skin texture is painted with the tone.)
+                if self.skin > 0 {
+                    let c = rgb(HUMAN_SKIN[self.skin as usize % HUMAN_SKIN.len()].1);
+                    m.skin = c;
+                    m.pattern_color = c;
+                    m.key = 950 + self.skin as u32 % HUMAN_SKIN.len() as u32;
+                }
+                if self.hair > 0 {
+                    m.hair = Some(rgb(HAIR_COLOURS[self.hair as usize % HAIR_COLOURS.len()].1));
+                }
                 return m;
             }
         };
+        if self.skin > 0 {
+            m.tint = Some(rgb(ALIEN_SKIN[self.skin as usize % ALIEN_SKIN.len()].1));
+        }
         match self.arms {
             1 => m.arms4 = false,
             2 => m.arms4 = true,
@@ -452,6 +553,7 @@ fn interact(
     let deck_e = parent.parent();
     let Ok(deck) = decks.get(deck_e) else { return };
     controls.near_chair = None;
+    controls.near_station = false;
     controls.near_hatch = None;
     // A hatch works when the deck on the other end is docked to this one.
     // (Or another deck of the same vessel: a ladder between its levels.)
@@ -461,6 +563,8 @@ fn interact(
             || parents.get(target).ok().zip(parents.get(deck_e).ok()).is_some_and(|(a, b)| a.parent() == b.parent())
     };
     let mut hatch_use = None;
+    // (Which way the station within reach faces.)
+    let mut station_yaw = 0.0f32;
     if p.mode == Mode::Walking {
         for h in &deck.hatches {
             let Some(target) = h.target else { continue };
@@ -496,6 +600,25 @@ fn interact(
                 controls.near_chair = Some(*c);
             }
         }
+        // The other stations (the helm wins if both are in reach).
+        if controls.near_chair.is_none() {
+            let mut best = 1.2f32;
+            for (c, cy) in &deck.stations {
+                let d = Vec2::new(tf.translation.x - c.x, tf.translation.z - c.z).length();
+                if taken.iter().any(|(de, at)| *de == deck_e && Vec2::new(at.x - c.x, at.z - c.z).length() < 0.8) {
+                    if d < 1.2 {
+                        controls.near_hatch = Some("STATION TAKEN");
+                    }
+                    continue;
+                }
+                if d < best {
+                    best = d;
+                    controls.near_chair = Some(*c);
+                    controls.near_station = true;
+                    station_yaw = *cy;
+                }
+            }
+        }
     }
     tf.rotation = Quat::from_rotation_y(p.yaw);
     if controls.scripted {
@@ -511,6 +634,7 @@ fn interact(
         if let Ok((so, ..)) = seat_only.get(f) {
             commands.entity(player_e).insert(ChildOf(f));
             p.mode = Mode::Piloting;
+            p.station = false;
             p.seat = so.seat;
             p.yaw = 0.0;
             p.body_yaw = 0.0;
@@ -532,9 +656,13 @@ fn interact(
     match (p.mode, controls.near_chair) {
         (Mode::Walking, Some(chair)) => {
             p.mode = Mode::Piloting;
+            p.station = controls.near_station;
             p.seat = chair;
+            // (A station may face a side console, and you sit facing it; but
+            // you look out from the helm, forward.)
+            let facing = if p.station { station_yaw } else { 0.0 };
             p.yaw = 0.0;
-            p.body_yaw = 0.0;
+            p.body_yaw = facing;
             p.pitch = 0.0;
             tf.translation = chair;
             // (A fresh seat: view centred, chase camera back where it's built.)
@@ -555,8 +683,12 @@ fn interact(
         }
         (Mode::Piloting, _) => {
             p.mode = Mode::Walking;
-            // Step out behind the seat, still facing forward.
-            tf.translation = p.seat + Vec3::new(0.0, 0.0, 0.9);
+            p.station = false;
+            p.pitch = 0.0;
+            // Step out behind the seat, still facing the way it does.
+            tf.translation = p.seat + Quat::from_rotation_y(p.body_yaw) * Vec3::new(0.0, 0.0, 0.9);
+            tf.translation.y = 0.0;
+            p.yaw = p.body_yaw;
         }
         _ => {}
     }
@@ -624,16 +756,70 @@ fn walk(
         p.roll = 0.0;
         p.roll_dir = dir;
     }
+    p.swim += ((swimming as u8 as f32) - p.swim) * (dt * 5.0).min(1.0);
+    // (Not swimming: whatever way you were going in the water is spent.)
+    if !swimming {
+        p.swim_vel = Vec3::ZERO;
+        p.under = false;
+        p.swim_tilt *= 1.0 - (dt * 5.0).min(1.0);
+    }
     if swimming {
-        // Afloat: drawn up to the surface (your head out of it), or swimming
-        // up or down; no further up than that, no further down than the bottom.
+        // Swimming: you go the way you look (look down and push on to dive,
+        // up to come up), Space kicks up, Ctrl down; Shift swims hard. The
+        // water holds you back: you glide to a stop, and you can't turn on
+        // the spot. Left alone you bob up to float at the surface, head out.
         let float = water - FLOAT_DEPTH;
         let up = live && keys.pressed(KeyCode::Space);
         let down = live && keys.pressed(KeyCode::ControlLeft);
-        let want = if down { -2.2 } else if up { 2.0 } else { ((float - p.hop) * 2.5).clamp(-1.5, 1.5) };
-        p.vy += (want - p.vy) * (dt * 4.0).min(1.0);
-        p.hop = (p.hop + p.vy * dt).clamp(p.stand, float.max(p.stand));
+        let hard = live && keys.pressed(KeyCode::ShiftLeft);
+        let near_top = p.hop >= float - 0.6;
+        let look = Quat::from_rotation_y(p.yaw) * Quat::from_rotation_x(p.pitch);
+        let mut dir = look * Vec3::NEG_Z * input.y + Quat::from_rotation_y(p.yaw) * Vec3::X * input.x;
+        // (At the surface, looking level or up just swims along it: only
+        // looking well down takes you under.)
+        let along_top = near_top && p.pitch > -0.35 && !down;
+        if along_top {
+            dir.y = 0.0;
+        }
+        let dir = dir.normalize_or_zero();
+        let pace = if hard { SWIM_FAST } else { SWIM_SPEED };
+        let mut want = dir * pace;
+        if along_top && !up {
+            // (Held at the surface as you go.)
+            want.y = ((float - p.hop) * 2.5).clamp(-1.0, 1.0);
+        }
+        if up {
+            want.y = want.y.max(0.0) + 1.6;
+        } else if down {
+            want.y = want.y.min(0.0) - 1.6;
+        } else if input == Vec2::ZERO {
+            // Afloat: drawn to the surface near it, a slow rise deeper down.
+            want.y = if p.hop > float - 1.2 { ((float - p.hop) * 2.0).clamp(-1.0, 1.0) } else { 0.35 };
+        }
+        // Strokes push you on quickly; the water stops you slowly.
+        let rate = if want.length_squared() > p.swim_vel.length_squared() { 3.0 } else { 1.6 };
+        let v = p.swim_vel;
+        p.swim_vel = v + (want - v) * (dt * rate).min(1.0);
+        p.hop += p.swim_vel.y * dt;
+        if p.hop >= float {
+            p.hop = float.max(p.stand);
+            p.swim_vel.y = p.swim_vel.y.min(0.0);
+        }
+        if p.hop <= p.stand {
+            p.hop = p.stand;
+            p.swim_vel.y = p.swim_vel.y.max(0.0);
+        }
+        p.vy = p.swim_vel.y;
         p.roll = -1.0;
+        // Head under (your head's about a metre and a half over your feet
+        // afloat, held up out of it).
+        p.under = p.hop < float - 0.35;
+        // The body lies along the way it's going (level when still).
+        let flat = p.swim_vel.xz().length();
+        // (Only your own strokes: drifting up, or kicking straight up or
+        // down, you stay upright, treading water.)
+        let tilt = if input != Vec2::ZERO && flat + p.swim_vel.y.abs() > 0.3 { p.swim_vel.y.atan2(flat.max(0.2)).clamp(-1.35, 1.0) } else { 0.0 };
+        p.swim_tilt += (tilt - p.swim_tilt) * (dt * 3.0).min(1.0);
     } else {
         p.vy -= 9.8 * dt;
         p.hop = (p.hop + p.vy * dt).max(p.stand);
@@ -653,9 +839,12 @@ fn walk(
 
     let mut speed = if keys.pressed(KeyCode::ShiftLeft) && p.crouch < 0.5 && !swimming { RUN_SPEED } else { WALK_SPEED };
     speed *= 1.0 - 0.55 * p.crouch;
-    // Water drags at you: more the deeper it is, half speed swimming.
-    speed *= if swimming { 0.5 } else { 1.0 - 0.4 * (water / SWIM_DEPTH).clamp(0.0, 1.0) };
+    // Water drags at you wading: more the deeper it is.
+    speed *= 1.0 - 0.4 * (water / SWIM_DEPTH).clamp(0.0, 1.0);
     let mut wish = (tf.rotation * Vec3::NEG_Z * input.y + tf.rotation * Vec3::X * input.x) * speed;
+    if swimming {
+        wish = Vec3::new(p.swim_vel.x, 0.0, p.swim_vel.z);
+    }
     if p.roll >= 0.0 {
         // Committed to the roll: fast and in a straight line.
         p.roll += dt / 0.65;
@@ -666,7 +855,7 @@ fn walk(
         }
     }
 
-    let target = if input == Vec2::ZERO { 0.0 } else { 1.0 };
+    let target = if input == Vec2::ZERO || swimming { 0.0 } else { 1.0 };
     p.moving += (target - p.moving) * (dt * 8.0).min(1.0);
     p.bob += dt * speed * 2.4 * p.moving;
     if controls.customize {
@@ -706,7 +895,7 @@ fn walk(
     }
     // Out on a world: no walking straight up a cliff (anything steeper than
     // one in one). Down is always fine.
-    if deck.ground.is_some() && p.roll < 0.0 {
+    if deck.ground.is_some() && p.roll < 0.0 && !swimming {
         let run = (pos - old).length();
         if run > 1.0e-4 && deck.ground_y(pos) - deck.ground_y(old) > run {
             if std::env::var_os("BTF_WALKLOG").is_some() {
@@ -759,6 +948,15 @@ fn walk(
         let may_board = !ground_pair || (cells.contains(deck_e) && !cells.contains(other_e));
         if may_board && other.on_floor(q2) && !deck.airlocks.iter().any(|a| a.rect.contains(pos)) {
             aboard = Some(other_e);
+        }
+    }
+    // Swimming, you keep your depth as the bottom rises and falls under
+    // you (your height's kept from the ground: shift it by the change).
+    if swimming && deck.ground.is_some() {
+        p.hop += deck.ground_y(old) - deck.ground_y(pos);
+        if p.hop < 0.0 {
+            // (The bottom comes up to meet you: you're carried up its slope.)
+            p.hop = 0.0;
         }
     }
     // What's underfoot here: the top of a crate or table you're above, or the floor.
@@ -814,7 +1012,11 @@ const STEP: f32 = 0.35;
 const SWIM_DEPTH: f32 = 1.3;
 
 /// Swimming, your feet hang this far under the surface (your head's out).
-const FLOAT_DEPTH: f32 = 1.45;
+pub const FLOAT_DEPTH: f32 = 1.45;
+
+/// Swimming speeds (m/s): a steady stroke, and swimming hard (Shift).
+const SWIM_SPEED: f32 = 1.7;
+const SWIM_FAST: f32 = 2.9;
 
 /// Height (above the deck's ground) of the highest thing under you that you
 /// are at or above: box tops you've climbed or jumped onto, else 0.
@@ -902,15 +1104,16 @@ fn helm(
     buttons: Res<ButtonInput<MouseButton>>,
     (mouse, scroll): (Res<AccumulatedMouseMotion>, Res<bevy::input::mouse::AccumulatedMouseScroll>),
     mut controls: ResMut<Controls>,
-    player: Single<(&Player, &ChildOf)>,
+    mut player: Single<(&mut Player, &ChildOf)>,
     is_ship: Query<(), With<Ship>>,
     parents: Query<&ChildOf>,
     mut ships: Query<&mut Ship>,
+    mut was_external: Local<bool>,
 ) {
     if controls.scripted {
         return;
     }
-    let (player, parent) = *player;
+    let (ref mut player, parent) = *player;
     // Every vessel without a pilot coasts with engines idle; gyros hold attitude.
     for mut ship in &mut ships {
         ship.thrust = Vec3::ZERO;
@@ -918,6 +1121,38 @@ fn helm(
         ship.braking = false;
     }
     if player.mode != Mode::Piloting {
+        return;
+    }
+    if player.station {
+        // At a station: the mouse is your own camera. In the seat's view
+        // you look round from it; outside (V), it swings the chase camera
+        // round the ship (the wheel pulls it in or out). C centres it.
+        // (The chase camera is worked out from the seat facing forward;
+        // back in the seat's own view you face the way the seat does.)
+        if controls.external {
+            player.yaw = 0.0;
+            player.pitch = 0.0;
+        }
+        *was_external = controls.external;
+        if controls.grabbed {
+            if controls.external {
+                controls.orbit += Vec2::new(-mouse.delta.x, -mouse.delta.y) * 0.004;
+                controls.orbit.y = controls.orbit.y.clamp(-1.3, 1.3);
+                if scroll.delta.y != 0.0 {
+                    let k = if scroll.unit == bevy::input::mouse::MouseScrollUnit::Pixel { 0.004 } else { 0.12 };
+                    let z = if controls.chase_zoom > 0.0 { controls.chase_zoom } else { 1.0 };
+                    controls.chase_zoom = (z * (1.0 - scroll.delta.y.clamp(-3.0, 3.0) * k)).clamp(0.35, 8.0);
+                }
+            } else {
+                player.yaw = (player.yaw - mouse.delta.x * LOOK_SENS).clamp(-2.4, 2.4);
+                player.pitch = (player.pitch - mouse.delta.y * LOOK_SENS).clamp(-1.2, 1.2);
+            }
+        }
+        if keys.just_pressed(KeyCode::KeyC) {
+            controls.orbit = Vec2::ZERO;
+            player.yaw = 0.0;
+            player.pitch = 0.0;
+        }
         return;
     }
     let Some(vessel) = vessel_of(parent.parent(), &is_ship, &parents) else { return };
@@ -1011,6 +1246,8 @@ fn camera_rig(
             let sway = (player.bob * 0.5).sin() * 0.02 * player.moving;
             let roll = if player.roll >= 0.0 { (player.roll * std::f32::consts::PI).sin() } else { 0.0 };
             let eye = EYE_STANDING * (1.0 - 0.38 * player.crouch) - roll * 0.9;
+            // (Swimming: head just out of the water, or where it is under it.)
+            let eye = eye + (SWIM_LIFT + 0.12 - eye) * player.swim;
             tf.translation = Vec3::new(sway, eye + bob, 0.0);
             tf.rotation = Quat::from_rotation_x(player.pitch - roll * 0.5);
         }
@@ -1070,7 +1307,13 @@ fn camera_rig(
         }
         (Mode::Piloting, false) => {
             tf.translation = Vec3::new(0.0, EYE_SEATED, -0.05);
-            tf.rotation = Quat::IDENTITY;
+            tf.rotation = if player.station { Quat::from_rotation_x(player.pitch) } else { Quat::IDENTITY };
+            // At a station you see what the helm sees: from the helm's eye
+            // (a little ahead of the pilot's face), looking round from there.
+            if let (true, Some(helm)) = (player.station, deck.chairs.first()) {
+                let eye = *helm + Vec3::new(0.0, EYE_SEATED, -0.35);
+                tf.translation = Quat::from_rotation_y(player.yaw).inverse() * (eye - ptf.translation);
+            }
         }
         (Mode::Piloting, true) => {
             let vessel = if deck_is_vessel { Some(deck_e) } else { parents.get(deck_e).ok().map(|c| c.parent()) };
@@ -1136,11 +1379,14 @@ pub struct Mimic {
     pub ready: bool,
     pub dead: bool,
     pub flashlight: bool,
+    /// Swimming (then `pitch` is how the body's tilted, not the look).
+    pub swim: bool,
 }
 
 impl Mimic {
     pub fn of(p: &Player, gear: &crate::gear::Gear, dead: bool) -> Self {
-        let airborne = p.hop > p.stand + 0.05;
+        let swim = p.swim > 0.5 && p.mode == Mode::Walking;
+        let airborne = p.hop > p.stand + 0.05 && !swim;
         Self {
             piloting: p.mode == Mode::Piloting,
             rolling: p.roll >= 0.0,
@@ -1148,11 +1394,54 @@ impl Mimic {
             rising: p.vy > 0.8,
             landing: p.vy < -1.0 && p.hop - p.stand < 0.7,
             crouch: p.crouch,
-            pitch: p.pitch,
-            item: gear.item,
-            ready: gear.ready > 0.0,
+            pitch: if swim { p.swim_tilt } else { p.pitch },
+            // (Swimming, the gun's put away.)
+            item: if swim { crate::gear::Item::Hands } else { gear.item },
+            ready: gear.ready > 0.0 && !swim,
             dead,
             flashlight: gear.flashlight,
+            swim,
+        }
+    }
+}
+
+/// Swimming, the body is lifted this far off your feet's place (the swim
+/// animations have the waterline at the body's root) and tilted along
+/// the way it's going: for you and for other players alike.
+const SWIM_LIFT: f32 = 1.45;
+
+#[allow(clippy::type_complexity)]
+fn swim_pose(
+    time: Res<Time>,
+    models: Query<&crate::rig::RigModel>,
+    parents: Query<&ChildOf>,
+    players: Query<&Player>,
+    mimics: Query<&Mimic>,
+    mut tfs: Query<&mut Transform>,
+    mut blend: Local<std::collections::HashMap<Entity, f32>>,
+) {
+    let dt = time.delta_secs();
+    for rig in &models {
+        let Ok(owner) = parents.get(rig.person).map(|c| c.parent()) else { continue };
+        let (swim, tilt, ours) = if let Ok(p) = players.get(owner) {
+            (p.swim * (p.mode == Mode::Walking) as u8 as f32, p.swim_tilt, true)
+        } else if let Ok(m) = mimics.get(owner) {
+            let b = blend.entry(owner).or_insert(0.0);
+            *b += ((m.swim as u8 as f32) - *b) * (dt * 5.0).min(1.0);
+            (*b, if m.swim { m.pitch } else { 0.0 }, false)
+        } else {
+            continue;
+        };
+        let Ok(mut tf) = tfs.get_mut(rig.person) else { continue };
+        if ours {
+            // (Your body's turn is set afresh every frame: tilt it on top.)
+            if swim > 0.001 {
+                tf.translation.y = SWIM_LIFT * swim;
+                tf.rotation *= Quat::from_rotation_x(tilt * swim);
+            }
+        } else if swim > 0.001 || tf.translation.y != 0.0 {
+            tf.translation.y = SWIM_LIFT * swim;
+            tf.rotation = Quat::from_rotation_x(tilt * swim);
         }
     }
 }

@@ -103,18 +103,9 @@ fn spawn_fauna(
     let eye = materials.add(StandardMaterial { base_color: Color::srgb(0.02, 0.02, 0.02), perceptual_roughness: 0.1, ..default() });
 
     let fa = FaunaAssets { hide, stripe, lizard, wing, glow, eye };
+    // (The jungle moon has only its small local wildlife now: wildlife.rs.)
     commands.entity(deck).insert(Populated);
-    for (h, home) in [Vec2::new(-120.0, 60.0), Vec2::new(90.0, 120.0), Vec2::new(-60.0, -140.0)].into_iter().enumerate() {
-        spawn_herd(&mut commands, &mut meshes, &fa, deck, home, h as i32, 6);
-    }
-    for k in 0..14 {
-        let at = Vec2::new(hash3(k, 0, 4, 19) - 0.5, hash3(k, 1, 4, 19) - 0.5) * 300.0;
-        spawn_skitterer(&mut commands, &mut meshes, &fa, deck, at, k);
-    }
-    for k in 0..7 {
-        let c = Vec2::new(hash3(k, 0, 8, 13) - 0.5, hash3(k, 1, 8, 13) - 0.5) * 200.0;
-        spawn_glider(&mut commands, &mut meshes, &fa, deck, c, k);
-    }
+    let _ = &mut meshes;
     commands.insert_resource(fa);
 }
 
@@ -136,6 +127,10 @@ fn populate_patches(
         // (From the cell and world, not where it sits on screen: the same
         // creatures in every player's game.)
         let world = dk.ground.as_ref().map_or(0, |g| g.world) as i64;
+        // (The jungle moon keeps only its small local wildlife: wildlife.rs.)
+        if world == 0 {
+            continue;
+        }
         let k = cell.key ^ (world << 40);
         let seed = (k ^ (k >> 32)) as i32;
         let r = |k: i32| hash3(seed, k, 3, 71);

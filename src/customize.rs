@@ -5,7 +5,7 @@ use bevy::prelude::*;
 
 use crate::{
     clothes::{default_helmet, player_outfit, ARMOUR_NAMES, BOOT_NAMES, HELMET_NAMES, LIGHTS, PALETTE, PLAYER_OUTFITS},
-    player::{BodyType, Controls, ForceBody, Mode, Player, PlayerLook},
+    player::{BodyType, Controls, ForceBody, Mode, Player, PlayerLook, ALIEN_SKIN, HAIR_COLOURS, HUMAN_SKIN},
 };
 
 pub struct CustomizePlugin;
@@ -24,7 +24,7 @@ struct Outfitter {
 #[derive(Component)]
 struct Panel;
 
-const ROWS: [&str; 11] = ["BODY", "SPECIES", "ARMS", "OUTFIT", "HELMET", "ARMOUR", "BOOTS", "MAIN COLOUR", "TRIM COLOUR", "PLATE COLOUR", "LIGHTS"];
+const ROWS: [&str; 13] = ["BODY", "SPECIES", "ARMS", "SKIN", "HAIR", "OUTFIT", "HELMET", "ARMOUR", "BOOTS", "MAIN COLOUR", "TRIM COLOUR", "PLATE COLOUR", "LIGHTS"];
 
 #[allow(clippy::too_many_arguments)]
 fn outfitter(
@@ -95,19 +95,28 @@ fn outfitter(
                 if look.species == 4 {
                     look.species = cycle(look.species, 7);
                 }
+                // (People and other species have different skin choices.)
+                look.skin = 0;
             }
             2 => {
                 if look.species != 0 {
                     look.arms = cycle(look.arms, 3);
                 }
             }
-            3 => look.outfit = cycle(look.outfit, PLAYER_OUTFITS),
-            4 => look.helmet = cycle(look.helmet, HELMET_NAMES.len()),
-            5 => look.armour = cycle(look.armour, ARMOUR_NAMES.len()),
-            6 => look.boots = cycle(look.boots, BOOT_NAMES.len()),
-            7 => look.primary = cycle(look.primary, PALETTE.len()),
-            8 => look.secondary = cycle(look.secondary, PALETTE.len()),
-            9 => look.plate = cycle(look.plate, PALETTE.len()),
+            3 => look.skin = cycle(look.skin, if look.species == 0 { HUMAN_SKIN.len() } else { ALIEN_SKIN.len() }),
+            4 => {
+                // (Only people have hair.)
+                if look.species == 0 {
+                    look.hair = cycle(look.hair, HAIR_COLOURS.len());
+                }
+            }
+            5 => look.outfit = cycle(look.outfit, PLAYER_OUTFITS),
+            6 => look.helmet = cycle(look.helmet, HELMET_NAMES.len()),
+            7 => look.armour = cycle(look.armour, ARMOUR_NAMES.len()),
+            8 => look.boots = cycle(look.boots, BOOT_NAMES.len()),
+            9 => look.primary = cycle(look.primary, PALETTE.len()),
+            10 => look.secondary = cycle(look.secondary, PALETTE.len()),
+            11 => look.plate = cycle(look.plate, PALETTE.len()),
             _ => look.lights = cycle(look.lights, LIGHTS.len()),
         }
     }
@@ -123,6 +132,8 @@ fn outfitter(
         body.label().to_string(),
         species,
         arms,
+        if look.species == 0 { HUMAN_SKIN[look.skin as usize % HUMAN_SKIN.len()].0 } else { ALIEN_SKIN[look.skin as usize % ALIEN_SKIN.len()].0 }.to_string(),
+        if look.species == 0 { HAIR_COLOURS[look.hair as usize % HAIR_COLOURS.len()].0 } else { "NONE" }.to_string(),
         player_outfit(look.outfit).0.to_string(),
         helmet,
         ARMOUR_NAMES[look.armour as usize].to_string(),

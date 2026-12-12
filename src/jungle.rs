@@ -1,8 +1,9 @@
 //! The jungle moon's plant life, one system for the whole world (the crash
 //! site and every cell of ground): an alien jungle in the old pulp manner.
 //!
-//! - **Parasol trees**: a leaning stalk under a broad domed cap with a
-//!   drooping fringe, teal or crimson, 8-18 m.
+//! - **Trees** (trees.rs): coconut palms along the shore and scattered in
+//!   the lowlands, broadleaf rainforest trees deep in the groves, feathery
+//!   flat-topped trees at their edges.
 //! - **Lantern stalks**: thin stems, each topped with a softly glowing bulb,
 //!   in clumps.
 //! - **Tube corals**: clusters of upright hollow tubes, knee to head high.
@@ -16,50 +17,27 @@
 use bevy::{light::NotShadowCaster, prelude::*};
 
 use crate::{
-    meshes::{profile, spline, tube},
     ship::{Deck, Ground},
     textures::{fbm3, hash3},
 };
 
 #[derive(Resource, Clone)]
 pub struct FloraAssets {
-    trunks: Vec<Handle<Mesh>>,
-    caps: Vec<Handle<Mesh>>,
-    fringe: Handle<Mesh>,
     stem: Handle<Mesh>,
     bulb: Handle<Mesh>,
     coral: Handle<Mesh>,
     rocks: Vec<Handle<Mesh>>,
-    bark: Handle<StandardMaterial>,
-    cap_mats: Vec<Handle<StandardMaterial>>,
-    gill: Handle<StandardMaterial>,
     stem_mat: Handle<StandardMaterial>,
     bulb_mats: Vec<Handle<StandardMaterial>>,
     coral_mats: Vec<Handle<StandardMaterial>>,
     rock_mat: Handle<StandardMaterial>,
     scenes: Vec<Handle<Scene>>,
+    pub trees: crate::trees::Trees,
 }
-
-/// The trunks' height in their meshes (scaled per tree).
-const TRUNK: f32 = 12.0;
 
 impl FloraAssets {
     pub fn new(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, assets: &AssetServer) -> Self {
         let m = |materials: &mut Assets<StandardMaterial>, c: Color, rough: f32| materials.add(StandardMaterial { base_color: c, perceptual_roughness: rough, ..default() });
-        // Trunks: gently curved, swelling at the root, a few bends.
-        let trunks = (0..4)
-            .map(|k| {
-                let h = |j: i32| hash3(k, j, 7, 501);
-                let lean = Vec3::new(h(0) - 0.5, 0.0, h(1) - 0.5) * 2.4;
-                let path = spline(&[Vec3::ZERO, Vec3::Y * TRUNK * 0.35 + lean * 0.2, Vec3::Y * TRUNK * 0.7 + lean * 0.7, Vec3::Y * TRUNK + lean], 10);
-                let radii = profile(&[Vec2::splat(0.95), Vec2::splat(0.42), Vec2::splat(0.32), Vec2::splat(0.36)], path.len());
-                meshes.add(tube(&path, &radii, 10))
-            })
-            .collect();
-        // Caps: a low dome, a little flattened, two sizes.
-        let caps = [1.0f32, 0.8].iter().map(|s| meshes.add(Sphere::new(1.0).mesh().uv(28, 14).scaled_by(Vec3::new(5.5 * s, 2.0 * s, 5.5 * s)))).collect();
-        // The fringe hanging under the cap's rim.
-        let fringe = meshes.add(ConicalFrustum { radius_top: 5.3, radius_bottom: 4.6, height: 1.6 }.mesh().resolution(28).build());
         let stem = meshes.add(Cylinder::new(0.06, 1.0).mesh().resolution(6).build());
         let bulb = meshes.add(Sphere::new(0.35).mesh().uv(12, 8).scaled_by(Vec3::new(1.0, 1.4, 1.0)));
         let coral = meshes.add(Cylinder::new(0.28, 1.0).mesh().resolution(10).build());
@@ -67,21 +45,10 @@ impl FloraAssets {
         let glowing = |materials: &mut Assets<StandardMaterial>, c: Color, e: LinearRgba| materials.add(StandardMaterial { base_color: c, emissive: e, perceptual_roughness: 0.4, ..default() });
         let scenes = ["fern_02", "shrub_03", "shrub_sorrel_01", "moon_rock_03"].iter().map(|id| assets.load(GltfAssetLabel::Scene(0).from_asset(format!("polyhaven/{id}/{id}_1k.gltf")))).collect();
         Self {
-            trunks,
-            caps,
-            fringe,
             stem,
             bulb,
             coral,
             rocks,
-            bark: m(materials, Color::srgb(0.36, 0.26, 0.34), 0.85),
-            cap_mats: vec![
-                m(materials, Color::srgb(0.12, 0.55, 0.5), 0.6),
-                m(materials, Color::srgb(0.7, 0.16, 0.2), 0.6),
-                m(materials, Color::srgb(0.85, 0.6, 0.12), 0.6),
-                m(materials, Color::srgb(0.3, 0.6, 0.2), 0.6),
-            ],
-            gill: m(materials, Color::srgb(0.9, 0.8, 0.6), 0.7),
             stem_mat: m(materials, Color::srgb(0.55, 0.62, 0.3), 0.7),
             bulb_mats: vec![
                 glowing(materials, Color::srgb(0.6, 1.0, 0.95), LinearRgba::rgb(0.6, 2.4, 2.2)),
@@ -90,6 +57,7 @@ impl FloraAssets {
             coral_mats: vec![m(materials, Color::srgb(0.85, 0.35, 0.5), 0.6), m(materials, Color::srgb(0.95, 0.55, 0.25), 0.6)],
             rock_mat: m(materials, Color::srgb(0.55, 0.38, 0.42), 0.9),
             scenes,
+            trees: crate::trees::Trees::new(meshes, materials, assets),
         }
     }
 }
@@ -118,7 +86,17 @@ pub fn plant(commands: &mut Commands, fa: &FloraAssets, parent: Entity, ground: 
             // Nothing grows on the beach or the bare rock (the odd
             // boulder lies there).
             let w = crate::planet::ground_weights(n);
-            if w.x > 0.45 || w.w > 0.55 || crate::planet::height(n) < 1.0 || crate::planet::surface_radius(n) < crate::planet::water_radius(n) + 0.3 {
+            let dry = crate::planet::surface_radius(n) - crate::planet::water_radius(n);
+            if w.x > 0.45 || w.w > 0.55 || crate::planet::height(n) < 1.0 || dry < 0.3 {
+                // Palms along the top of the beach, clear of the waves.
+                if w.w < 0.4 && dry > 0.9 && h(3) < 0.09 {
+                    let y = ground.height(xz);
+                    let up = ground.from_planet.transform_vector3(n).normalize();
+                    let t = &fa.trees.palms[(h(5) * 5.0) as usize % fa.trees.palms.len()];
+                    tree(commands, fa, parent, t, Vec3::new(xz.x, y, xz.y), up, h(2) * std::f32::consts::TAU, 0.85 + h(4) * 0.35);
+                    deck.circles.push((xz, 0.3));
+                    continue;
+                }
                 if h(3) > 0.97 && w.w > 0.55 {
                     let s = 1.0 + h(16) * 2.5;
                     let y = ground.height(xz);
@@ -136,22 +114,34 @@ pub fn plant(commands: &mut Commands, fa: &FloraAssets, parent: Entity, ground: 
             let roll = h(3);
             // Deep in a grove: parasol trees; at its edge, lanterns and
             // corals; out in the open, scrub and the odd rock.
-            if roll < g * 0.16 {
-                let s = 0.7 + h(4) * 0.6;
-                let k = (h(5) * 4.0) as usize % 4;
-                let base = Vec3::new(xz.x, y - 0.3, xz.y);
-                put(commands, &fa.trunks[k], &fa.bark, Transform::from_translation(base).with_rotation(upright * spin).with_scale(Vec3::splat(s)));
-                // The trunk's top (the mesh's lean, turned and scaled).
-                let lean = Vec3::new(hash3(k as i32, 0, 7, 501) - 0.5, 0.0, hash3(k as i32, 1, 7, 501) - 0.5) * 2.4;
-                let top = base + upright * spin * ((Vec3::Y * TRUNK + lean) * s);
-                let cap_mat = &fa.cap_mats[(h(6) * 4.0) as usize % 4];
-                let tilt = Quat::from_rotation_x((h(7) - 0.5) * 0.25) * Quat::from_rotation_z((h(8) - 0.5) * 0.25);
-                let cap = (h(9) * 2.0) as usize % 2;
-                put(commands, &fa.caps[cap], cap_mat, Transform::from_translation(top).with_rotation(upright * tilt).with_scale(Vec3::splat(s)));
-                let e = put(commands, &fa.fringe, &fa.gill, Transform::from_translation(top - upright * Vec3::Y * 0.9 * s).with_rotation(upright * tilt).with_scale(Vec3::splat(s * if cap == 0 { 1.0 } else { 0.8 })));
-                commands.entity(e).insert(NotShadowCaster);
-                deck.circles.push((xz, 0.9 * s));
-            } else if roll < g * 0.16 + g * 0.18 + 0.02 {
+            let low = crate::planet::height(n) < 18.0;
+            if roll < g * 0.14 {
+                // Deep in a grove: a broadleaf tree (now and then a palm
+                // pushing up among them in the lowlands).
+                let base = Vec3::new(xz.x, y, xz.y);
+                let s = 0.8 + h(4) * 0.5;
+                let (t, r) = if low && h(6) < 0.2 {
+                    (&fa.trees.palms[(h(5) * 5.0) as usize % fa.trees.palms.len()], 0.3)
+                } else {
+                    let t = &fa.trees.broad[(h(5) * 5.0) as usize % fa.trees.broad.len()];
+                    (t, t.trunk * s * 1.1)
+                };
+                tree(commands, fa, parent, t, base, up, h(2) * std::f32::consts::TAU, s);
+                deck.circles.push((xz, r));
+            } else if roll < g * 0.14 + g * 0.05 + if low { 0.012 } else { 0.0 } {
+                // The grove's edge, and out in the lowlands: feathery
+                // flat-topped trees and lone palms.
+                let base = Vec3::new(xz.x, y, xz.y);
+                let s = 0.85 + h(4) * 0.4;
+                let (t, r) = if low && h(6) < 0.5 {
+                    (&fa.trees.palms[(h(5) * 5.0) as usize % fa.trees.palms.len()], 0.3)
+                } else {
+                    let t = &fa.trees.feather[(h(5) * 3.0) as usize % fa.trees.feather.len()];
+                    (t, t.trunk * s)
+                };
+                tree(commands, fa, parent, t, base, up, h(2) * std::f32::consts::TAU, s);
+                deck.circles.push((xz, r));
+            } else if roll < g * 0.19 + g * 0.08 + 0.025 {
                 if h(10) < 0.55 {
                     // A clump of lantern stalks.
                     let mat = &fa.bulb_mats[(h(11) * 2.0) as usize % 2];
@@ -188,5 +178,15 @@ pub fn plant(commands: &mut Commands, fa: &FloraAssets, parent: Entity, ground: 
                 deck.mounds.push(crate::ship::Mound::rock(xz, s * 0.25, Vec3::new(s, s * 0.7, s * 1.2)));
             }
         }
+    }
+}
+
+/// Plants one tree: all its parts, upright on the ground (palms lean on
+/// their own; the others stand straight up, as trees do on slopes).
+#[allow(clippy::too_many_arguments)]
+fn tree(commands: &mut Commands, fa: &FloraAssets, parent: Entity, t: &crate::trees::TreeKind, base: Vec3, _up: Vec3, yaw: f32, s: f32) {
+    let tf = Transform::from_translation(base).with_rotation(Quat::from_rotation_y(yaw)).with_scale(Vec3::splat(s));
+    for (mesh, mat) in &t.parts {
+        commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(fa.trees.mats[*mat].clone()), tf, ChildOf(parent)));
     }
 }

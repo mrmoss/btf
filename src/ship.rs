@@ -184,6 +184,10 @@ pub struct Deck {
     pub floors: Vec<Rect>,
     /// Helm seats; sitting in one flies the vessel this deck belongs to.
     pub chairs: Vec<Vec3>,
+    /// The other seats on a bridge or flight deck: from one you see what
+    /// the helm sees (your own camera) and work the turrets, but don't fly.
+    /// (Where, and which way it faces: yaw, -Z forward.)
+    pub stations: Vec<(Vec3, f32)>,
     /// Ceiling height over each floor rect (parallel to `floors`).
     pub ceilings: Vec<f32>,
     /// Airlock doorways. Each blocks walking until another deck's floor is

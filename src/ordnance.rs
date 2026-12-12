@@ -177,7 +177,7 @@ fn helm_weapons(
     armory.spinal_cooldown = (armory.spinal_cooldown - dt).max(0.0);
     armory.gun_cool = (armory.gun_cool - dt).max(0.0);
     let (p, parent) = *player;
-    if p.mode != Mode::Piloting || controls.scripted {
+    if !p.flying() || controls.scripted {
         return;
     }
     let (Some(oa), Some(bullets)) = (oa, bullets) else { return };
@@ -350,7 +350,7 @@ fn explode(
                 }
                 if bleeders.contains(s.owner) {
                     let deck = parents.get(s.owner).ok().map(|p| p.parent());
-                    gore.0.push((gt.translation(), (gt.translation() - at).normalize_or(Vec3::Y) + Vec3::Y, 20, deck));
+                    gore.shared(gt.translation(), (gt.translation() - at).normalize_or(Vec3::Y) + Vec3::Y, 20, deck);
                 }
             }
         }

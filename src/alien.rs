@@ -81,6 +81,10 @@ pub struct Morph {
     /// Walks high on the balls of its feet, knees forward, heels raised
     /// (limbs.rs bends the legs over every animation).
     pub digitigrade: bool,
+    /// The outfitter's skin colour, laid over a species' own skin.
+    pub tint: Option<Color>,
+    /// The outfitter's hair colour (people with hair).
+    pub hair: Option<Color>,
 }
 
 impl Morph {
@@ -112,6 +116,8 @@ impl Morph {
             finger: 1.22,
             feet: 0.9,
             digitigrade: false,
+            tint: None,
+            hair: None,
         }
     }
 
@@ -141,6 +147,8 @@ impl Morph {
             finger: 1.25,
             feet: 1.1,
             digitigrade: true,
+            tint: None,
+            hair: None,
         }
     }
 
@@ -170,6 +178,8 @@ impl Morph {
             finger: 1.15,
             feet: 1.0,
             digitigrade: false,
+            tint: None,
+            hair: None,
         }
     }
 
@@ -201,6 +211,8 @@ impl Morph {
             finger: 1.4,
             feet: 1.4,
             digitigrade: false,
+            tint: None,
+            hair: None,
         }
     }
 
@@ -231,6 +243,8 @@ impl Morph {
             finger: 1.6,
             feet: 0.8,
             digitigrade: false,
+            tint: None,
+            hair: None,
         }
     }
 
@@ -265,6 +279,8 @@ impl Morph {
             finger: 1.0,
             feet: 1.0,
             digitigrade: false,
+            tint: None,
+            hair: None,
         }
     }
 
@@ -307,6 +323,8 @@ impl Morph {
             finger: 0.9 + r(41) * 0.5,
             feet: 0.85 + r(42) * 0.45,
             digitigrade: r(43) < 0.3,
+            tint: None,
+            hair: None,
         }
     }
 

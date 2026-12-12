@@ -670,7 +670,7 @@ fn sphere_ray(
     if g.yours {
         // Yours: the beam fires where the sphere faces, while you hold fire.
         let (p, seat) = *pilot;
-        if p.mode == crate::player::Mode::Piloting && seat.parent() == globe_e && mouse.pressed(MouseButton::Left) {
+        if p.flying() && seat.parent() == globe_e && mouse.pressed(MouseButton::Left) {
             let dir = ggt.forward().as_vec3();
             let far = from + dir * RANGE * 1.2;
             match beam_block(from, far, &colliders, globe_e) {
@@ -1054,6 +1054,7 @@ fn slice_ships(
                 };
                 let mut half = d.clone();
                 half.chairs.clear();
+                half.stations.clear();
                 half.floors.clear();
                 half.ceilings.clear();
                 for (r, c) in d.floors.iter().zip(&d.ceilings) {
@@ -1502,7 +1503,7 @@ pub(crate) fn commandeer_globe(
     mut globes: Query<(&mut Globe, &mut Health, Has<Ship>)>,
 ) {
     let (p, seat) = *player;
-    if p.mode != crate::player::Mode::Piloting {
+    if !p.flying() {
         return;
     }
     let e = seat.parent();

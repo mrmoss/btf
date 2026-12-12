@@ -42,7 +42,7 @@ impl Plugin for NetSyncPlugin {
             .init_resource::<Incoming>()
             .add_systems(Update, (key_movers, hear_fx, hear_hits, hear_ships, hear_movers, hear_damage).chain().after(crate::net::NetReceive).before(crate::ship::ShipSim))
             .add_systems(Update, fly_puppet_drones.after(hear_ships))
-            .add_systems(PostUpdate, (tell_ship_fx, tell_gear, tell_movers, tell_bombs).after(arms::ArmsFx))
+            .add_systems(PostUpdate, (tell_ship_fx, tell_gear, tell_movers, tell_bombs, tell_gore).after(arms::ArmsFx))
             .add_systems(PostUpdate, tell_sounds.after(arms::ArmsFx).before(crate::audio::SfxPlay))
             .add_systems(PostUpdate, pass_damage.in_set(NetDamage).after(arms::ArmsFx).before(DamageSet))
             .add_systems(PostUpdate, place_puppets.before(bevy::transform::TransformSystems::Propagate));
@@ -51,6 +51,49 @@ impl Plugin for NetSyncPlugin {
 
 const K_BOMB: u8 = 16;
 const K_SFX: u8 = 17;
+const K_GORE: u8 = 18;
+
+/// The deck (not a ship's: the station, a world's ground, a wreck) a world
+/// point is on, and its frame.
+fn open_deck(at: Vec3, floors: &Query<(Entity, &Deck, &GlobalTransform)>, is_ship: &Query<(), With<Ship>>, parents: &Query<&ChildOf>) -> Option<(Entity, GlobalTransform)> {
+    floors
+        .iter()
+        .find(|(d, dk, g)| {
+            if crate::player::vessel_of(*d, is_ship, parents).is_some() {
+                return false;
+            }
+            let l = g.affine().inverse().transform_point3(at);
+            dk.ceiling_at(l.xz()).is_some_and(|c| l.y > dk.ground_y(l.xz()) - 0.5 && l.y < c + 0.5)
+        })
+        .map(|(d, _, g)| (d, *g))
+}
+
+/// Blood this game decided on (bites, blasts) goes to the others.
+#[allow(clippy::type_complexity)]
+fn tell_gore(
+    net: Res<Net>,
+    origin: Res<crate::origin::Origin>,
+    mut gore: ResMut<crate::projectile::Gore>,
+    (is_ship, parents, kids, decks): (Query<(), With<Ship>>, Query<&ChildOf>, Query<&Children>, Query<(), With<Deck>>),
+    vessels: Query<&Vessel>,
+    gts: Query<&GlobalTransform>,
+) {
+    let out: Vec<_> = gore.1.drain(..).collect();
+    if !net.live() {
+        return;
+    }
+    for (at, dir, n, deck) in out {
+        let ship = deck.and_then(|d| crate::player::vessel_of(d, &is_ship, &parents).map(|s| (d, s)));
+        let w = match ship.and_then(|(d, s)| vessels.get(s).ok().map(|v| (d, s, v))) {
+            Some((d, s, v)) => {
+                let Ok(g) = gts.get(d) else { continue };
+                W::new(K_GORE).u8(net.me).u32(name_hash(v.name)).u8(deck_index(d, s, &kids, &decks)).v3(g.affine().inverse().transform_point3(at))
+            }
+            None => W::new(K_GORE).u8(net.me).u32(0).u8(0).v3(at + origin.0),
+        };
+        net.send_all(&w.v3(dir).u8(n.min(255) as u8).0, None);
+    }
+}
 
 /// Where damage is passed between games (before anything shields it).
 #[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
@@ -395,7 +438,16 @@ fn tell_gear(
         net.next_shot = net.next_shot.wrapping_add(1);
         let id = net.next_shot;
         commands.entity(e).insert(crate::projectile::NetShot(id));
-        let (pos, vel) = if hash == 0 { (tf.translation + origin.0, b.vel) } else { (tf.translation, b.vel) };
+        // (Off any ship the shot is on some other deck: a world's ground,
+        // the station. Their game finds that deck from the world point.)
+        let (pos, vel) = if hash == 0 {
+            match parent.and_then(|p| gts.get(p.parent()).ok()) {
+                Some(g) => (g.transform_point(tf.translation) + origin.0, g.affine().transform_vector3(b.vel)),
+                None => (tf.translation + origin.0, b.vel),
+            }
+        } else {
+            (tf.translation, b.vel)
+        };
         net.send_all(&W::new(K_PFIRE).u8(net.me).u16(id).u32(hash).u8(di).v3(pos).v3(vel).u8(item).0, None);
         fireshot(&mut commands, "own_fire", time.elapsed_secs(), &mut shots_taken);
     }
@@ -433,6 +485,7 @@ fn hear_fx(
     movers: Res<Movers>,
     (floors, is_ship, parents): (Query<(Entity, &Deck, &GlobalTransform)>, Query<(), With<Ship>>, Query<&ChildOf>),
     (time, mut shots_taken): (Res<Time>, Local<HashMap<String, (u32, f32)>>),
+    mut gore: ResMut<crate::projectile::Gore>,
 ) {
     let (Some(bullets), Some(fx)) = (bullets, fx) else { return };
     let place = |h: u32, di: u8| -> Option<Option<Entity>> {
@@ -466,21 +519,12 @@ fn hear_fx(
                 // a world's ground, a wreck. It flies on that deck here, so
                 // it meets the same walls, ground and people.)
                 let deck = match deck {
-                    None if item != 5 => {
-                        let found = floors.iter().find(|(d, dk, g)| {
-                            if crate::player::vessel_of(*d, &is_ship, &parents).is_some() {
-                                return false;
-                            }
-                            let l = g.affine().inverse().transform_point3(at);
-                            dk.ceiling_at(l.xz()).is_some_and(|c| l.y > dk.ground_y(l.xz()) - 0.5 && l.y < c + 0.5)
-                        });
-                        found.map(|(d, _, g)| {
-                            let inv = g.affine().inverse();
-                            at = inv.transform_point3(at);
-                            vel = inv.transform_vector3(vel);
-                            d
-                        })
-                    }
+                    None if item != 5 => open_deck(at, &floors, &is_ship, &parents).map(|(d, g)| {
+                        let inv = g.affine().inverse();
+                        at = inv.transform_point3(at);
+                        vel = inv.transform_vector3(vel);
+                        d
+                    }),
                     d => d,
                 };
                 let relic = item == 4;
@@ -503,6 +547,26 @@ fn hear_fx(
                     _ => Sfx::Pistol,
                 };
                 sfx.play(s, world, if relic { 0.5 } else { 1.0 });
+            }
+            K_GORE => {
+                let (Some(pid), Some(h), Some(di), Some(pos), Some(dir), Some(n)) = (r.u8(), r.u32(), r.u8(), r.v3(), r.v3(), r.u8()) else { continue };
+                if pid == net.me {
+                    continue;
+                }
+                // (On a ship's deck, in its frame; anywhere else, the
+                // universe's, and it lands on whatever deck is there.)
+                let (at, deck) = if h == 0 {
+                    let at = pos - origin.0;
+                    (at, open_deck(at, &floors, &is_ship, &parents).map(|(d, _)| d))
+                } else {
+                    let Some(Some(d)) = place(h, di) else { continue };
+                    let Ok(g) = gts.get(d) else { continue };
+                    (g.transform_point(pos), Some(d))
+                };
+                if std::env::var_os("BTF_GHOSTLOG").is_some() {
+                    eprintln!("GORE heard from {pid} at {at:.1?} deck {deck:?} amount {n}");
+                }
+                gore.0.push((at, dir, n as usize, deck));
             }
             K_SCAN => {
                 let (Some(pid), Some(h), Some(di), Some(a), Some(b)) = (r.u8(), r.u32(), r.u8(), r.v3(), r.v3()) else { continue };
@@ -575,6 +639,7 @@ fn key_movers(
             Added<crate::critters::Critter>,
             Added<crate::trex::Dino>,
             Added<crate::snake::Snake>,
+            Added<crate::wildlife::Beast>,
         )>,
     >,
     names: Query<&Name>,

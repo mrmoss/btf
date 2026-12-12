@@ -9,7 +9,7 @@
 use bevy::prelude::*;
 
 use crate::{
-    player::{vessel_of, Mode, Player, PlayerSet},
+    player::{vessel_of, Player, PlayerSet},
     ship::{Airlock, Deck, HullClass, Ship, ShipSim},
 };
 
@@ -264,7 +264,7 @@ fn dock_control(
 ) {
     *info = DockInfo::default();
     let (player, pparent) = *player;
-    if player.mode != Mode::Piloting {
+    if !player.flying() {
         return;
     }
     let Some(vessel) = vessel_of(pparent.parent(), &is_ship, &parents) else { return };

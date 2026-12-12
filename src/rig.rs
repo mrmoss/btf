@@ -277,6 +277,8 @@ const CLIPS: &[&str] = &[
     "Yes",
     "Idle_Lantern_Loop",
     "Idle_Talking_Loop",
+    "Swim_Fwd_Loop",
+    "Swim_Idle_Loop",
 ];
 /// Clips that also get legs-only and arms-only copies, for layering.
 const LAYERED: &[&str] = &[
@@ -729,6 +731,7 @@ fn hold_items(
     names: Query<&Name>,
     mut chests: Local<HashMap<Entity, Entity>>,
     mimics: Query<&crate::player::Mimic>,
+    controls: Res<crate::player::Controls>,
 ) {
     for (mut item, parent, mut tf) in &mut items {
         let (Ok(holder), Ok(owner)) = (globals.get(parent.parent()), globals.get(item.owner)) else { continue };
@@ -775,8 +778,12 @@ fn hold_items(
             }
             continue;
         }
-        let pitch = if item.player { players.get(item.owner).map(|p| p.pitch).ok().or(mimic.map(|m| m.pitch)).unwrap_or(0.0) } else { 0.0 };
-        let want = owner.rotation() * Quat::from_rotation_x(pitch);
+        // (In the outfitter's studio the camera circles you and your body
+        // turns to face it: aim straight ahead of the body, level, not the
+        // way you were looking, which can be right behind you.)
+        let studio = controls.customize && item.player && mimic.is_none() && !item.view;
+        let pitch = if studio { 0.0 } else if item.player { players.get(item.owner).map(|p| p.pitch).ok().or(mimic.map(|m| m.pitch)).unwrap_or(0.0) } else { 0.0 };
+        let want = if studio { holder.rotation() } else { owner.rotation() * Quat::from_rotation_x(pitch) };
         // In the holder's (person's) frame: y up, -Z forward, +X to the right.
         let rot = holder.rotation().inverse() * want;
         tf.rotation = rot;
@@ -1008,6 +1015,13 @@ pub(crate) fn choose_anims(
             let armed = !matches!(p.item, crate::gear::Item::Hands | crate::gear::Item::Scanner) && p.ready;
             if p.dead {
                 add(n("Death01", Part::Full), 1.0, 1.0, false);
+            } else if p.swim {
+                // Swimming: a stroke, quicker the faster you go (counting
+                // diving and coming up), else treading water.
+                let swim = speed.max((moved.dot(up) / dt).abs().min(4.0));
+                let stroke = ((swim - 0.25) / 0.6).clamp(0.0, 1.0);
+                add(n("Swim_Fwd_Loop", Part::Full), stroke, (swim / 1.7).clamp(0.6, 1.7), true);
+                add(n("Swim_Idle_Loop", Part::Full), 1.0 - stroke, 1.0, true);
             } else if p.piloting {
                 add(n("Driving_Loop", Part::Full), 1.0, 1.0, true);
             } else if p.rolling {
@@ -1174,7 +1188,7 @@ fn skin_outfits(
         if is_race_body(&node) {
             if let Some(m) = parents.iter_ancestors(e).find_map(|a| models.get(a).ok()).and_then(|r| r.morph.as_ref()) {
                 let base = materials.get(&current.0).cloned().unwrap_or_default();
-                let tint = match m.key {
+                let tint = if let Some(t) = m.tint { t } else { match m.key {
                     100..200 => Color::srgb(0.42, 0.66, 1.0),
                     // Vorr: brick-red scales.
                     200..300 => Color::srgb(0.66, 0.44, 0.36),
@@ -1185,7 +1199,7 @@ fn skin_outfits(
                     // Ixil: dark slate with a green sheen.
                     200_000..200_100 => Color::srgb(0.07, 0.08, 0.085),
                     _ => Color::from(m.skin.to_linear() * 1.8),
-                };
+                } };
                 let rough = if (300..400).contains(&m.key) { 0.78 } else if (200_000..200_100).contains(&m.key) { 0.3 } else if (200..300).contains(&m.key) { 0.5 } else { base.perceptual_roughness };
                 commands.entity(e).insert(MeshMaterial3d(materials.add(StandardMaterial { base_color: tint, perceptual_roughness: rough, ..base })));
             }
@@ -1223,7 +1237,11 @@ fn skin_outfits(
             continue;
         }
         let Some(rig) = parents.iter_ancestors(e).find_map(|a| models.get(a).ok()) else { continue };
-        let key = (rig.sex, rig.kit, rig.morph.as_ref().map(|m| m.key).unwrap_or(0));
+        let tint = rig.morph.as_ref().and_then(|m| m.tint).map_or(0, |c| {
+            let s = c.to_srgba();
+            1 + (((s.red * 255.0) as u32) << 16 | ((s.green * 255.0) as u32) << 8 | (s.blue * 255.0) as u32)
+        });
+        let key = (rig.sex, rig.kit, rig.morph.as_ref().map(|m| m.key).unwrap_or(0) ^ tint.wrapping_mul(2_654_435_761));
         let sex = if rig.sex == Sex::Male { "male" } else { "female" };
         let mat = match cache.0.iter().find(|(k, _)| *k == key) {
             Some((_, m)) => m.clone(),

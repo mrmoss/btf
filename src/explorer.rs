@@ -52,8 +52,9 @@ impl Plugin for ExplorerPlugin {
             }
             return;
         }
+        // (No target drones round your ship any more when the turrets are
+        // set loose: BTF_DRONES=1 still brings them, for testing.)
         app.init_resource::<Ex>()
-            .insert_resource(crate::fleet::arms::TestRange)
             .add_systems(Startup, (lineup.after(crate::fleet::spawn_fleet), setup_ui))
             .add_systems(Update, (script.before(crate::player::PlayerSet), input, share, labels, panel, blueprint, markers, click).chain())
             .add_systems(PostUpdate, camera.before(TransformSystems::Propagate))
@@ -580,7 +581,7 @@ fn panel(
     if ex.overview {
         s += "arrows / [ ]  pick   PgUp/PgDn  race   Home  all\ndrag  orbit   wheel  zoom   ENTER  board\nF2  blueprint   F1  walk\n\n";
     } else {
-        s += "F1  overview   F2  blueprint   F3/F4  prev/next ship\nF5  to the helm seat (then F to fly)\nat the helm: T turrets loose (drones to shoot)\n\n";
+        s += "F1  overview   F2  blueprint   F3/F4  prev/next ship\nF5  to the helm seat (then F to fly)\nat the helm: T turrets loose\n\n";
     }
     let cur = ex.list.get(ex.sel).map(|x| x.1);
     s += &RACES.iter().map(|r| if Some(*r) == cur { format!("[{}]", race_name(*r)) } else { race_name(*r).to_string() }).collect::<Vec<_>>().join(" ");

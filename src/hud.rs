@@ -359,7 +359,7 @@ fn update_hud(
     let fps = diagnostics.get(&FrameTimeDiagnosticsPlugin::FPS).and_then(|d| d.smoothed()).unwrap_or(0.0);
     // Held to an even 30 (see pace.rs): say so.
     let paced = if pace.is_some_and(|p| p.capped && !p.off) { "  (PACED, F10)" } else { "" };
-    let crew = if piloting { "AT HELM" } else { "ON FOOT" };
+    let crew = if player.station && piloting { "AT A STATION" } else if piloting { "AT HELM" } else { "ON FOOT" };
 
     texts.p0().0 = match here {
         Some((ship, spec, vessel, vgt)) => {
@@ -367,6 +367,8 @@ fn update_hud(
             let fit = |a: f32| if a > 0.0 { format!("{a:4.1}") } else { " -- ".to_string() };
             let status = if ship.docked {
                 "DOCKED"
+            } else if piloting && player.station {
+                "THE PILOT'S"
             } else if piloting {
                 "MANUAL"
             } else {
@@ -405,6 +407,8 @@ fn update_hud(
     let loot_label = gear.near_loot;
     texts.p1().0 = if !controls.grabbed && !controls.scripted {
         "[ CLICK TO CAPTURE MOUSE ]".into()
+    } else if controls.near_chair.is_some() && controls.near_station {
+        "[F]  SIT AT THE STATION (THE HELM'S VIEW, THE TURRETS)".into()
     } else if controls.near_chair.is_some() {
         "[F]  TAKE THE HELM".into()
     } else if let Some(label) = loot_label {
@@ -434,6 +438,14 @@ fn update_hud(
 
     texts.p2().0 = if !help.0 {
         "[H] controls".into()
+    } else if piloting && player.station {
+        "AT A STATION: the helm's view; the pilot flies\n\
+         MOUSE  look round (V chase camera: swing it round the ship)\n\
+         WHEEL  chase camera in / out   C  centre the view\n\
+         LMB  fire the turrets where you look   R  laser turret\n\
+         Z  lock target nearest the reticle   , .  cycle targets   SHIFT+Z  let go\n\
+         F  leave the station   M  map range   F11  fullscreen   ESC  menu   H  hide"
+            .into()
     } else if piloting {
         "W/S  main drive / retros     A/D  strafe\n\
          SPACE/CTRL  up/down     Q/E  roll\n\

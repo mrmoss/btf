@@ -404,6 +404,11 @@ fn cockpit(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built) {
             b.deck.chairs.push(at);
             continue;
         }
+        if env.helm {
+            // Beside the helm: a station (the turrets, the helm's view).
+            b.deck.stations.push((at, 0.0));
+            continue;
+        }
         sit(out, g, at, 0.0, if i == 0 { Role::Pilot } else { Role::Navigator });
     }
     let _ = k;
@@ -536,6 +541,12 @@ fn bridge(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built) {
             b.deck.chairs.push(at);
             continue;
         }
+        if i != 0 && env.helm {
+            // The other stations: anyone can sit there and see what the
+            // helm sees, and work the turrets (nobody else sits in them).
+            b.deck.stations.push((at, face(fwd)));
+            continue;
+        }
         sit(out, g, at, face(fwd), if i == 0 { Role::Pilot } else { Role::Navigator });
     }
     // The command position: a raised dais (Vorr: round a war table).
@@ -578,6 +589,10 @@ fn bridge(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built) {
             b.solid(t + Vec3::new(-1.4, 0.0, -0.9), t + Vec3::new(1.4, 0.2, 0.9), &k.metal, 1.0);
             seat(b, env, t + Vec3::Y * 0.2, face(fwd));
             post(out, g, t + Vec3::new(1.0, 0.2, 0.6), face(fwd), Role::Captain);
+            if env.helm {
+                // The command chair: a station too.
+                b.deck.stations.push((t + Vec3::Y * 0.2, face(fwd)));
+            }
         }
     }
     // Side consoles down both walls.
@@ -587,6 +602,12 @@ fn bridge(b: &mut Builder, env: &Env, g: &Geo, out: &mut Built) {
                 continue;
             }
             console(b, env, p, yaw_to(inward), 1.3);
+            // A seat at each (a station, on a ship you can fly), facing it.
+            let at = p + Vec3::new(inward.x, 0.0, inward.y) * 0.95;
+            if env.helm && g.clear(at.xz(), 0.4) {
+                seat(b, env, at, face(-inward));
+                b.deck.stations.push((at, face(-inward)));
+            }
         }
     }
 }
@@ -1026,13 +1047,25 @@ fn hold(b: &mut Builder, env: &Env, g: &Geo) {
     }
 }
 
+/// A wall rack of rifles: each stands upright in its own slot, butt on the
+/// shelf, barrel in a clip at the top, magazine toward the room; and each
+/// can be taken (F, like any pickup: it's a carbine in your hands).
 fn rack(b: &mut Builder, env: &Env, at: Vec3, yaw: f32) {
     let k = env.kit;
     bx(b, at, yaw, Vec3::new(0.0, 1.0, -0.05), Vec3::new(1.4, 2.0, 0.1), &k.metal, true);
+    // The butt shelf, the clip bar, and a lip at the shelf's front.
+    bx(b, at, yaw, Vec3::new(0.0, 0.33, 0.12), Vec3::new(1.3, 0.04, 0.26), &k.metal, false);
+    bx(b, at, yaw, Vec3::new(0.0, 0.38, 0.245), Vec3::new(1.3, 0.08, 0.02), &k.metal, false);
+    bx(b, at, yaw, Vec3::new(0.0, 1.3, 0.07), Vec3::new(1.3, 0.05, 0.05), &k.metal, false);
     let rot = Quat::from_rotation_y(yaw);
+    // The rifle model's barrel runs along its -X, its magazine down -Y:
+    // barrel up, magazine out into the room, its flat side along the rack.
+    let stand = rot * Quat::from_mat3(&Mat3::from_cols(Vec3::NEG_Y, Vec3::NEG_Z, Vec3::X));
     for j in 0..4 {
-        let p = at + rot * Vec3::new(-0.5 + j as f32 * 0.33, 1.2, 0.1);
-        scene(b, &env.fa.rifle, p, yaw, 1.0);
+        // (Butt 0.3 below the model's origin, on the shelf.)
+        let p = at + rot * Vec3::new(-0.48 + j as f32 * 0.32, 0.35 + 0.3 * 0.95, 0.2);
+        let e = b.spawn((SceneRoot(env.fa.rifle.clone()), Transform::from_translation(p).with_rotation(stand).with_scale(Vec3::splat(0.95))));
+        b.c.entity(e).insert(crate::loot::Loot { kind: crate::loot::LootKind::Carbine, label: "TAKE RIFLE FROM THE RACK" });
     }
 }
 

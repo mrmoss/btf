@@ -242,7 +242,7 @@ fn lamps(
     mut sets: Query<(&ChildOf, &mut Visibility, Has<deco::MarkerSet>), (Or<(With<deco::MarkerSet>, With<deco::WorkLenses>)>, Without<deco::Floodlight>, Without<deco::WorkLight>)>,
 ) {
     let (p, parent) = *player;
-    let flown = (p.mode == crate::player::Mode::Piloting).then(|| crate::player::vessel_of(parent.parent(), &is_ship, &parents)).flatten();
+    let flown = p.flying().then(|| crate::player::vessel_of(parent.parent(), &is_ship, &parents)).flatten();
     // At the helm: L for the work lights, N for the marker lights.
     if let (Some(v), false) = (flown, controls.scripted) {
         if let Ok(mut l) = ships.get_mut(v) {

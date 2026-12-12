@@ -4,7 +4,7 @@
 //!   crystal clusters, frost-pale grazers.
 //! - **Cinder** (2): black basalt, cinder cones, glowing lava pools and
 //!   cracks, ember-coloured skitterers.
-//! - **Ochre** (3): dune seas, wind-cut mesas, tall alien succulents,
+//! - **Ochre** (3): dune seas, wind-cut mesas, columnar cacti, palm oases,
 //!   gliders over the sand.
 //!
 //! Each world's terrain is a function of direction (like the jungle moon's).
@@ -23,8 +23,93 @@ pub struct WorldsPlugin;
 
 impl Plugin for WorldsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (dress_patches, debug_land, debug_cave, debug_hover, world_keys));
+        app.add_systems(Startup, make_grounds)
+            .add_systems(Update, (dress_patches, debug_land, debug_cave, debug_hover, world_keys, join_beside))
+            .add_systems(PostUpdate, follow_worlds.after(bevy::transform::TransformSystems::Propagate));
     }
+}
+
+/// Each world's ground material (see `planet::world_terrain`).
+#[derive(Resource)]
+pub struct Grounds(pub Vec<(u8, Handle<crate::planet::TerrainMaterial>)>);
+
+fn make_grounds(mut commands: Commands, assets: Res<AssetServer>, mut terrains: ResMut<Assets<crate::planet::TerrainMaterial>>) {
+    commands.insert_resource(Grounds((1..=3).map(|w| (w, crate::planet::world_terrain(&assets, &mut terrains, w))).collect()));
+}
+
+/// Keeps each world's ground shader told where its world is (the frame is
+/// re-centred now and then; worlds turn), and Cinder's glow breathing.
+fn follow_worlds(grounds: Option<Res<Grounds>>, worlds: Query<(&GlobalTransform, &crate::moon::Surface)>, mut terrains: ResMut<Assets<crate::planet::TerrainMaterial>>, time: Res<Time>, mut last: Local<[Mat4; 4]>, mut tick: Local<f32>) {
+    let Some(grounds) = grounds else { return };
+    *tick += time.delta_secs();
+    let breathe = *tick > 0.1;
+    for (gt, s) in &worlds {
+        let Some((w, h)) = grounds.0.iter().find(|(w, _)| *w == s.world) else { continue };
+        let m = Mat4::from(gt.affine().inverse());
+        let i = *w as usize;
+        let moved = !m.abs_diff_eq(last[i], 1.0e-4);
+        if !moved && !(breathe && *w == 2) {
+            continue;
+        }
+        last[i] = m;
+        if let Some(t) = terrains.get_mut(h) {
+            t.extension.to_planet = m;
+            t.extension.world.y = time.elapsed_secs();
+        }
+    }
+    if breathe {
+        *tick = 0.0;
+    }
+}
+
+/// What the ground is made of in direction `n` on world 1-3, as weights for
+/// its four grounds (see `planet::world_terrain`).
+pub fn ground_weights(world: u8, n: Vec3) -> Vec4 {
+    let n = n.normalize_or(Vec3::Y);
+    let h = height(world, n);
+    let ease = |x: f32, a: f32, b: f32| {
+        let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    // Steepness, from the height a few metres either way.
+    let (a, b) = n.any_orthonormal_pair();
+    let e = 3.0 / base(world);
+    let hh = |d: Vec3| height(world, (n + d).normalize());
+    let sl = (((hh(a * e) - hh(-a * e)) / 6.0).powi(2) + ((hh(b * e) - hh(-b * e)) / 6.0).powi(2)).sqrt();
+    let f = |k: f32, seed: u32| fbm3(n * k, 3, seed);
+    let w = match world {
+        1 => {
+            // Rock where it's steep and out along the ridges; blue ice in
+            // the basins (frozen lakes) and in sheets the wind has swept
+            // bare; packed snow in drifts across the rest.
+            let rock = ease(sl, 0.14, 0.3).max(ease(f(40.0, 111), 0.66, 0.74) * ease(h, 6.0, 18.0));
+            let ice = ease(-h, 4.0, 12.0).max(ease(f(16.0, 113), 0.64, 0.72)) * (1.0 - rock);
+            let packed = ease(f(70.0, 115), 0.4, 0.6) * (1.0 - rock) * (1.0 - ice);
+            Vec4::new((1.0 - rock) * (1.0 - ice) * (1.0 - packed), packed, ice, rock)
+        }
+        2 => {
+            // Crags on the cones' rims and steep sides; scoria on their
+            // flanks; black lava flows winding through the low ground in
+            // channels; ash over the rest.
+            let cell = fbm3(n * 10.0, 2, 203);
+            let rock = ease(sl, 0.2, 0.4).max(ease(cell, 0.7, 0.76) * (1.0 - ease(cell, 0.77, 0.8)));
+            let scoria = ease(cell, 0.5, 0.64) * (1.0 - rock);
+            let channel = ease(1.0 - (f(14.0, 207) * 2.0 - 1.0).abs(), 0.76, 0.9) * (1.0 - ease(cell, 0.55, 0.65));
+            let flow = channel.max(ease(-h, 6.0, 14.0)) * (1.0 - rock);
+            Vec4::new((1.0 - rock) * (1.0 - scoria) * (1.0 - flow), scoria * (1.0 - flow), flow, rock)
+        }
+        _ => {
+            // Banded rock on the mesas and steep sides; cracked pans in the
+            // flat hollows; gravel plains where the wind has taken the
+            // sand; dunes everywhere else.
+            let mesa = ease(fbm3(n * 9.0, 2, 305), 0.62, 0.7);
+            let rock = ease(sl, 0.16, 0.32).max(mesa);
+            let pan = ease(-h, -2.0, 6.0) * (1.0 - ease(sl, 0.03, 0.08)) * (1.0 - rock);
+            let gravel = ease(f(22.0, 309), 0.55, 0.68) * (1.0 - rock) * (1.0 - pan);
+            Vec4::new((1.0 - rock) * (1.0 - pan) * (1.0 - gravel), pan, gravel, rock)
+        }
+    };
+    w / (w.x + w.y + w.z + w.w).max(1e-3)
 }
 
 /// Worlds' sphere meshes sit this far under base radius; terrain never dips lower.
@@ -80,14 +165,17 @@ pub fn surface_radius(world: u8, n: Vec3) -> f32 {
     base(world) + height(world, n)
 }
 
-/// Ground colour at a height, per world.
-fn ground_color(world: u8, n: Vec3, h: f32) -> Vec3 {
-    let f = fbm3(n * 400.0, 2, 7);
-    match world {
-        1 => Vec3::new(0.75, 0.85, 0.95).lerp(Vec3::new(0.5, 0.65, 0.8), ((h - 15.0) / 40.0).clamp(0.0, 1.0)) * (0.85 + f * 0.25),
-        2 => Vec3::new(0.09, 0.08, 0.08).lerp(Vec3::new(0.22, 0.12, 0.08), f) * (0.8 + f * 0.4),
-        _ => Vec3::new(0.78, 0.55, 0.33).lerp(Vec3::new(0.55, 0.32, 0.2), ((h - 20.0) / 30.0).clamp(0.0, 1.0)) * (0.85 + f * 0.25),
-    }
+/// Ground colour seen from afar (the globe), matching the near ground's
+/// textures on the whole.
+fn ground_color(world: u8, n: Vec3, _h: f32) -> Vec3 {
+    let w = ground_weights(world, n);
+    let f = 0.9 + fbm3(n * 400.0, 2, 7) * 0.2;
+    let pal: [Vec3; 4] = match world {
+        1 => [Vec3::new(0.86, 0.9, 0.98), Vec3::new(0.66, 0.7, 0.76), Vec3::new(0.25, 0.48, 0.65), Vec3::new(0.24, 0.26, 0.3)],
+        2 => [Vec3::new(0.16, 0.15, 0.15), Vec3::new(0.2, 0.09, 0.06), Vec3::new(0.08, 0.07, 0.07), Vec3::new(0.11, 0.09, 0.08)],
+        _ => [Vec3::new(0.8, 0.56, 0.32), Vec3::new(0.66, 0.5, 0.36), Vec3::new(0.55, 0.4, 0.28), Vec3::new(0.6, 0.38, 0.25)],
+    };
+    (pal[0] * w.x + pal[1] * w.y + pal[2] * w.z + pal[3] * w.w) * f
 }
 
 /// A new patch on one of these worlds, waiting for its ground and scenery.
@@ -103,12 +191,14 @@ fn dress_patches(
     ship_mats: Res<crate::ship::Mats>,
     mut patches: Query<(Entity, &Undressed, &mut Deck, Option<&crate::moon::PatchCell>, Has<crate::sites::SiteCell>)>,
     globe: Option<Res<crate::planet::GlobeAssets>>,
+    grounds: Option<Res<Grounds>>,
     flora: Option<Res<crate::jungle::FloraAssets>>,
+    assets: Res<AssetServer>,
     sites: Res<crate::sites::SiteObstacles>,
 ) {
     for (e, w, mut deck, cell, site) in &mut patches {
         commands.entity(e).remove::<Undressed>();
-        let wm = mats.get_or_insert_with(|| WorldMats::new(&mut materials, &mut meshes));
+        let wm = mats.get_or_insert_with(|| WorldMats::new(&mut materials, &mut meshes, &assets));
         let Some(ground) = deck.ground.clone() else { continue };
         let world = w.0;
         // Ground: a grid over exactly this patch's cell, on the cell's own
@@ -136,8 +226,7 @@ fn dress_patches(
                         col.push(w);
                         continue;
                     }
-                    let c = ground_color(world, d, height(world, d));
-                    col.push([c.x, c.y, c.z, 1.0]);
+                    col.push(ground_weights(world, d).to_array());
                     // Texture coordinates from the planet position (seamless).
                     let p = d * crate::planet::surface_radius_on(world, d);
                     uv.push([(p.x + p.z * 0.7) / 8.0, (p.y + p.z * 0.3) / 8.0]);
@@ -168,8 +257,10 @@ fn dress_patches(
             m.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
             m.insert_indices(Indices::U32(idx));
             m.compute_smooth_normals();
-            match (world, globe.as_ref()) {
-                (0, Some(g)) => commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(g.terrain.clone()), Transform::default(), ChildOf(e))),
+            let other = grounds.as_ref().and_then(|g| g.0.iter().find(|(w, _)| *w == world)).map(|(_, h)| h.clone());
+            match (world, globe.as_ref(), other) {
+                (0, Some(g), _) => commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(g.terrain.clone()), Transform::default(), ChildOf(e))),
+                (_, _, Some(t)) => commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(t), Transform::default(), ChildOf(e))),
                 _ => commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(wm.ground.clone()), Transform::default(), ChildOf(e))),
             };
             // The jungle moon's sea, where this cell dips under it: a surface
@@ -254,7 +345,7 @@ fn dress_patches(
         let seed = (c.x * 0.05) as i32 ^ ((c.y * 0.05) as i32).wrapping_mul(31) ^ ((c.z * 0.05) as i32).wrapping_mul(977);
         let biome = ((fbm3(c.normalize() * 5.0, 3, 900 + world as u32) * 4.0) as i32).clamp(0, 3);
         let biome = std::env::var("BTF_BIOME").ok().and_then(|v| v.parse().ok()).unwrap_or(biome);
-        let caves = scenery(&mut commands, wm, e, &ground, &mut deck, world, biome, seed);
+        let caves = scenery(&mut commands, wm, flora.as_ref().map(|f| &f.trees), e, &ground, &mut deck, world, biome, seed);
         // The first cave mouth leads down into a cavern.
         if let Some(&(c, rad)) = caves.first() {
             let cavern = cavern(&mut commands, &mut meshes, wm, &ship_mats, e, &ground, world, c, seed);
@@ -267,7 +358,7 @@ fn dress_patches(
 /// One stretch of ground's scenery: what's there depends on the world and
 /// its biome here (0-3).
 #[allow(clippy::too_many_arguments)]
-fn scenery(commands: &mut Commands, wm: &WorldMats, e: Entity, ground: &crate::ship::Ground, deck: &mut Deck, world: u8, biome: i32, seed: i32) -> Vec<(Vec2, f32)> {
+fn scenery(commands: &mut Commands, wm: &WorldMats, trees: Option<&crate::trees::Trees>, e: Entity, ground: &crate::ship::Ground, deck: &mut Deck, world: u8, biome: i32, seed: i32) -> Vec<(Vec2, f32)> {
     let caves = std::cell::RefCell::new(Vec::new());
     let r = |k: i32| hash3(seed, k, world as i32 * 7 + biome, 4411);
     let at = |xz: Vec2, dy: f32| Vec3::new(xz.x, ground.height(xz) + dy, xz.y);
@@ -359,6 +450,53 @@ fn scenery(commands: &mut Commands, wm: &WorldMats, e: Entity, ground: &crate::s
         }
         let _ = deck;
     };
+    // The ground's up here (the patch is curved with the world).
+    let upright = |xz: Vec2| {
+        let n = ground.to_planet.transform_point3(Vec3::new(xz.x, 0.0, xz.y)).normalize();
+        Quat::from_rotation_arc(Vec3::Y, ground.from_planet.transform_vector3(n).normalize())
+    };
+    type Put<'a> = &'a mut dyn FnMut(&mut Commands, Handle<Mesh>, &Handle<StandardMaterial>, Transform);
+    let boulder = |commands: &mut Commands, put: Put, deck: &mut Deck, xz: Vec2, s: f32, k: i32, mat: &Handle<StandardMaterial>| {
+        // Half sunk, turned any way, a little squashed.
+        let sc = Vec3::new(s * (0.8 + r(k * 3) * 0.5), s * (0.5 + r(k * 5) * 0.4), s * (0.8 + r(k * 7) * 0.5));
+        let rot = upright(xz) * Quat::from_rotation_y(r(k * 11) * 6.28) * Quat::from_rotation_x((r(k * 13) - 0.5) * 0.5);
+        put(commands, wm.tex_rocks[(r(k * 17) * 5.0) as usize % 5].clone(), mat, Transform::from_translation(at(xz, sc.y * 0.25)).with_rotation(rot).with_scale(sc));
+        if s > 0.6 {
+            deck.mounds.push(crate::ship::Mound::rock(xz, sc.y * 0.25, sc));
+        }
+    };
+    let bare = |commands: &mut Commands, put: Put, deck: &mut Deck, xz: Vec2, s: f32, k: i32, mat: &Handle<StandardMaterial>| {
+        let Some(t) = trees else { return };
+        let (mesh, r0) = &t.bare[(r(k * 19) * 5.0) as usize % t.bare.len()];
+        put(commands, mesh.clone(), mat, Transform::from_translation(at(xz, 0.0)).with_rotation(Quat::from_rotation_y(r(k * 23) * 6.28)).with_scale(Vec3::splat(s)));
+        deck.circles.push((xz, r0 * s));
+    };
+    let cactus = |commands: &mut Commands, put: Put, deck: &mut Deck, xz: Vec2, s: f32, k: i32| {
+        let Some(t) = trees else { return };
+        put(commands, t.cacti[(r(k * 29) * 5.0) as usize % t.cacti.len()].clone(), &wm.cactus, Transform::from_translation(at(xz, 0.0)).with_rotation(Quat::from_rotation_y(r(k * 31) * 6.28)).with_scale(Vec3::splat(s)));
+        deck.circles.push((xz, 0.4 * s));
+    };
+    let crystal = |commands: &mut Commands, put: Put, deck: &mut Deck, xz: Vec2, s: f32, k: i32| {
+        let Some(t) = trees else { return };
+        put(commands, t.crystals[(r(k * 37) * 4.0) as usize % t.crystals.len()].clone(), &wm.ice, Transform::from_translation(at(xz, 0.0)).with_rotation(upright(xz) * Quat::from_rotation_y(r(k * 41) * 6.28)).with_scale(Vec3::splat(s)));
+        deck.circles.push((xz, 0.8 * s));
+    };
+    let palm = |commands: &mut Commands, xz: Vec2, s: f32, k: i32| {
+        let Some(t) = trees else { return };
+        let kind = &t.palms[(r(k * 43) * 5.0) as usize % t.palms.len()];
+        let tf = Transform::from_translation(at(xz, 0.0)).with_rotation(Quat::from_rotation_y(r(k * 47) * 6.28)).with_scale(Vec3::splat(s));
+        for (mesh, mat) in &kind.parts {
+            commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(t.mats[*mat].clone()), tf, ChildOf(e)));
+        }
+    };
+    // Stones everywhere, big and small, so no ground is ever bare.
+    let strew = |commands: &mut Commands, put: Put, deck: &mut Deck, n: i32, big: f32, mat: &Handle<StandardMaterial>| {
+        for k in 0..n {
+            let p = spot(300 + k, 3.0);
+            let s = 0.15 + r(400 + k).powf(3.0) * big;
+            boulder(commands, put, deck, p, s, 500 + k, mat);
+        }
+    };
     let emit = |commands: &mut Commands, put: &mut dyn FnMut(&mut Commands, Handle<Mesh>, &Handle<StandardMaterial>, Transform), deck: &mut Deck| match (world, biome) {
         // --- Jungle moon ----------------------------------------------------
         (0, 0) => {
@@ -400,18 +538,27 @@ fn scenery(commands: &mut Commands, wm: &WorldMats, e: Entity, ground: &crate::s
         }
         // --- Rime: ice ---------------------------------------------------------
         (1, 0) => {
-            for k in 0..50 {
-                let p = spot(k, 10.0);
-                let h = 4.0 + r(k) * 16.0;
-                put(commands, wm.shard.clone(), &wm.ice, Transform::from_translation(at(p, h * 0.4)).with_rotation(Quat::from_rotation_y(r(k + 1) * 6.0)).with_scale(Vec3::new(h * 0.18, h, h * 0.18)));
-                deck.circles.push((p, (h * 0.15).min(2.5)));
+            // A field of ice crystals: clusters, and a few great lone spires.
+            for k in 0..22 {
+                crystal(commands, put, deck, spot(k, 8.0), 0.6 + r(k).powf(2.0) * 1.8, k);
             }
+            for k in 22..28 {
+                let p = spot(k, 20.0);
+                let h = 10.0 + r(k) * 14.0;
+                put(commands, wm.shard.clone(), &wm.ice, Transform::from_translation(at(p, h * 0.4)).with_rotation(upright(p) * Quat::from_rotation_y(r(k + 1) * 6.0) * Quat::from_rotation_z((r(k + 2) - 0.5) * 0.3)).with_scale(Vec3::new(h * 0.16, h, h * 0.16)));
+                deck.circles.push((p, (h * 0.13).min(2.5)));
+            }
+            strew(commands, put, deck, 40, 2.0, &wm.ice_rock);
         }
         (1, 1) => {
-            // A dead, frozen forest.
-            for k in 0..35 {
-                tree(commands, put, deck, spot(k, 6.0), 5.0 + r(k) * 9.0, k, &wm.frost, None);
+            // A dead, frozen forest: bare trees white with rime.
+            for k in 0..38 {
+                bare(commands, put, deck, spot(k, 6.0), 0.7 + r(k) * 0.6, k, &wm.frost);
             }
+            for k in 40..46 {
+                crystal(commands, put, deck, spot(k, 10.0), 0.5 + r(k) * 0.6, k);
+            }
+            strew(commands, put, deck, 30, 1.5, &wm.ice_rock);
         }
         (1, 2) => {
             cave(commands, put, deck, spot(1, 25.0), 8.0, 10, &wm.ice_rock, &wm.crystal);
@@ -419,69 +566,97 @@ fn scenery(commands: &mut Commands, wm: &WorldMats, e: Entity, ground: &crate::s
             for k in 0..3 {
                 arch(commands, put, deck, spot(k + 5, 15.0), 5.0 + r(k) * 4.0, r(k) * 6.0, &wm.ice);
             }
+            for k in 10..18 {
+                crystal(commands, put, deck, spot(k, 12.0), 0.5 + r(k) * 1.2, k);
+            }
+            strew(commands, put, deck, 30, 2.0, &wm.ice_rock);
         }
         (1, _) => {
             // Barren: wind-scoured boulders and a ring of standing stones.
-            for k in 0..20 {
-                let (p, sc) = (spot(k, 8.0), 0.6 + r(k) * 2.5);
-                put(commands, rock(k), &wm.ice_rock, Transform::from_translation(at(p, 0.3)).with_scale(Vec3::splat(sc)));
-                deck.mounds.push(crate::ship::Mound::rock(p, 0.3, Vec3::splat(sc)));
+            for k in 0..22 {
+                boulder(commands, put, deck, spot(k, 8.0), 0.8 + r(k) * 3.0, k, &wm.ice_rock);
             }
             let c = spot(40, 20.0);
             for k in 0..9 {
                 let a = k as f32 / 9.0 * std::f32::consts::TAU;
                 let p = c + Vec2::new(a.cos(), a.sin()) * 9.0;
-                put(commands, wm.slab.clone(), &wm.ice_rock, Transform::from_translation(at(p, 2.0)).with_rotation(Quat::from_rotation_y(-a)).with_scale(Vec3::new(1.6, 4.0, 0.8)));
+                put(commands, wm.slab.clone(), &wm.ice_rock, Transform::from_translation(at(p, 2.0)).with_rotation(Quat::from_rotation_y(-a) * Quat::from_rotation_z((r(k + 50) - 0.5) * 0.15)).with_scale(Vec3::new(1.6, 4.0, 0.8)));
                 deck.circles.push((p, 0.9));
             }
+            for k in 50..55 {
+                crystal(commands, put, deck, spot(k, 10.0), 0.4 + r(k) * 0.8, k);
+            }
+            strew(commands, put, deck, 40, 1.2, &wm.ice_rock);
         }
         // --- Cinder: volcanic ------------------------------------------------
         (2, 0) => {
-            for k in 0..14 {
+            // Lava pools among burnt-out trees.
+            for k in 0..12 {
                 let p = spot(k, 10.0);
                 let rad = 2.0 + r(k) * 6.0;
-                put(commands, wm.disc.clone(), &wm.lava, Transform::from_translation(at(p, 0.08)).with_scale(Vec3::new(rad, 1.0, rad * (0.6 + r(k + 1)))));
+                put(commands, wm.disc.clone(), &wm.lava, Transform::from_translation(at(p, 0.08)).with_rotation(upright(p)).with_scale(Vec3::new(rad, 1.0, rad * (0.6 + r(k + 1)))));
                 deck.circles.push((p, rad * 0.8));
+                // A crust of black rock round each.
+                for j in 0..6 {
+                    let a = j as f32 / 6.0 * std::f32::consts::TAU + r(k * 7 + j);
+                    let q = p + Vec2::new(a.cos(), a.sin()) * rad * 1.05;
+                    boulder(commands, put, deck, q, 0.5 + r(k * 9 + j) * 0.8, k * 20 + j, &wm.basalt);
+                }
                 if rad > 5.0 {
                     commands.spawn((PointLight { color: Color::srgb(1.0, 0.4, 0.1), intensity: 2.0e6, range: 40.0, ..default() }, Transform::from_translation(at(p, 4.0)), ChildOf(e)));
                 }
             }
+            for k in 20..34 {
+                bare(commands, put, deck, spot(k, 8.0), 0.6 + r(k) * 0.5, k, &wm.charred);
+            }
+            strew(commands, put, deck, 30, 1.6, &wm.basalt);
         }
         (2, 1) => {
-            // Groves of hexagonal basalt columns.
+            // Groves of hexagonal basalt columns, stepped like organ pipes.
             for g in 0..5 {
                 let c = spot(g, 12.0);
-                for k in 0..12 {
-                    let p = c + Vec2::new(r(g * 20 + k) - 0.5, r(g * 30 + k) - 0.5) * 8.0;
-                    let h = 2.0 + r(g * 40 + k) * 9.0;
-                    put(commands, wm.hex.clone(), &wm.basalt, Transform::from_translation(at(p, h * 0.5 - 0.3)).with_scale(Vec3::new(0.8, h, 0.8)));
-                    deck.circles.push((p, 0.75));
+                for k in 0..16 {
+                    let o = Vec2::new(r(g * 20 + k) - 0.5, r(g * 30 + k) - 0.5) * 8.0;
+                    let p = c + o;
+                    let h = (2.0 + r(g * 40 + k) * 4.0) + (8.0 - o.length()).max(0.0) * 0.9;
+                    put(commands, wm.hex.clone(), &wm.basalt, Transform::from_translation(at(p, h * 0.5 - 0.3)).with_rotation(Quat::from_rotation_y(r(g * 50 + k) * 6.0)).with_scale(Vec3::new(0.9, h, 0.9)));
+                    deck.circles.push((p, 0.8));
                 }
             }
+            strew(commands, put, deck, 40, 1.4, &wm.basalt);
         }
         (2, 2) => {
             cave(commands, put, deck, spot(1, 25.0), 8.0, 10, &wm.basalt, &wm.lava);
             for k in 0..8 {
                 hoodoo(commands, put, deck, spot(k + 4, 15.0), 4.0 + r(k) * 6.0, k * 3, &wm.basalt);
             }
+            strew(commands, put, deck, 30, 2.0, &wm.basalt);
         }
         (2, _) => {
-            // Ash plain, steaming vents.
+            // Ash plain: steaming vents ringed with clinker, dead trees.
             for k in 0..16 {
                 let p = spot(k, 6.0);
-                put(commands, wm.disc.clone(), &wm.lava, Transform::from_translation(at(p, 0.05)).with_scale(Vec3::new(0.5, 1.0, 0.5)));
-                put(commands, rock(k), &wm.basalt, Transform::from_translation(at(p, 0.3)).with_scale(Vec3::new(1.4, 0.6, 1.4)));
-                deck.mounds.push(crate::ship::Mound::rock(p, 0.3, Vec3::new(1.4, 0.6, 1.4)));
+                put(commands, wm.disc.clone(), &wm.lava, Transform::from_translation(at(p, 0.05)).with_rotation(upright(p)).with_scale(Vec3::new(0.5, 1.0, 0.5)));
+                for j in 0..5 {
+                    let a = j as f32 / 5.0 * std::f32::consts::TAU;
+                    boulder(commands, put, deck, p + Vec2::new(a.cos(), a.sin()) * 0.9, 0.4 + r(k * 5 + j) * 0.4, k * 10 + j, &wm.basalt);
+                }
             }
+            for k in 20..30 {
+                bare(commands, put, deck, spot(k, 8.0), 0.6 + r(k) * 0.5, k, &wm.charred);
+            }
+            strew(commands, put, deck, 40, 1.8, &wm.basalt);
         }
         // --- Ochre: desert ---------------------------------------------------
         (_, 0) => {
-            for k in 0..30 {
-                let p = spot(k, 10.0);
-                let sc = 0.5 + r(k) * 1.5;
-                put(commands, rock(k), &wm.sandstone, Transform::from_translation(at(p, 0.1)).with_scale(Vec3::splat(sc)));
-                deck.mounds.push(crate::ship::Mound::rock(p, 0.1, Vec3::splat(sc)));
+            // A rocky desert garden: boulders and stands of cactus.
+            for k in 0..24 {
+                boulder(commands, put, deck, spot(k, 10.0), 0.6 + r(k) * 2.4, k, &wm.sandstone);
             }
+            for k in 30..58 {
+                cactus(commands, put, deck, spot(k, 6.0), 0.7 + r(k) * 0.6, k);
+            }
+            strew(commands, put, deck, 30, 1.0, &wm.sandstone);
         }
         (_, 1) => {
             for k in 0..4 {
@@ -490,24 +665,41 @@ fn scenery(commands: &mut Commands, wm: &WorldMats, e: Entity, ground: &crate::s
             for k in 4..12 {
                 let p = spot(k, 15.0);
                 let h = 8.0 + r(k) * 16.0;
-                put(commands, rock(k), &wm.sandstone, Transform::from_translation(at(p, h * 0.45)).with_scale(Vec3::new(4.0, h * 0.5, 3.5)));
+                put(commands, wm.tex_rocks[k as usize % 5].clone(), &wm.sandstone, Transform::from_translation(at(p, h * 0.45)).with_rotation(Quat::from_rotation_y(r(k + 3) * 6.0)).with_scale(Vec3::new(4.0, h * 0.5, 3.5)));
                 deck.circles.push((p, 3.2));
             }
+            for k in 20..30 {
+                cactus(commands, put, deck, spot(k, 8.0), 0.6 + r(k) * 0.6, k);
+            }
+            strew(commands, put, deck, 35, 1.5, &wm.sandstone);
         }
         (_, 2) => {
-            // An oasis: a pool, palms, succulents.
+            // An oasis: a pool ringed with palms, cactus on the dry ground
+            // beyond.
             let c = spot(0, 10.0);
-            put(commands, wm.disc.clone(), &wm.water, Transform::from_translation(at(c, 0.05)).with_scale(Vec3::new(12.0, 1.0, 9.0)));
-            for k in 0..14 {
-                let a = k as f32 / 14.0 * std::f32::consts::TAU;
-                let p = c + Vec2::new(a.cos() * 15.0, a.sin() * 12.0) + Vec2::new(r(k) - 0.5, r(k + 1) - 0.5) * 4.0;
-                tree(commands, put, deck, p, 6.0 + r(k) * 6.0, k, &wm.bark, Some(&wm.succulent));
+            put(commands, wm.disc.clone(), &wm.water, Transform::from_translation(at(c, 0.05)).with_rotation(upright(c)).with_scale(Vec3::new(12.0, 1.0, 9.0)));
+            for k in 0..16 {
+                let a = k as f32 / 16.0 * std::f32::consts::TAU;
+                let p = c + Vec2::new(a.cos() * 15.0, a.sin() * 12.0) + Vec2::new(r(k) - 0.5, r(k + 1) - 0.5) * 5.0;
+                palm(commands, p, 0.7 + r(k + 2) * 0.4, k);
+                deck.circles.push((p, 0.3));
             }
+            for k in 20..34 {
+                cactus(commands, put, deck, spot(k, 25.0), 0.6 + r(k) * 0.6, k);
+            }
+            strew(commands, put, deck, 25, 1.2, &wm.sandstone);
         }
         (_, _) => {
             for k in 0..12 {
                 hoodoo(commands, put, deck, spot(k, 10.0), 5.0 + r(k) * 10.0, k * 3, &wm.sandstone);
             }
+            for k in 20..30 {
+                bare(commands, put, deck, spot(k, 8.0), 0.6 + r(k) * 0.4, k, &wm.bleached);
+            }
+            for k in 30..40 {
+                cactus(commands, put, deck, spot(k, 8.0), 0.6 + r(k) * 0.6, k);
+            }
+            strew(commands, put, deck, 30, 1.2, &wm.sandstone);
         }
     };
     emit(commands, &mut put, deck);
@@ -532,27 +724,49 @@ struct WorldMats {
     basalt: Handle<StandardMaterial>,
     lava: Handle<StandardMaterial>,
     sandstone: Handle<StandardMaterial>,
-    succulent: Handle<StandardMaterial>,
     bloom: Handle<StandardMaterial>,
     shard: Handle<Mesh>,
     disc: Handle<Mesh>,
     ball: Handle<Mesh>,
     rocks: Vec<Handle<Mesh>>,
+    /// Rocks with texture coordinates for a tiled stone photo.
+    tex_rocks: Vec<Handle<Mesh>>,
+    charred: Handle<StandardMaterial>,
+    bleached: Handle<StandardMaterial>,
+    cactus: Handle<StandardMaterial>,
 }
 
 impl WorldMats {
-    fn new(materials: &mut Assets<StandardMaterial>, meshes: &mut Assets<Mesh>) -> Self {
+    fn new(materials: &mut Assets<StandardMaterial>, meshes: &mut Assets<Mesh>, assets: &AssetServer) -> Self {
+        use bevy::image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor};
+        let repeat = |s: &mut ImageLoaderSettings| {
+            s.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor { address_mode_u: ImageAddressMode::Repeat, address_mode_v: ImageAddressMode::Repeat, ..ImageSamplerDescriptor::linear() });
+        };
+        let tex = |p: &str| -> Handle<Image> { assets.load_with_settings(p.to_string(), repeat) };
+        let stone = |materials: &mut Assets<StandardMaterial>, p: &str, c: Color, rough: f32| materials.add(StandardMaterial { base_color: c, base_color_texture: Some(tex(p)), perceptual_roughness: rough, reflectance: 0.2, ..default() });
+        let dark = "polyhaven/dark_rock_02/albedo.jpg";
+        let ice_rock_t = stone(materials, dark, Color::srgb(0.85, 0.92, 1.05), 0.6);
+        let basalt_t = stone(materials, dark, Color::srgb(0.5, 0.47, 0.46), 0.85);
+        let sandstone_t = stone(materials, "polyhaven/rock_boulder_cracked/albedo.jpg", Color::srgb(1.05, 0.9, 0.78), 0.95);
+        let bark_t = || tex("flora/bark.jpg");
+        let charred = materials.add(StandardMaterial { base_color: Color::srgb(0.2, 0.18, 0.17), base_color_texture: Some(bark_t()), perceptual_roughness: 0.95, ..default() });
+        let bleached = materials.add(StandardMaterial { base_color: Color::srgb(1.2, 1.1, 0.95), base_color_texture: Some(bark_t()), perceptual_roughness: 0.9, ..default() });
+        let frost_t = materials.add(StandardMaterial { base_color: Color::srgb(1.35, 1.42, 1.55), base_color_texture: Some(bark_t()), perceptual_roughness: 0.7, ..default() });
+        let cactus = materials.add(StandardMaterial { base_color: Color::srgb(0.3, 0.42, 0.27), perceptual_roughness: 0.55, reflectance: 0.35, ..default() });
+        let tex_rocks = (0..5)
+            .map(|i| {
+                let mut m = rock(520 + i, 0.9, 2);
+                crate::meshes::reproject_uvs(&mut m, Vec3::ZERO, 0.5);
+                meshes.add(m)
+            })
+            .collect();
         // (Matte ground: no grey sheen of sky off it at a low angle.)
         let ground = materials.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 1.0, reflectance: 0.0, ..default() });
-        let mut m = |c: Color, rough: f32, metal: f32| materials.add(StandardMaterial { base_color: c, perceptual_roughness: rough, metallic: metal, ..default() });
-        let ice_rock = m(Color::srgb(0.55, 0.62, 0.7), 0.4, 0.0);
-        let basalt = m(Color::srgb(0.1, 0.09, 0.09), 0.8, 0.1);
-        let sandstone = m(Color::srgb(0.6, 0.38, 0.24), 0.95, 0.0);
-        let succulent = m(Color::srgb(0.35, 0.5, 0.42), 0.6, 0.0);
+        let (ice_rock, basalt, sandstone) = (ice_rock_t, basalt_t, sandstone_t);
         Self {
             bark: materials.add(StandardMaterial { base_color: Color::srgb(0.3, 0.22, 0.15), perceptual_roughness: 0.9, ..default() }),
             leaf: materials.add(StandardMaterial { base_color: Color::srgb(0.16, 0.42, 0.18), perceptual_roughness: 0.75, ..default() }),
-            frost: materials.add(StandardMaterial { base_color: Color::srgb(0.78, 0.84, 0.9), perceptual_roughness: 0.5, ..default() }),
+            frost: frost_t,
             fungus: materials.add(StandardMaterial { base_color: Color::srgb(0.3, 0.9, 0.7), emissive: LinearRgba::rgb(0.5, 3.0, 2.0), ..default() }),
             water: materials.add(StandardMaterial { base_color: Color::srgba(0.12, 0.3, 0.38, 0.8), alpha_mode: AlphaMode::Blend, perceptual_roughness: 0.05, reflectance: 0.8, ..default() }),
             torus: meshes.add(Torus::new(0.75, 1.0)),
@@ -561,18 +775,21 @@ impl WorldMats {
             hex: meshes.add(Cylinder::new(0.5, 1.0).mesh().resolution(6).build()),
             reed: meshes.add(Cone { radius: 0.12, height: 1.2 }),
             ground,
-            ice: materials.add(StandardMaterial { base_color: Color::srgba(0.7, 0.85, 1.0, 0.85), perceptual_roughness: 0.08, reflectance: 0.6, alpha_mode: AlphaMode::Blend, ..default() }),
+            ice: materials.add(StandardMaterial { base_color: Color::srgba(0.55, 0.78, 0.98, 0.8), emissive: LinearRgba::rgb(0.02, 0.07, 0.12), perceptual_roughness: 0.06, reflectance: 0.8, alpha_mode: AlphaMode::Blend, ..default() }),
             ice_rock,
             crystal: materials.add(StandardMaterial { base_color: Color::srgb(0.3, 0.7, 1.0), emissive: LinearRgba::rgb(0.6, 2.5, 5.0), ..default() }),
             basalt,
             lava: materials.add(StandardMaterial { base_color: Color::srgb(1.0, 0.4, 0.1), emissive: LinearRgba::rgb(14.0, 4.0, 0.6), ..default() }),
             sandstone,
-            succulent,
             bloom: materials.add(StandardMaterial { base_color: Color::srgb(0.9, 0.3, 0.6), emissive: LinearRgba::rgb(1.5, 0.3, 0.8), ..default() }),
             shard: meshes.add(shard()),
             disc: meshes.add(Cylinder::new(1.0, 0.1)),
             ball: meshes.add(Sphere::new(1.0).mesh().ico(3).unwrap()),
             rocks: (0..5).map(|i| meshes.add(rock(500 + i, 0.9, 2))).collect(),
+            tex_rocks,
+            charred,
+            bleached,
+            cactus,
         }
     }
 }
@@ -595,8 +812,11 @@ fn debug_land(
     }
     // (BTF_LAND=0 BTF_LAND_ZONE=1: on foot in the jungle moon's landing zone.)
     let zone = zone.single().ok().filter(|_| w == 0 && std::env::var_os("BTF_LAND_ZONE").is_some());
-    let n = near_site(&sites, w).unwrap_or_else(hover_dir);
-    set_down(&mut commands, &surfaces, &mut player, &mut index, &sites, zone, w, n, near_site(&sites, w).is_some());
+    // (BTF_HOVER_DIR given: there, not by the world's set piece.)
+    let free = std::env::var_os("BTF_HOVER_DIR").is_some();
+    let site = near_site(&sites, w).filter(|_| !free);
+    let n = site.unwrap_or_else(hover_dir);
+    set_down(&mut commands, &surfaces, &mut player, &mut index, &sites, zone, w, n, site.is_some());
 }
 
 /// Where the hover and landing tests go: BTF_HOVER_DIR=x,y,z, else a
@@ -778,7 +998,7 @@ fn debug_hover(
     let flying = {
         let d = player.2.parent();
         let up = parents.get(d).map(|p| p.parent()).ok();
-        ship.iter().find(|s| s.0 == d || Some(s.0) == up).map(|s| s.0).filter(|_| player.0.mode == crate::player::Mode::Piloting)
+        ship.iter().find(|s| s.0 == d || Some(s.0) == up).map(|s| s.0).filter(|_| player.0.flying())
     };
     if any && flying.is_none() && *done < 5 {
         return;
@@ -871,7 +1091,7 @@ fn world_keys(
         None => site_dir(&sites, w, 80.0).unwrap_or_else(hover_dir),
     };
     // The ship you're flying, if it's flying free (not docked, landed or held).
-    let flying = (player.2.mode == crate::player::Mode::Piloting)
+    let flying = player.2.flying()
         .then(|| parents.iter_ancestors(player.0).find(|a| ships.contains(*a)))
         .flatten()
         .filter(|e| ships.get(*e).is_ok_and(|(sh, _, held)| !sh.docked && !held));
@@ -909,4 +1129,50 @@ pub fn globe(world: u8, radius: f32) -> Mesh {
     m.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
     m.compute_smooth_normals();
     m
+}
+
+/// Multiplayer: a world point to be set down at on foot (beside the host,
+/// who's out on a world). Used once, then taken away.
+#[derive(Resource)]
+pub struct JoinAt(pub Vec3);
+
+#[allow(clippy::too_many_arguments)]
+fn join_beside(
+    mut commands: Commands,
+    at: Option<Res<JoinAt>>,
+    surfaces: Query<(Entity, &crate::moon::Surface)>,
+    globes: Query<&GlobalTransform, With<crate::moon::Surface>>,
+    remotes: Query<(&crate::net::Remote, &GlobalTransform)>,
+    mut player: Single<(Entity, &mut Transform, &mut crate::player::Player), Without<crate::moon::Surface>>,
+    mut index: ResMut<crate::moon::PatchIndex>,
+    sites: Res<crate::sites::SitePlaces>,
+    mut tries: Local<u32>,
+) {
+    let Some(at) = at else {
+        *tries = 0;
+        return;
+    };
+    // Where the host is now (their figure here), else where we heard.
+    let at = remotes.iter().find(|(r, _)| r.id == 0).map_or(at.0, |(_, g)| g.translation() + g.right().as_vec3() * 1.5);
+    // The world they're on: the nearest whose ground is near them.
+    let near = surfaces.iter().filter_map(|(e, s)| globes.get(e).ok().map(|g| (s, g))).map(|(s, g)| (s.world, g.affine().inverse().transform_point3(at), s.radius)).filter(|(_, l, r)| l.length() < r * 1.1 + 2000.0).min_by(|a, b| (a.1.length() - a.2).abs().total_cmp(&(b.1.length() - b.2).abs()));
+    let Some((w, local, _)) = near else {
+        // (Not yet, perhaps: the worlds may not be where they'll be till
+        // everything's settled. Try again for a while.)
+        *tries += 1;
+        if *tries < 600 {
+            return;
+        }
+        commands.remove_resource::<JoinAt>();
+        for (e, s) in &surfaces {
+            if let Ok(g) = globes.get(e) {
+                info!("net:   world {} at {:.0?}: {:.0} m from its middle (radius {:.0})", s.world, g.translation(), g.affine().inverse().transform_point3(at).length(), s.radius);
+            }
+        }
+        info!("net: no world near {:.1?} to set down on", at);
+        return;
+    };
+    commands.remove_resource::<JoinAt>();
+    info!("net: set down beside the host on world {w} (after {} tries)", *tries + 1);
+    set_down(&mut commands, &surfaces, &mut player, &mut index, &sites, None, w, local.normalize(), false);
 }

@@ -368,7 +368,7 @@ fn take_helm(
     ships: Query<(&Traffic, &Fitted, &crate::gear::Scannable), Without<crate::ship::Ship>>,
 ) {
     let (p, parent) = *player;
-    if p.mode != crate::player::Mode::Piloting {
+    if !p.flying() {
         return;
     }
     let ship = parent.parent();

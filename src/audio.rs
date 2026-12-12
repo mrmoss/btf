@@ -69,14 +69,25 @@ pub enum Sfx {
     Hull,
     /// Your hull striking something: a crunch and a long groan of metal.
     Crash,
+    /// Into the water: a slap and a rush of spray.
+    Splash,
+    /// A swimming stroke: a soft swirl of water.
+    Stroke,
+    /// Breath let out under water: a string of bubbles.
+    Bubbles,
+    /// A flock of little birds going up: a whirr of wings and alarm calls.
+    Chirp,
+    /// A seabird's call: a long, falling cry.
+    Gull,
 }
 
 impl Sfx {
     /// Every sound, in order (a sound's number on the network is its place here).
-    pub const ALL: [Sfx; 28] = [
+    pub const ALL: [Sfx; 33] = [
         Sfx::Pistol, Sfx::Carbine, Sfx::Cannon, Sfx::Roar, Sfx::Bite, Sfx::Flesh, Sfx::Metal, Sfx::Door, Sfx::Clamp, Sfx::Beep,
         Sfx::Gate, Sfx::Pickup, Sfx::Hurt, Sfx::Hiss, Sfx::Laser, Sfx::Needle, Sfx::Keen, Sfx::Plasma, Sfx::Arc, Sfx::Driver,
-        Sfx::Missile, Sfx::Burst, Sfx::Mine, Sfx::Cut, Sfx::Hush, Sfx::Rail, Sfx::Hull, Sfx::Crash,
+        Sfx::Missile, Sfx::Burst, Sfx::Mine, Sfx::Cut, Sfx::Hush, Sfx::Rail, Sfx::Hull, Sfx::Crash, Sfx::Splash, Sfx::Stroke,
+        Sfx::Bubbles, Sfx::Chirp, Sfx::Gull,
     ];
 
     pub fn code(self) -> u8 {
@@ -307,6 +318,89 @@ fn build_sounds(mut commands: Commands, mut assets: ResMut<Assets<AudioSource>>)
             hp * env * (0.75 + 0.25 * (t * 37.0 * std::f32::consts::TAU).sin())
         }));
     }
+    // Water. A splash: the slap of hitting it, a rush of spray falling
+    // (band-passed noise sweeping down) and a few droplets after.
+    {
+        let mut n = Noise(71);
+        let mut bp = Bp { low: 0.0, band: 0.0 };
+        let mut bp2 = Bp { low: 0.0, band: 0.0 };
+        let mut lp = Lp(0.0);
+        add(Sfx::Splash, synth(1.1, |t, _| {
+            let slap = lp.run(n.next(), 0.25) * (-t * 40.0).exp() * 2.0;
+            let rush = bp.run(n.next(), 1800.0 * (1.0 - t * 0.6), 0.6) * (t * 30.0).min(1.0) * (-t * 4.5).exp() * 1.6;
+            // (Droplets: sparse little plinks.)
+            let drop = if n.next() > 0.9985 && t > 0.15 { 1.0 } else { 0.0 };
+            let plink = bp2.run(drop * 6.0, 1300.0 + 600.0 * (t * 7.0).sin(), 0.05) * (-t * 2.5).exp();
+            slap + rush + plink * 0.5
+        }));
+    }
+    // A stroke: a soft swirl, rising and falling, low and muffled.
+    {
+        let mut n = Noise(73);
+        let mut bp = Bp { low: 0.0, band: 0.0 };
+        add(Sfx::Stroke, synth(0.6, |t, _| {
+            let env = (t / 0.6 * std::f32::consts::PI).sin().powi(2);
+            bp.run(n.next(), 500.0 + 500.0 * (t / 0.6), 0.9) * env * 1.2
+        }));
+    }
+    // Bubbles: a string of little rising bloops (each a bubble ringing as
+    // it forms), quick at first, then fewer.
+    {
+        let starts: Vec<(f32, f32)> = (0..9).map(|k| {
+            let h = ((k as f32 * 12.9898).sin() * 43758.547).fract().abs();
+            (0.04 + k as f32 * 0.055 + h * 0.03 + (k as f32 * 0.011).powi(2) * 40.0, 380.0 + h * 650.0)
+        }).collect();
+        add(Sfx::Bubbles, synth(0.9, |t, _| {
+            starts.iter().map(|&(t0, f)| {
+                let u = t - t0;
+                if !(0.0..0.06).contains(&u) {
+                    return 0.0;
+                }
+                (u * f * tau * (1.0 + u * 14.0)).sin() * (-u * 70.0).exp()
+            }).sum::<f32>()
+        }));
+    }
+    // A flock going up: a whirr of many small wings (noise, fluttering
+    // at wingbeat rates) and a scatter of thin, quick alarm notes.
+    {
+        let mut n = Noise(91);
+        let mut bp = Bp { low: 0.0, band: 0.0 };
+        let notes: Vec<(f32, f32)> = (0..11).map(|k| {
+            let h = ((k as f32 * 7.31).sin() * 9631.7).fract().abs();
+            (0.03 + k as f32 * 0.07 + h * 0.05, 3400.0 + h * 1800.0)
+        }).collect();
+        add(Sfx::Chirp, synth(1.0, |t, _| {
+            let beat = ((t * 31.0 * tau).sin() * 0.5 + 0.5) * ((t * 23.0 * tau).sin() * 0.3 + 0.7);
+            let whirr = bp.run(n.next(), 900.0, 0.8) * beat * (t * 25.0).min(1.0) * (-t * 3.2).exp() * 1.4;
+            let calls: f32 = notes.iter().map(|&(t0, f)| {
+                let u = t - t0;
+                if !(0.0..0.05).contains(&u) {
+                    return 0.0;
+                }
+                // (Each a quick down-slurred chip.)
+                (u * f * tau * (1.0 - u * 4.0)).sin() * (u * 300.0).min(1.0) * (1.0 - u / 0.05) * 0.5
+            }).sum();
+            whirr + calls
+        }));
+    }
+    // A seabird's cry: a reedy tone (a pulse wave, filtered) sliding down,
+    // twice, the second shorter.
+    {
+        let mut bp = Bp { low: 0.0, band: 0.0 };
+        let mut ph = 0.0f32;
+        add(Sfx::Gull, synth(1.3, |t, _| {
+            let (u, len, f0) = if t < 0.65 { (t, 0.65, 1500.0) } else { (t - 0.7, 0.45, 1350.0) };
+            if !(0.0..len).contains(&u) {
+                return bp.run(0.0, 1400.0, 0.4);
+            }
+            let k = u / len;
+            let f = f0 * (1.0 - 0.35 * k) * (1.0 + (u * 32.0 * tau).sin() * 0.03);
+            ph = (ph + f / RATE as f32).fract();
+            let pulse = if ph < 0.18 { 1.0 } else { -0.22 };
+            let env = (k * 12.0).min(1.0) * (1.0 - k).powf(0.7);
+            bp.run(pulse, f * 1.6, 0.35) * env * 1.6
+        }));
+    }
     // Ship weapons. Beams are swept tones, bolts are swept noise, and
     // anything with mass in it has a crack and a thump.
     let sweep = |f0: f32, f1: f32, t: f32, len: f32| f0 * (f1 / f0).powf((t / len).min(1.0));
@@ -508,17 +602,39 @@ fn build_sounds(mut commands: Commands, mut assets: ResMut<Assets<AudioSource>>)
         }));
     }
     {
-        // Crash: a crunch, then the hull groaning as it scrapes.
+        // Crash: two hulls meeting, heard through your own frame. A short
+        // broadband crunch, a heavy thump falling in pitch, then the
+        // structure itself: a cluster of inharmonic plate and beam modes,
+        // each dying at its own rate (no held tone, nothing wobbling), loose
+        // fittings rattling for a moment, and a low rumble settling out.
         let mut n = Noise(55);
-        let (mut lp, mut bp) = (Lp(0.0), Bp { low: 0.0, band: 0.0 });
-        let mut a = 0.0f32;
-        add(Sfx::Crash, synth(2.0, |t, _| {
-            let crunch = lp.run(n.next(), 0.12) * (-t * 9.0).exp() * 2.5;
-            let thud = (t * 38.0 * tau).sin() * (-t * 6.0).exp();
-            let f = 95.0 + 25.0 * (t * 1.7 * tau).sin() + n.next() * 6.0;
-            a = (a + f / RATE as f32).fract();
-            let groan = (bp.run(a * 2.0 - 1.0, 220.0 + 80.0 * (t * 0.9 * tau).sin(), 0.2) * 1.5) * (t * 6.0).min(1.0) * (1.0 - t / 2.0).powf(1.5);
-            crunch + thud * 1.2 + groan
+        let (mut lp, mut lp2, mut lp3, mut lp4) = (Lp(0.0), Lp(0.0), Lp(0.0), Lp(0.0));
+        let mut modes: Vec<(Bp, f32, f32, f32)> = [(61.0, 1.6, 0.9), (97.0, 2.2, 0.8), (143.0, 2.9, 0.6), (211.0, 3.6, 0.45), (287.0, 4.4, 0.35), (379.0, 5.5, 0.25), (523.0, 7.0, 0.18), (691.0, 8.5, 0.12), (947.0, 11.0, 0.08)]
+            .into_iter()
+            .map(|(f, d, g)| (Bp { low: 0.0, band: 0.0 }, f, d, g))
+            .collect();
+        // Rattles: sparse grains of filtered noise, thinning out.
+        let mut grain = 0.0f32;
+        let mut ph = 0.0f32;
+        add(Sfx::Crash, synth(2.2, |t, _| {
+            let x = n.next();
+            let crunch = lp.run(x, 0.35) * (-t * 28.0).exp() * 1.6 + x * (-t * 90.0).exp() * 0.5;
+            ph += 52.0 * (1.0 - t * 0.6).max(0.3) / RATE as f32;
+            let thump = (ph * tau).sin() * (-t * 9.0).exp() * (t * 400.0).min(1.0);
+            let body = lp2.run(x, 0.03) * (-t * 4.0).exp() * 3.5;
+            // The frame, rung by the hit (and by the crunch still going).
+            let excite = x * ((-t * 22.0).exp() + 0.04 * (-t * 3.0).exp());
+            let mut frame = 0.0;
+            for (bp, f, d, g) in &mut modes {
+                frame += bp.run(excite, *f, 0.02) * *g * (-t * *d).exp();
+            }
+            if n.next() > 0.9993 - 0.002 * (-t * 3.0).exp() {
+                grain = 1.0;
+            }
+            grain *= 0.9965;
+            let rattle = lp3.run(n.next(), 0.5) * grain * 0.35 * (-t * 2.2).exp();
+            let rumble = lp4.run(x, 0.008) * 6.0 * (t * 8.0).min(1.0) * (-t * 1.6).exp();
+            (crunch + thump * 1.1 + body + frame * 0.9 + rattle + rumble).tanh() * 0.95
         }));
     }
 

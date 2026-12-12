@@ -128,11 +128,8 @@ fn populate(
     }
     for deck in &moon {
         commands.entity(deck).insert(Populated);
-        // Stranded round the wreck of the colony ship.
-        for (k, kind) in [Kind::Trilobite, Kind::QuadShell, Kind::QuadShell, Kind::EyeDrone, Kind::QuadShell].into_iter().enumerate() {
-            let a = k as f32 * 1.3;
-            spawn(&mut commands, deck, kind, Vec2::new(a.cos(), a.sin()) * (22.0 + k as f32 * 4.0), true, 60.0, 500 + k as i32);
-        }
+        // (Nothing hostile round the wreck: the jungle moon has only its
+        // small local wildlife now.)
     }
 }
 

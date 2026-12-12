@@ -19,6 +19,7 @@ mod derelict;
 mod docking;
 mod fighter;
 mod fleet;
+mod exhaust;
 #[cfg(feature = "explorer")]
 mod explorer;
 mod gear;
@@ -31,6 +32,7 @@ mod moon;
 mod ordnance;
 mod origin;
 mod jungle;
+mod trees;
 mod limbs;
 mod wander;
 mod pace;
@@ -51,6 +53,8 @@ mod shipyard;
 mod skins;
 mod rig;
 mod snake;
+mod swimfx;
+mod wildlife;
 mod sculpt;
 mod station;
 mod textures;
@@ -271,8 +275,11 @@ fn main() {
         .add_plugins(net::NetPlugin)
         .add_plugins(netsync::NetSyncPlugin)
         .add_plugins(critters::CrittersPlugin)
+        .add_plugins(swimfx::SwimFxPlugin)
+        .add_plugins(wildlife::WildlifePlugin)
         .add_plugins(skins::SkinsPlugin)
         .add_plugins(customize::CustomizePlugin)
+        .add_plugins(exhaust::ExhaustPlugin)
         .add_plugins(detail::DetailPlugin)
         .add_plugins((
             world::WorldPlugin,

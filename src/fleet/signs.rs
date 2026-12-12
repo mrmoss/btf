@@ -11,7 +11,9 @@ use super::plan::{Env, Kind};
 use crate::ship::Builder;
 
 /// Tiles across (and down) the sheet, and each tile's size in pixels.
-const TILES: u32 = 4;
+const TILES: u32 = 5;
+/// The tile with the way-ahead arrow (on the signs that hang in corridors).
+const AHEAD: u32 = 16;
 const TILE: u32 = 128;
 
 /// Which picture a room gets (None: no sign).
@@ -112,6 +114,10 @@ fn shade(icon: u32, u: f32, v: f32) -> Vec3 {
     }
     let p = |x: f32, y: f32| Vec2::new(x, y);
     let on = match icon {
+        // Ahead: a broad arrow pointing up (gold).
+        AHEAD => {
+            return if seg(u, v, p(0.5, 0.78), p(0.5, 0.4), 0.075) || tri(u, v, p(0.5, 0.16), p(0.24, 0.46), p(0.76, 0.46)) { Vec3::new(1.0, 0.8, 0.3) } else { plate };
+        }
         // The helm: a ship's arrowhead in a ring.
         0 => {
             if tri(u, v, p(0.5, 0.24), p(0.32, 0.72), p(0.68, 0.72)) && !tri(u, v, p(0.5, 0.58), p(0.4, 0.73), p(0.6, 0.73)) {
@@ -143,15 +149,14 @@ fn shade(icon: u32, u: f32, v: f32) -> Vec3 {
         }
         // Quarters: a bunk, a pillow, someone asleep.
         4 => rect(u, v, 0.16, 0.56, 0.84, 0.64) || rect(u, v, 0.16, 0.4, 0.21, 0.76) || rect(u, v, 0.79, 0.5, 0.84, 0.76) || disc(u, v, 0.32, 0.47, 0.07) || rect(u, v, 0.42, 0.45, 0.78, 0.56),
-        // The mess: a mug, steaming.
+        // The mess: a plate between a fork and a knife.
         5 => {
-            let mug = rect(u, v, 0.28, 0.42, 0.6, 0.78) && !rect(u, v, 0.33, 0.42, 0.55, 0.73);
-            let handle = ring(u, v, 0.62, 0.58, 0.09, 0.045) && u > 0.6;
-            let steam = (0..3).any(|k| {
-                let x = 0.36 + k as f32 * 0.08;
-                seg(u, v, p(x, 0.36), p(x + 0.03, 0.28), 0.03) || seg(u, v, p(x + 0.03, 0.28), p(x, 0.2), 0.03)
-            });
-            mug || handle || steam
+            let plate = ring(u, v, 0.5, 0.5, 0.2, 0.035) || ring(u, v, 0.5, 0.5, 0.11, 0.02);
+            let fork = rect(u, v, 0.175, 0.44, 0.215, 0.8)
+                || rect(u, v, 0.145, 0.38, 0.245, 0.45)
+                || (0..3).any(|k| rect(u, v, 0.145 + k as f32 * 0.04, 0.2, 0.165 + k as f32 * 0.04, 0.4));
+            let knife = rect(u, v, 0.785, 0.5, 0.825, 0.8) || (rect(u, v, 0.775, 0.26, 0.835, 0.52) && (u < 0.805 || disc(u, v, 0.775, 0.3, 0.06) || v > 0.3));
+            plate || fork || knife
         }
         // The medbay: a red cross on white.
         6 => {
@@ -201,7 +206,8 @@ fn shade(icon: u32, u: f32, v: f32) -> Vec3 {
             d.length() < edge
         }
         // Ops: a screen on a stand.
-        _ => (rect(u, v, 0.18, 0.24, 0.82, 0.66) && !rect(u, v, 0.23, 0.29, 0.77, 0.61)) || rect(u, v, 0.46, 0.66, 0.54, 0.76) || rect(u, v, 0.34, 0.76, 0.66, 0.8) || seg(u, v, p(0.3, 0.52), p(0.42, 0.4), 0.035) || seg(u, v, p(0.42, 0.4), p(0.52, 0.48), 0.035) || seg(u, v, p(0.52, 0.48), p(0.7, 0.34), 0.035),
+        15 => (rect(u, v, 0.18, 0.24, 0.82, 0.66) && !rect(u, v, 0.23, 0.29, 0.77, 0.61)) || rect(u, v, 0.46, 0.66, 0.54, 0.76) || rect(u, v, 0.34, 0.76, 0.66, 0.8) || seg(u, v, p(0.3, 0.52), p(0.42, 0.4), 0.035) || seg(u, v, p(0.42, 0.4), p(0.52, 0.48), 0.035) || seg(u, v, p(0.52, 0.48), p(0.7, 0.34), 0.035),
+        _ => return plate,
     };
     if on {
         ink
@@ -222,6 +228,15 @@ pub(crate) fn sign(b: &mut Builder, env: &Env, kind: Kind, at: Vec3, out: Vec3) 
     }
     // (The Ancients build to their own size.)
     let s = if env.kit.race == super::kit::Race::Ancient { 1.1 } else { 0.42 };
+    // (Turned about the upright only, so a sign facing aft isn't upside down.)
+    let rot = Quat::from_rotation_y(out.x.atan2(out.z));
+    b.mesh(tile(icon, s), &env.fa.signs, Transform::from_translation(at + out * 0.035).with_rotation(rot));
+    // Its backing plate.
+    b.mesh(Cuboid::new(s + 0.04, s + 0.04, 0.03), &env.kit.style.trim, Transform::from_translation(at + out * 0.015).with_rotation(rot));
+}
+
+/// A square of side `s` showing tile `icon` of the sheet.
+fn tile(icon: u32, s: f32) -> Mesh {
     let (tx, ty) = ((icon % TILES) as f32, (icon / TILES) as f32);
     let mut quad: Mesh = Rectangle::new(s, s).into();
     if let Some(bevy::mesh::VertexAttributeValues::Float32x2(uv)) = quad.attribute_mut(Mesh::ATTRIBUTE_UV_0) {
@@ -230,9 +245,112 @@ pub(crate) fn sign(b: &mut Builder, env: &Env, kind: Kind, at: Vec3, out: Vec3) 
             t[1] = (ty + t[1]) / TILES as f32;
         }
     }
-    // (Turned about the upright only, so a sign facing aft isn't upside down.)
-    let rot = Quat::from_rotation_y(out.x.atan2(out.z));
-    b.mesh(quad, &env.fa.signs, Transform::from_translation(at + out * 0.035).with_rotation(rot));
-    // Its backing plate.
-    b.mesh(Cuboid::new(s + 0.04, s + 0.04, 0.03), &env.kit.style.trim, Transform::from_translation(at + out * 0.015).with_rotation(rot));
+    quad
+}
+
+/// Where the places worth finding are, ship-wide: (level, picture, z of
+/// the room's middle). The helm, the medbay and the airlocks; and (picture
+/// `WAY`) the stairs and lifts, the way between levels.
+const WAY: u32 = u32::MAX;
+fn places(env: &Env) -> Vec<(usize, u32, f32)> {
+    use Kind::*;
+    let mut out = Vec::new();
+    let mut add = |li: usize, rm: &super::plan::Room, z: f32| {
+        match rm.kind {
+            Cockpit | Bridge | Throne => out.push((li, 0, z)),
+            Medbay => out.push((li, 6, z)),
+            Stairs | StairsTop | Lift => out.push((li, WAY, z)),
+            _ => {}
+        }
+        if rm.kind == Airlock || rm.lock != 0 {
+            out.push((li, 3, z));
+        }
+    };
+    for (li, lv) in env.spec.levels.iter().enumerate() {
+        let mut z = lv.z0;
+        for (len, seg) in &lv.segs {
+            let (za, zb) = (z, z + len);
+            z = zb;
+            match seg {
+                super::plan::Seg::Spine(port, stbd) => {
+                    // (Laid out as `plan::spine` lays them.)
+                    for rooms in [port, stbd] {
+                        let mut v = za;
+                        for (i, rm) in rooms.iter().enumerate() {
+                            let z0 = v;
+                            let z1 = if i == rooms.len() - 1 { zb } else { (v + rm.len).min(zb) };
+                            v = z1;
+                            if z1 - z0 >= 1.8 {
+                                add(li, rm, (z0 + z1) * 0.5);
+                            }
+                        }
+                    }
+                }
+                super::plan::Seg::Hall(rm) => add(li, rm, (za + zb) * 0.5),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// A sign hung from the ceiling across the corridor of level `li` at `z`
+/// (level-local): on each face, a gold arrow (straight on) and the pictures
+/// of what's ahead that way: the helm, the medbay, an airlock. Something
+/// on another level is reached by this level's stairs (or lift), so it's
+/// shown the way they are.
+pub(crate) fn guide_post(b: &mut Builder, env: &Env, li: usize, z: f32) {
+    let lv = &env.spec.levels[li];
+    let all = places(env);
+    // Each face: what's that way (toward the bow first, then astern).
+    let mut faces: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
+    for icon in [0u32, 6, 3] {
+        let near = |l: usize, k: u32| all.iter().filter(|p| p.0 == l && p.1 == k).map(|p| p.2).min_by(|a, b| (a - z).abs().total_cmp(&(b - z).abs()));
+        let target = match near(li, icon) {
+            Some(t) => t,
+            None if all.iter().any(|p| p.1 == icon) => match near(li, WAY) {
+                Some(t) => t,
+                None => continue,
+            },
+            None => continue,
+        };
+        // (Right here: its own door sign says so.)
+        if (target - z).abs() < 1.5 {
+            continue;
+        }
+        faces[if target < z { 0 } else { 1 }].push(icon);
+    }
+    if faces.iter().all(|f| f.is_empty()) {
+        return;
+    }
+    let s = if env.kit.race == super::kit::Race::Ancient { 0.9 } else { 0.32 };
+    let n = faces.iter().map(|f| f.len() + 1).max().unwrap_or(1) as f32;
+    let w = (n * s * 1.06).min(lv.cw * 2.0 - 0.2);
+    let s = s.min(w / (n * 1.06));
+    let y = lv.h - 0.1 - s * 0.5 - 0.06;
+    let c = Vec3::new(0.0, y, z);
+    if std::env::var("BTF_SIGNLOG").is_ok_and(|n| env.spec.name.contains(n.as_str())) {
+        eprintln!("GUIDE {} level {li} at z {z:.1}: bowward {:?} sternward {:?}", env.spec.name, faces[0], faces[1]);
+    }
+    // The plate, and the two rods it hangs by.
+    b.mesh(Cuboid::new(w + 0.04, s + 0.06, 0.03), &env.kit.style.trim, Transform::from_translation(c));
+    let rod = lv.h - (y + s * 0.5 + 0.03);
+    for side in [-1.0f32, 1.0] {
+        b.mesh(Cuboid::new(0.02, rod, 0.02), &env.kit.style.trim, Transform::from_translation(Vec3::new(side * (w * 0.5 - 0.06), lv.h - rod * 0.5, z)));
+    }
+    for (k, face) in faces.iter().enumerate() {
+        if face.is_empty() {
+            continue;
+        }
+        // (Facing those walking that way: the bowward face looks astern.)
+        let out = if k == 0 { Vec3::Z } else { Vec3::NEG_Z };
+        let rot = Quat::from_rotation_y(out.x.atan2(out.z));
+        let right = rot * Vec3::X;
+        let items: Vec<u32> = std::iter::once(AHEAD).chain(face.iter().copied()).collect();
+        let m = items.len() as f32;
+        for (j, icon) in items.iter().enumerate() {
+            let off = (j as f32 - (m - 1.0) * 0.5) * s * 1.06;
+            b.mesh(tile(*icon, s), &env.fa.signs, Transform::from_translation(c + right * off + out * 0.017).with_rotation(rot));
+        }
+    }
 }
